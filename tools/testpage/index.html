@@ -69,10 +69,16 @@ async function api(path, options) {
   return { status: res.status, ok: res.ok, body };
 }
 
+// The error code from a failed response, or a plain note when the body
+// was not the JSON error object (a 413, for example, has no body).
+function errorCode(r) {
+  return r.body && typeof r.body.error === "string" ? r.body.error : "no error body";
+}
+
 async function loadCerts() {
   const r = await api("/v1/certificates");
   if (!r.ok) {
-    show(`Could not list certificates: ${r.body && r.body.error} (HTTP ${r.status})`, "bad");
+    show(`Could not list certificates: ${errorCode(r)} (HTTP ${r.status})`, "bad");
     return;
   }
   certs = r.body;
@@ -128,10 +134,16 @@ async function sign() {
       }),
     });
     if (!r.ok) {
-      show(`Error: ${r.body && r.body.error} (HTTP ${r.status})`, "bad");
+      show(`Error: ${errorCode(r)} (HTTP ${r.status})`, "bad");
       return;
     }
-    const valid = await verify(cert, data, r.body.signature, r.body.publicKey);
+    let valid;
+    try {
+      valid = await verify(cert, data, r.body.signature, r.body.publicKey);
+    } catch (e) {
+      show(`Verification failed: ${e.message}`, "bad");
+      return;
+    }
     show(`${valid ? "Signature valid" : "Signature INVALID"} (HTTP ${r.status})\n` +
          `Certificate: ${cert.subjectCn}, ${cert.key}\n` +
          `Signature: ${r.body.signature.slice(0, 48)}...`, valid ? "ok" : "bad");
@@ -143,14 +155,18 @@ async function sign() {
 }
 
 async function main() {
-  base = await findHelper();
-  if (!base) {
-    $("status").textContent = "No helper found on 127.0.0.1, ports 52080 to 52089. Start OVNP and reload.";
-    return;
+  try {
+    base = await findHelper();
+    if (!base) {
+      $("status").textContent = "No helper found on 127.0.0.1, ports 52080 to 52089. Start OVNP and reload.";
+      return;
+    }
+    $("status").textContent = `Helper found at ${base}`;
+    $("sign").addEventListener("click", sign);
+    await loadCerts();
+  } catch (e) {
+    show(`Could not talk to the helper: ${e.message}`, "bad");
   }
-  $("status").textContent = `Helper found at ${base}`;
-  $("sign").addEventListener("click", sign);
-  await loadCerts();
 }
 main();
 </script>

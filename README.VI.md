@@ -16,10 +16,11 @@ Bạn tự quyết định điều đó có phù hợp với mình hay không. B
 
 ## Chức năng (giai đoạn 1)
 
-- Tìm các token đang cắm qua OpenSC, qua trình điều khiển PKCS#11 của nhà cung cấp đã cài sẵn trên máy, hoặc qua thư viện do bạn chọn.
+- Tìm các token đang cắm qua OpenSC và trình điều khiển của nhà cung cấp được cài ở những vị trí đã biết, hoặc qua thư viện PKCS#11 do bạn thêm trong phần Cài đặt.
 - Hiển thị từng chứng thư số: chủ sở hữu, mã số thuế (MST) hoặc số định danh, tổ chức cấp, thời hạn hiệu lực và trạng thái PIN.
 - Cung cấp `GET /v1/status`, `GET /v1/certificates` và `POST /v1/sign` tại `127.0.0.1:52080`, chỉ cho các trang web được phép.
 - Hỏi bạn trước mỗi lần ký, bằng tiếng Việt hoặc tiếng Anh, với giao diện sáng và tối.
+- Có thể tự mở khi bạn đăng nhập máy tính. Tính năng này tắt cho đến khi bạn bật nó trong phần Cài đặt.
 
 Dự kiến tiếp theo: ký XML cho hóa đơn điện tử và tờ khai thuế, ký PDF, chứng chỉ HTTPS cục bộ (cho Safari), bộ cài đặt, và bộ chuyển đổi tương thích với giao thức plugin của các nhà cung cấp hiện có.
 
@@ -65,11 +66,13 @@ brew install softhsm opensc
 source <(scripts/softhsm-fixture.sh)
 ```
 
-Chạy ứng dụng:
+Chạy ứng dụng trong chính shell đó, để SoftHSM tìm được tệp cấu hình qua biến `SOFTHSM2_CONF`:
 
 ```sh
 cargo run -p ovnp
 ```
+
+OVNP không tự tìm SoftHSM. Để thấy token thử, hãy mở Cài đặt, đến mục Trình điều khiển, chọn "Thêm thư viện của nhà cung cấp…" rồi chọn `/opt/homebrew/lib/softhsm/libsofthsm2.so`. Trong hộp thoại chọn tệp của macOS, bấm Cmd+Shift+G để gõ đường dẫn. OVNP lưu thư viện này vào phần cài đặt của nó. Bản build debug đọc biến `OVNP_CONFIG_DIR`, nên chạy `OVNP_CONFIG_DIR=.ovnp-test/config cargo run -p ovnp` sẽ không làm thay đổi phần cài đặt thường ngày của bạn.
 
 Chạy test. Khi chưa có biến môi trường SoftHSM, các test dùng token tự bỏ qua và phần còn lại vẫn qua. Khi đã có, chúng chạy thật, kể cả test ký đầu-cuối trong `app/tests/e2e_softhsm.rs`:
 
@@ -78,7 +81,7 @@ cargo test --workspace                                  # không SoftHSM: test t
 source <(scripts/softhsm-fixture.sh) && cargo test --workspace   # có SoftHSM
 ```
 
-Muốn thử ký từ trình duyệt, hãy phục vụ trang thử và mở http://localhost:8000 khi OVNP đang chạy:
+Muốn thử ký từ trình duyệt, hãy để OVNP tiếp tục chạy với thư viện SoftHSM đã thêm, phục vụ trang thử từ một shell khác, rồi mở http://localhost:8000:
 
 ```sh
 python3 -m http.server 8000 -d tools/testpage

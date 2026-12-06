@@ -16,10 +16,11 @@ Decide for yourself whether that fits your needs. You are free to use it, fork i
 
 ## What it does (milestone 1)
 
-- Finds plugged-in tokens through OpenSC and any vendor PKCS#11 drivers already installed, or a library you choose.
+- Finds plugged-in tokens through OpenSC and vendor drivers installed in known locations, or through a PKCS#11 library you add in Settings.
 - Shows each certificate: holder, tax code (MST) or ID number, issuer, validity and PIN state.
 - Serves `GET /v1/status`, `GET /v1/certificates` and `POST /v1/sign` on `127.0.0.1:52080`, for allowed sites only.
 - Asks you to approve every signature, in Vietnamese or English, with light and dark themes.
+- Can open when you log in. This is off until you turn it on in Settings.
 
 Planned next: XML signing for e-invoices and tax filings, PDF signing, a local HTTPS certificate (for Safari), installers, and adapters for existing vendor plugin protocols.
 
@@ -65,11 +66,13 @@ brew install softhsm opensc
 source <(scripts/softhsm-fixture.sh)
 ```
 
-Run the app:
+Run the app in that same shell, so that SoftHSM finds its configuration through `SOFTHSM2_CONF`:
 
 ```sh
 cargo run -p ovnp
 ```
+
+OVNP does not look for SoftHSM on its own. To see the test token, open Settings, go to Drivers, choose "Add vendor library…" and pick `/opt/homebrew/lib/softhsm/libsofthsm2.so`. In the macOS file dialog, press Cmd+Shift+G to type the path. OVNP saves the library in its settings. Debug builds read `OVNP_CONFIG_DIR`, so `OVNP_CONFIG_DIR=.ovnp-test/config cargo run -p ovnp` keeps it out of your normal settings.
 
 Run the tests. Without the SoftHSM variables the token tests skip themselves and the rest still pass. With them, they run for real, including the end-to-end signing test in `app/tests/e2e_softhsm.rs`:
 
@@ -78,7 +81,7 @@ cargo test --workspace                                  # no SoftHSM: token test
 source <(scripts/softhsm-fixture.sh) && cargo test --workspace   # with SoftHSM
 ```
 
-To try signing from a browser, serve the test page and open http://localhost:8000 while OVNP is running:
+To try signing from a browser, keep OVNP running with the SoftHSM library added, serve the test page from another shell, and open http://localhost:8000:
 
 ```sh
 python3 -m http.server 8000 -d tools/testpage
