@@ -37,6 +37,16 @@ const PIN_CAPACITY: usize = PIN_MAX_CHARS * 4;
 /// gives up on it. Longer than the token worker's own 60 s reply timeout.
 const SUBMIT_TIMEOUT: Duration = Duration::from_secs(90);
 
+/// How long keyboard input to a prompt is discarded after the window is
+/// raised or a new prompt reaches the front: keystrokes meant for another
+/// app must not land in the PIN field (or press Enter on it).
+pub const INPUT_GUARD: Duration = Duration::from_millis(750);
+
+/// Silent grants stay off until every silent signature raises a system
+/// notification (protocol §9.3.3).
+// TODO(Task 9): re-enable once notify_silent exists.
+const SILENT_GRANTS_ENABLED: bool = false;
+
 fn empty_pin() -> Zeroizing<String> {
     Zeroizing::new(String::with_capacity(PIN_CAPACITY))
 }
@@ -57,6 +67,9 @@ pub struct PendingApproval {
     pub arrived: Instant,
     /// Set when Sign was pressed: the dialog waits for the gateway's result.
     pub submitted: Option<Instant>,
+    /// Put the cursor in the PIN field once this time has passed. Only set
+    /// when the prompt reached the front of a focused, visible window.
+    pub autofocus_at: Option<Instant>,
 }
 
 /// Never prints the PIN, not even its length.
@@ -85,6 +98,7 @@ impl PendingApproval {
             silent: false,
             arrived: Instant::now(),
             submitted: None,
+            autofocus_at: None,
         }
     }
 
@@ -133,10 +147,21 @@ pub enum Gone {
 pub struct Prompts {
     items: VecDeque<Prompt>,
     /// The user put the front approval aside (Escape or a click outside);
-    /// the Tokens banner brings it back. Reset when a new prompt arrives.
-    pub set_aside: bool,
+    /// the Tokens banner brings it back. Only honoured while the front item
+    /// is an unsubmitted approval; cleared when a prompt arrives or the
+    /// front item changes. See [`Prompts::is_set_aside`].
+    set_aside: bool,
     /// Approval ids whose PIN field must be cleared from egui memory.
     widget_resets: Vec<u64>,
+    /// The front item when [`Prompts::front_changed`] last looked.
+    last_front: Option<FrontKey>,
+}
+
+/// Identifies the front prompt, to notice when another one takes its place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum FrontKey {
+    Approval(u64),
+    Connect(String),
 }
 
 impl Prompts {
@@ -203,8 +228,63 @@ impl Prompts {
         std::mem::take(&mut self.widget_resets)
     }
 
+    /// Whether the front prompt is hidden because the user set it aside.
+    pub fn is_set_aside(&self) -> bool {
+        self.set_aside
+            && matches!(self.items.front(), Some(Prompt::Approval(a)) if a.submitted.is_none())
+    }
+
+    /// Puts the front approval aside (not a denial). The typed PIN is
+    /// dropped; the user enters it again after Review….
+    pub fn set_aside_front(&mut self) {
+        let Some(Prompt::Approval(a)) = self.items.front_mut() else {
+            return;
+        };
+        if a.submitted.is_some() {
+            return;
+        }
+        a.pin = empty_pin();
+        let id = a.id();
+        self.widget_resets.push(id);
+        self.set_aside = true;
+    }
+
+    /// Shows the set-aside approval again (the banner's Review…).
+    pub fn review(&mut self) {
+        self.set_aside = false;
+    }
+
+    fn front_key(&self) -> Option<FrontKey> {
+        self.items.front().map(|p| match p {
+            Prompt::Approval(a) => FrontKey::Approval(a.id()),
+            Prompt::Connect(c) => FrontKey::Connect(c.origin.clone()),
+        })
+    }
+
+    /// True once each time a different prompt has come to the front.
+    pub fn front_changed(&mut self) -> bool {
+        let key = self.front_key();
+        if key == self.last_front {
+            return false;
+        }
+        self.last_front = key;
+        self.set_aside = false;
+        self.last_front.is_some()
+    }
+
+    /// Starts the input guard for the front prompt: its PIN field gets the
+    /// cursor only after the guard, and only if the window had focus.
+    pub fn arm_guard(&mut self, now: Instant, window_focused: bool) {
+        if let Some(Prompt::Approval(a)) = self.items.front_mut() {
+            a.autofocus_at = window_focused.then_some(now + INPUT_GUARD);
+        }
+    }
+
     fn remove_at(&mut self, i: usize) -> Option<Prompt> {
         let p = self.items.remove(i)?;
+        if i == 0 {
+            self.set_aside = false;
+        }
         if let Prompt::Approval(a) = &p {
             self.widget_resets.push(a.id());
         }
@@ -250,7 +330,7 @@ impl Prompts {
         if !matches!(self.items.front(), Some(Prompt::Connect(_))) {
             return None;
         }
-        let Some(Prompt::Connect(c)) = self.items.pop_front() else {
+        let Some(Prompt::Connect(c)) = self.remove_at(0) else {
             return None;
         };
         let _ = c.reply.send(allow);
@@ -511,11 +591,26 @@ pub fn approval_modal(
                                     .desired_width(130.0),
                             )
                             .labelled_by(pin_label.id);
-                        // Start in the PIN field when nothing else has focus.
-                        if enabled && ui.memory(|m| m.focused().is_none()) {
-                            edit.request_focus();
+                        // The cursor goes to the PIN field only when allowed
+                        // (see `autofocus_at`), once, and if nothing else
+                        // has focus.
+                        if let Some(at) = p.autofocus_at {
+                            let now = Instant::now();
+                            if now < at {
+                                ui.ctx().request_repaint_after(at - now);
+                            } else {
+                                p.autofocus_at = None;
+                                if enabled && ui.memory(|m| m.focused().is_none()) {
+                                    edit.request_focus();
+                                }
+                            }
                         }
-                        if edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                        // With few tries left a stray Enter could lock the
+                        // token: then only a click on Sign submits.
+                        if state == PinState::Ok
+                            && edit.lost_focus()
+                            && ui.input(|i| i.key_pressed(Key::Enter))
+                        {
                             submit = true;
                         }
                         if state != PinState::Ok {
@@ -537,8 +632,9 @@ pub fn approval_modal(
                 });
             }
 
-            ui.add_enabled_ui(p.remember && !busy, |ui| {
-                let mut silent = p.silent && p.remember;
+            let silent_possible = SILENT_GRANTS_ENABLED && p.remember;
+            ui.add_enabled_ui(silent_possible && !busy, |ui| {
+                let mut silent = p.silent && silent_possible;
                 let r = ui.checkbox(
                     &mut silent,
                     RichText::new(t!("sign.dont_ask")).size(theme::CONTROL),
@@ -546,7 +642,9 @@ pub fn approval_modal(
                 if r.changed() {
                     p.silent = silent;
                 }
-                if !p.remember {
+                if !SILENT_GRANTS_ENABLED {
+                    r.on_disabled_hover_text(t!("common.coming_later"));
+                } else if !p.remember {
                     r.on_disabled_hover_text(t!("sign.silent_needs_remember"));
                 }
             });
@@ -603,7 +701,7 @@ fn approve(p: &mut PendingApproval) -> ApprovalDecision {
     ApprovalDecision::Approve {
         pin: std::mem::replace(&mut p.pin, empty_pin()),
         remember: p.remember,
-        silent_10min: p.silent && p.remember,
+        silent_10min: SILENT_GRANTS_ENABLED && p.silent && p.remember,
     }
 }
 
@@ -760,6 +858,66 @@ pub mod tests {
         h
     }
 
+    /// Like [`harness`], but keeps the dialog's decision.
+    type Decided = (PendingApproval, Option<ApprovalDecision>);
+    fn deciding_harness(p: PendingApproval) -> Harness<'static, Decided> {
+        let mut h = Harness::builder().with_size([480.0, 520.0]).build_ui_state(
+            {
+                let mut fonts_ready = false;
+                move |ui, (p, decision): &mut Decided| {
+                    if !fonts_ready {
+                        crate::fonts::install_fonts(ui.ctx());
+                        theme::apply_theme(ui.ctx(), false);
+                        fonts_ready = true;
+                        return;
+                    }
+                    let pal = theme::palette(false);
+                    if let Some(d) = approval_modal(ui, p, &pal) {
+                        *decision = Some(d);
+                    }
+                }
+            },
+            (p, None),
+        );
+        h.run_steps(3);
+        h
+    }
+
+    /// Types `pin` into the PIN field and presses Enter.
+    fn type_pin_and_enter(h: &mut Harness<'_, Decided>, pin: &str) {
+        h.get_by_role(Role::PasswordInput).focus();
+        h.run_steps(2);
+        h.get_by_role(Role::PasswordInput).type_text(pin);
+        h.run_steps(2);
+        h.key_press(Key::Enter);
+        h.run_steps(2);
+    }
+
+    #[test]
+    fn enter_submits_only_while_pin_state_is_ok() {
+        let _l = crate::test_locale("en");
+        let mut h = deciding_harness(pending(PinState::Ok, RememberPin::Never));
+        type_pin_and_enter(&mut h, "123456");
+        assert!(
+            matches!(h.state().1, Some(ApprovalDecision::Approve { .. })),
+            "Enter submits with tries to spare"
+        );
+
+        for state in [PinState::CountLow, PinState::FinalTry] {
+            let mut h = deciding_harness(pending(state, RememberPin::Never));
+            type_pin_and_enter(&mut h, "123456");
+            assert!(h.state().1.is_none(), "Enter must not submit in {state:?}");
+            assert_eq!(h.state().0.pin.as_str(), "123456");
+            assert!(!sign_disabled_in(&h), "a click on Sign still works");
+        }
+    }
+
+    fn sign_disabled_in(h: &Harness<'_, Decided>) -> bool {
+        h.get_by_role_and_label(Role::Button, &t!("sign.sign"))
+            .accesskit_node()
+            .is_disabled()
+    }
+
     fn sign_disabled(h: &Harness<'_, PendingApproval>) -> bool {
         h.get_by_role_and_label(Role::Button, &t!("sign.sign"))
             .accesskit_node()
@@ -771,6 +929,8 @@ pub mod tests {
         let _l = crate::test_locale("en");
         let mut h = harness(pending(PinState::Ok, RememberPin::Never));
         assert!(sign_disabled(&h), "Sign must start disabled");
+        h.get_by_role(Role::PasswordInput).focus();
+        h.run_steps(2);
         h.get_by_role(Role::PasswordInput).type_text("123456");
         h.run_steps(3);
         assert!(!sign_disabled(&h), "Sign must enable once a PIN is typed");
@@ -784,10 +944,30 @@ pub mod tests {
         let h = harness(pending(PinState::Ok, RememberPin::Never));
         let cb = h.get_by_role_and_label(Role::CheckBox, &dont_ask);
         assert!(cb.accesskit_node().is_disabled());
+    }
 
-        let h = harness(pending(PinState::Ok, RememberPin::FiveMinutes));
-        let cb = h.get_by_role_and_label(Role::CheckBox, &dont_ask);
-        assert!(!cb.accesskit_node().is_disabled());
+    /// Silent grants stay off until Task 9 adds the notification for every
+    /// silent signature.
+    #[test]
+    fn silent_checkbox_disabled_in_this_build() {
+        let _l = crate::test_locale("en");
+        let dont_ask = t!("sign.dont_ask").into_owned();
+        for mode in [RememberPin::FiveMinutes, RememberPin::UntilUnplug] {
+            let mut p = pending(PinState::Ok, mode);
+            p.silent = true; // even if it were set somehow
+            let mut h = harness(p);
+            let cb = h.get_by_role_and_label(Role::CheckBox, &dont_ask);
+            assert!(cb.accesskit_node().is_disabled(), "{mode:?}");
+            h.state_mut().pin.push('1');
+            match approve(h.state_mut()) {
+                ApprovalDecision::Approve {
+                    remember,
+                    silent_10min,
+                    ..
+                } => assert!(remember && !silent_10min, "{mode:?}"),
+                ApprovalDecision::Deny => panic!("expected Approve"),
+            }
+        }
     }
 
     #[test]
@@ -894,7 +1074,8 @@ pub mod tests {
                 silent_10min,
             }) => {
                 assert_eq!(pin.as_str(), "1111");
-                assert!(remember && silent_10min);
+                // Silent grants are off in this build.
+                assert!(remember && !silent_10min);
             }
             other => panic!("expected Approve, got {other:?}"),
         }
@@ -960,5 +1141,76 @@ pub mod tests {
         q.deny_first();
         assert!(q.is_empty());
         assert!(matches!(arx.try_recv(), Ok(ApprovalDecision::Deny)));
+    }
+
+    #[test]
+    fn set_aside_approval_does_not_hide_the_connect_behind_it() {
+        // Approval A in front, Connect C behind it; Escape puts A aside.
+        // Then A leaves (denied from the banner, or withdrawn): C must show.
+        for withdraw in [false, true] {
+            let mut q = Prompts::default();
+            let (a, arx) = request(1, PinState::Ok);
+            q.push_approval(a, RememberPin::Never);
+            let (c, _crx) = connect("https://new.example.vn");
+            q.push_connect(c);
+            assert!(q.front_changed());
+            let Some(Prompt::Approval(p)) = q.front_mut() else {
+                panic!("approval expected in front")
+            };
+            p.pin.push_str("12");
+            q.set_aside_front();
+            assert!(q.is_set_aside());
+            let Some(Prompt::Approval(p)) = q.front() else {
+                panic!()
+            };
+            assert!(p.pin.is_empty(), "the typed PIN goes when set aside");
+            assert_eq!(q.take_widget_resets(), vec![1]);
+
+            if withdraw {
+                drop(arx);
+                assert_eq!(q.tick(Instant::now()).len(), 1);
+            } else {
+                q.deny_first();
+            }
+            assert!(matches!(q.front(), Some(Prompt::Connect(_))));
+            assert!(!q.is_set_aside(), "withdraw={withdraw}: C must be visible");
+            assert!(q.front_changed());
+            assert!(!q.is_set_aside());
+        }
+    }
+
+    #[test]
+    fn set_aside_only_applies_to_an_unsubmitted_approval() {
+        let mut q = Prompts::default();
+        let (c, _crx) = connect("https://new.example.vn");
+        q.push_connect(c);
+        q.set_aside_front();
+        assert!(!q.is_set_aside(), "a Connect prompt cannot be set aside");
+
+        let mut q = Prompts::default();
+        let (a, _arx) = request(2, PinState::Ok);
+        q.push_approval(a, RememberPin::Never);
+        q.set_aside_front();
+        assert!(q.is_set_aside());
+        q.review();
+        assert!(!q.is_set_aside());
+    }
+
+    #[test]
+    fn guard_arms_autofocus_only_for_a_focused_window() {
+        let mut q = Prompts::default();
+        let (a, _arx) = request(1, PinState::Ok);
+        q.push_approval(a, RememberPin::Never);
+        let now = Instant::now();
+        q.arm_guard(now, false);
+        let Some(Prompt::Approval(p)) = q.front() else {
+            panic!()
+        };
+        assert_eq!(p.autofocus_at, None, "no cursor for a window in the back");
+        q.arm_guard(now, true);
+        let Some(Prompt::Approval(p)) = q.front() else {
+            panic!()
+        };
+        assert_eq!(p.autofocus_at, Some(now + INPUT_GUARD));
     }
 }

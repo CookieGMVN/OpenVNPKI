@@ -27,9 +27,8 @@ rfd.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true
-objc2-foundation = { workspace = true, features = ["std", "block2", "NSNotification", "NSDistributedNotificationCenter", "NSString", "NSObject", "NSOperation"] }
+objc2-foundation = { workspace = true, features = ["std", "NSNotification", "NSDistributedNotificationCenter", "NSString", "NSObject"] }
 objc2-app-kit = { workspace = true, features = ["std", "NSWorkspace"] }
-block2.workspace = true
 
 [dev-dependencies]
 egui_kittest = { workspace = true, features = ["eframe"] }

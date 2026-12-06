@@ -205,11 +205,11 @@ pub fn forget_all(policy: &Mutex<SessionPolicy>) {
     p.forget_all();
 }
 
-/// Observers that clear remembered PINs when the screen locks or the
-/// computer sleeps. Dropping it unregisters them.
+/// Observers that clear remembered PINs when the screen locks, the user
+/// switches away, or the computer sleeps. Dropping it unregisters them.
 pub struct LockWatch {
     #[cfg(target_os = "macos")]
-    _observers: Vec<macos::Observer>,
+    _observer: Option<macos::Observer>,
 }
 
 impl LockWatch {
@@ -217,14 +217,19 @@ impl LockWatch {
     pub fn none() -> LockWatch {
         LockWatch {
             #[cfg(target_os = "macos")]
-            _observers: Vec::new(),
+            _observer: None,
         }
     }
 
     #[cfg(target_os = "macos")]
     fn start(policy: Arc<Mutex<SessionPolicy>>) -> LockWatch {
         LockWatch {
-            _observers: macos::observe_lock_and_sleep(move || forget_all(&policy)),
+            _observer: Some(macos::Observer::start(move |event| {
+                forget_all(&policy);
+                // No PIN or site in this line; it lets a human confirm the
+                // observer fired (see notes-m1.md).
+                eprintln!("ovnp: {event}: remembered PINs cleared");
+            })),
         }
     }
 
@@ -237,70 +242,187 @@ impl LockWatch {
 
 #[cfg(target_os = "macos")]
 mod macos {
-    //! `NSWorkspace` sleep notifications and the distributed
-    //! `com.apple.screenIsLocked` notification.
+    //! Sleep, fast-user-switch and screen-lock notifications.
+    //!
+    //! `NSWorkspace` notifications reach the app whether or not it is
+    //! active. The distributed `com.apple.screenIsLocked` does not by
+    //! default: AppKit suspends distributed delivery while the app is
+    //! inactive (and the user is usually in the browser when they lock), so
+    //! it is registered with `DeliverImmediately`, which needs the
+    //! selector-based API and therefore a small observer class.
 
-    use std::ptr::NonNull;
     use std::sync::Arc;
 
-    use block2::RcBlock;
     use objc2::rc::Retained;
-    use objc2::runtime::{NSObjectProtocol, ProtocolObject};
+    use objc2::runtime::{AnyObject, NSObject};
+    use objc2::{AnyThread, DefinedClass, define_class, msg_send, sel};
     use objc2_app_kit::{
-        NSWorkspace, NSWorkspaceScreensDidSleepNotification, NSWorkspaceWillSleepNotification,
+        NSWorkspace, NSWorkspaceScreensDidSleepNotification,
+        NSWorkspaceSessionDidResignActiveNotification, NSWorkspaceWillSleepNotification,
     };
     use objc2_foundation::{
-        NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSString,
+        NSDistributedNotificationCenter, NSNotification, NSNotificationCenter,
+        NSNotificationSuspensionBehavior, NSString,
     };
 
-    /// A registered observer; removed from its centre on drop.
+    /// Called with the notification's name.
+    type Callback = Arc<dyn Fn(&str) + Send + Sync>;
+
+    pub struct Ivars {
+        on_event: Callback,
+    }
+
+    define_class!(
+        // SAFETY:
+        // - NSObject has no subclassing requirements.
+        // - `LockObserver` does not implement `Drop`.
+        #[unsafe(super(NSObject))]
+        #[name = "OVNPLockObserver"]
+        #[ivars = Ivars]
+        struct LockObserver;
+
+        impl LockObserver {
+            // SAFETY: the signature matches the selector the notification
+            // centres call: one `NSNotification *` argument, void return.
+            #[unsafe(method(ovnpNotification:))]
+            fn notification(&self, note: &NSNotification) {
+                (self.ivars().on_event)(&note.name().to_string());
+            }
+        }
+    );
+
+    impl LockObserver {
+        fn new(on_event: Callback) -> Retained<Self> {
+            let this = Self::alloc().set_ivars(Ivars { on_event });
+            // SAFETY: NSObject's designated initializer.
+            unsafe { msg_send![super(this), init] }
+        }
+    }
+
+    /// The registered observer; unregistered from both centres on drop.
     pub struct Observer {
-        center: Retained<NSNotificationCenter>,
-        token: Retained<ProtocolObject<dyn NSObjectProtocol>>,
+        object: Retained<LockObserver>,
+        workspace: Retained<NSNotificationCenter>,
+        distributed: Retained<NSDistributedNotificationCenter>,
+    }
+
+    impl Observer {
+        pub fn start(on_event: impl Fn(&str) + Send + Sync + 'static) -> Observer {
+            let object = LockObserver::new(Arc::new(on_event));
+            let observer: &AnyObject = &object;
+            let workspace = NSWorkspace::sharedWorkspace().notificationCenter();
+            let distributed = NSDistributedNotificationCenter::defaultCenter();
+            // SAFETY: the notification-name statics are provided by AppKit.
+            let names = unsafe {
+                [
+                    NSWorkspaceWillSleepNotification,
+                    NSWorkspaceScreensDidSleepNotification,
+                    NSWorkspaceSessionDidResignActiveNotification,
+                ]
+            };
+            for name in names {
+                // SAFETY: `observer` implements `ovnpNotification:` with the
+                // signature the centre calls; it is removed in `Drop` before
+                // it can be freed (the centre does not retain it).
+                unsafe {
+                    workspace.addObserver_selector_name_object(
+                        observer,
+                        sel!(ovnpNotification:),
+                        Some(name),
+                        None,
+                    )
+                };
+            }
+            let locked = NSString::from_str("com.apple.screenIsLocked");
+            // SAFETY: as above. `DeliverImmediately` delivers even while
+            // OVNP is not the active app.
+            unsafe {
+                distributed.addObserver_selector_name_object_suspensionBehavior(
+                    observer,
+                    sel!(ovnpNotification:),
+                    Some(&locked),
+                    None,
+                    NSNotificationSuspensionBehavior::DeliverImmediately,
+                )
+            };
+            Observer {
+                object,
+                workspace,
+                distributed,
+            }
+        }
+
+        /// Posts a sleep notification to the workspace centre, which
+        /// delivers it in-process (tests).
+        #[cfg(test)]
+        pub fn post_workspace_sleep(&self) {
+            // SAFETY: an AppKit name static; no object is passed.
+            unsafe {
+                self.workspace
+                    .postNotificationName_object(NSWorkspaceWillSleepNotification, None)
+            };
+        }
+
+        /// Sends the observer the message the distributed centre sends on a
+        /// screen lock (tests). Not posted for real: a distributed
+        /// `com.apple.screenIsLocked` would reach every app on the machine.
+        #[cfg(test)]
+        pub fn send_lock_message(&self) {
+            let name = NSString::from_str("com.apple.screenIsLocked");
+            // SAFETY: no object is passed.
+            let note = unsafe { NSNotification::notificationWithName_object(&name, None) };
+            // SAFETY: `ovnpNotification:` takes one NSNotification, returns void.
+            let _: () = unsafe { msg_send![&*self.object, ovnpNotification: &*note] };
+        }
     }
 
     impl Drop for Observer {
         fn drop(&mut self) {
-            // SAFETY: `token` was returned by this centre's
-            // `addObserverForName:object:queue:usingBlock:`.
-            unsafe { self.center.removeObserver(self.token.as_ref()) };
+            let observer: &AnyObject = &self.object;
+            // SAFETY: `observer` was added to both centres in `start`.
+            unsafe {
+                self.workspace.removeObserver(observer);
+                self.distributed.removeObserver(observer);
+            }
         }
     }
+}
 
-    pub fn observe_lock_and_sleep(on_event: impl Fn() + Send + Sync + 'static) -> Vec<Observer> {
-        let on_event = Arc::new(on_event);
-        let block = RcBlock::new(move |_note: NonNull<NSNotification>| on_event());
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
 
-        let workspace_center = NSWorkspace::sharedWorkspace().notificationCenter();
-        // NSDistributedNotificationCenter is a subclass of NSNotificationCenter.
-        let distributed: Retained<NSNotificationCenter> =
-            Retained::into_super(NSDistributedNotificationCenter::defaultCenter());
-        let screen_locked = NSString::from_str("com.apple.screenIsLocked");
+    use super::macos::Observer;
 
-        // SAFETY: the notification-name statics are provided by AppKit.
-        let workspace_names = unsafe {
+    #[test]
+    fn lock_observer_runs_callback_and_unregisters_on_drop() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let names = Arc::new(Mutex::new(Vec::new()));
+        let observer = {
+            let calls = Arc::clone(&calls);
+            let names = Arc::clone(&names);
+            Observer::start(move |name| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                names.lock().unwrap().push(name.to_owned());
+            })
+        };
+        observer.post_workspace_sleep();
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "sleep notification");
+        observer.send_lock_message();
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "screen-lock message");
+        assert_eq!(
+            *names.lock().unwrap(),
             [
-                NSWorkspaceWillSleepNotification,
-                NSWorkspaceScreensDidSleepNotification,
+                "NSWorkspaceWillSleepNotification",
+                "com.apple.screenIsLocked"
             ]
-        };
-        let mut out = Vec::with_capacity(3);
-        let mut add = |center: &Retained<NSNotificationCenter>, name: &NSString| {
-            // SAFETY: the block is `Send + Sync` (it only calls `on_event`,
-            // which is), takes the documented argument, and with no queue
-            // runs on the posting thread.
-            let token = unsafe {
-                center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block)
-            };
-            out.push(Observer {
-                center: center.clone(),
-                token,
-            });
-        };
-        for name in workspace_names {
-            add(&workspace_center, name);
-        }
-        add(&distributed, &screen_locked);
-        out
+        );
+
+        // A second observer outlives the first, to post after the drop.
+        let other = Observer::start(|_| {});
+        drop(observer);
+        other.post_workspace_sleep();
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "removed on drop");
     }
 }

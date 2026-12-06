@@ -56,9 +56,31 @@ eframe calls `App::on_exit` there, which forgets every remembered PIN.
   by kittest tests, the sign path by the gateway and SoftHSM tests).
 - Clicking the red close button by hand, then Cmd+Q, to confirm the same
   behaviour as the scripted close and the code reading above.
-- Screen lock and sleep clearing remembered PINs: the observers are
-  registered (`NSWorkspaceWillSleepNotification`,
-  `NSWorkspaceScreensDidSleepNotification`, distributed
-  `com.apple.screenIsLocked`), but locking the screen was not exercised.
+- Screen lock, sleep and fast user switching clearing remembered PINs.
+  The observer (`OVNPLockObserver` in `app/src/wiring.rs`) listens for
+  `NSWorkspaceWillSleepNotification`, `NSWorkspaceScreensDidSleepNotification`
+  and `NSWorkspaceSessionDidResignActiveNotification` on the workspace
+  centre, and for `com.apple.screenIsLocked` on the distributed centre with
+  `NSNotificationSuspensionBehaviorDeliverImmediately`, so the lock is
+  delivered while OVNP is in the background. A unit test covers the
+  callback for a posted workspace notification and for the lock selector,
+  and removal on drop. The real lock was not exercised: an unattended run
+  cannot lock the screen without locking the developer's session.
+  Remembered PINs are only used by silent signing, which is off until
+  Task 9, so the effect is not visible in the dialog yet; the observer
+  prints one stderr line per notification instead. Check by hand:
+  1. Run `cargo run -p ovnp` from Terminal.
+  2. Click another app (the browser), so OVNP is not the active app.
+  3. Lock the screen (Ctrl+Cmd+Q), wait 5 s, unlock. Terminal must show
+     `ovnp: com.apple.screenIsLocked: remembered PINs cleared`.
+  4. Fast user switch (switch to another account from the menu bar, then
+     back). Terminal must show
+     `ovnp: NSWorkspaceSessionDidResignActiveNotification: remembered PINs cleared`.
+  5. Sleep (Apple menu > Sleep, then wake). Terminal must show
+     `ovnp: NSWorkspaceWillSleepNotification: remembered PINs cleared`.
+  6. Once Task 9 re-enables silent signing: sign with Remember PIN set to
+     5 minutes and "Don't ask again" ticked, lock and unlock as in step 3,
+     then sign again from the same site: the dialog must appear and ask
+     for the PIN.
 - Until the tray arrives (Task 9), a hidden window only comes back when a
   site sends a request.

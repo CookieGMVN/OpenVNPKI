@@ -20,7 +20,7 @@ use rust_i18n::t;
 use time::{OffsetDateTime, UtcOffset};
 use tokio::sync::mpsc;
 
-use crate::approval::{self, Gone, Prompt, Prompts, display_origin};
+use crate::approval::{self, Gone, INPUT_GUARD, Prompt, Prompts, display_origin};
 use crate::nav::{NavAction, NavCounts};
 use crate::pages::{requests, settings, sites, tokens};
 use crate::theme::Palette;
@@ -53,6 +53,15 @@ pub fn ui_language(setting: Language, system_locale: Option<&str>) -> &'static s
             _ => "en",
         },
     }
+}
+
+/// Whether the OVNP window is on screen and has keyboard focus. Unknown
+/// counts as not focused.
+fn window_focused(ctx: &egui::Context) -> bool {
+    ctx.input(|i| {
+        let v = i.viewport();
+        v.focused == Some(true) && v.minimized != Some(true) && v.visible() != Some(false)
+    })
 }
 
 fn theme_preference(pref: ThemePref) -> ThemePreference {
@@ -103,8 +112,10 @@ pub struct OvnpApp {
     prompts: Prompts,
     /// Request-log entries, newest first. Task 9 renders the Requests page.
     pub recent: VecDeque<LogEntry>,
-    /// Signatures made under a silent grant: (origin, document).
-    pub silent_signed: Vec<(String, String)>,
+    /// Keyboard input to the dialogs is dropped until then: the window was
+    /// just raised, or a new prompt came to the front. A user typing in
+    /// another app must not type a PIN or press Enter in OVNP by accident.
+    guard_until: Option<Instant>,
     pub toasts: Vec<Toast>,
     /// The live site lists changed and are not saved yet.
     sites_dirty: bool,
@@ -149,7 +160,7 @@ impl OvnpApp {
             _lock_watch: rt._lock_watch,
             prompts: Prompts::default(),
             recent,
-            silent_signed: Vec::new(),
+            guard_until: None,
             toasts: Vec::new(),
             sites_dirty: false,
             last_sites_save: None,
@@ -268,8 +279,9 @@ impl OvnpApp {
         }
     }
 
-    /// Takes everything the gateway sent since the last frame.
-    fn drain_events(&mut self, ctx: &egui::Context) {
+    /// Takes everything the gateway sent since the last frame. Returns true
+    /// if the window was raised.
+    fn drain_events(&mut self, ctx: &egui::Context) -> bool {
         let mut raise = false;
         while let Ok(event) = self.events.try_recv() {
             match event {
@@ -282,10 +294,11 @@ impl OvnpApp {
                     raise = true;
                 }
                 GatewayEvent::Logged(entry) => self.on_logged(entry),
-                GatewayEvent::SilentSigned { origin, document } => {
+                GatewayEvent::SilentSigned { .. } => {
                     // TODO(Task 9): notify_silent(&origin, &document): every
                     // silent signature must raise a system notification.
-                    self.silent_signed.push((origin, document));
+                    // Silent grants are off in this build (see
+                    // `approval::SILENT_GRANTS_ENABLED`), so none arrive.
                 }
             }
         }
@@ -294,6 +307,7 @@ impl OvnpApp {
             ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(ViewportCommand::Focus);
         }
+        raise
     }
 
     fn on_logged(&mut self, entry: LogEntry) {
@@ -330,9 +344,18 @@ impl OvnpApp {
 
     /// Runs every frame, also while the window is hidden.
     fn tick(&mut self, ctx: &egui::Context) {
-        self.drain_events(ctx);
-        for gone in self.prompts.tick(Instant::now()) {
+        let now = Instant::now();
+        // Read before any raise below takes effect.
+        let focused = window_focused(ctx);
+        if self.drain_events(ctx) {
+            self.guard_until = Some(now + INPUT_GUARD);
+        }
+        for gone in self.prompts.tick(now) {
             self.toast_gone(gone);
+        }
+        if self.prompts.front_changed() {
+            self.guard_until = Some(now + INPUT_GUARD);
+            self.prompts.arm_guard(now, focused);
         }
         for id in self.prompts.take_widget_resets() {
             approval::forget_pin_widget(ctx, id);
@@ -353,7 +376,36 @@ impl OvnpApp {
         }
     }
 
+    /// Drops keyboard input while the input guard runs (see `guard_until`).
+    /// Dropped, not buffered: nothing typed then reaches a dialog later.
+    fn apply_input_guard(&mut self, ctx: &egui::Context) {
+        let Some(until) = self.guard_until else {
+            return;
+        };
+        let now = Instant::now();
+        if now >= until {
+            self.guard_until = None;
+            return;
+        }
+        ctx.input_mut(|i| {
+            i.events.retain(|e| {
+                !matches!(
+                    e,
+                    egui::Event::Text(_)
+                        | egui::Event::Key { .. }
+                        | egui::Event::Paste(_)
+                        | egui::Event::Ime(_)
+                        | egui::Event::Copy
+                        | egui::Event::Cut
+                )
+            });
+            i.keys_down.clear();
+        });
+        ctx.request_repaint_after(until - now);
+    }
+
     pub fn show(&mut self, ui: &mut egui::Ui) {
+        self.apply_input_guard(&ui.ctx().clone());
         let dark = ui.visuals().dark_mode;
         let pal = theme::palette(dark);
         let tokens = self.tokens.tokens();
@@ -432,7 +484,7 @@ impl OvnpApp {
                     let pending = self.prompts.first_approval();
                     match tokens::show(ui, tokens, pending, local_offset()) {
                         Some(tokens::TokensAction::OpenSettings) => self.page = Page::Settings,
-                        Some(tokens::TokensAction::Review) => self.prompts.set_aside = false,
+                        Some(tokens::TokensAction::Review) => self.prompts.review(),
                         Some(tokens::TokensAction::Deny) => self.prompts.deny_first(),
                         Some(tokens::TokensAction::Export(cert)) => {
                             if let Err(e) = tokens::export_certificate(&cert) {
@@ -465,7 +517,7 @@ impl OvnpApp {
             SetAside,
             Connect(bool),
         }
-        if self.prompts.set_aside {
+        if self.prompts.is_set_aside() {
             return;
         }
         let act = match self.prompts.front_mut() {
@@ -495,7 +547,7 @@ impl OvnpApp {
         match act {
             Some(Act::Decide(d)) => self.prompts.decide_front(d),
             Some(Act::SetAside) => {
-                self.prompts.set_aside = true;
+                self.prompts.set_aside_front();
                 self.page = Page::Tokens;
             }
             Some(Act::Connect(allow)) => self.answer_connect(allow),
@@ -538,7 +590,12 @@ impl OvnpApp {
             Staged::Approval { req, set_aside } => {
                 let mode = *self.remember_mode.read().unwrap_or_else(|e| e.into_inner());
                 self.prompts.push_approval(*req, mode);
-                self.prompts.set_aside = set_aside;
+                if set_aside {
+                    // Note the front first, or the next frame's front change
+                    // would bring the request back.
+                    self.prompts.front_changed();
+                    self.prompts.set_aside_front();
+                }
             }
             Staged::Connect(req) => self.prompts.push_connect(req),
         }
@@ -620,6 +677,34 @@ mod tests {
             sites,
             dir,
         }
+    }
+
+    /// Waits out the input guard of a prompt that just arrived.
+    fn pass_guard(f: &mut Fixture) {
+        std::thread::sleep(INPUT_GUARD + Duration::from_millis(50));
+        f.harness.run_steps(3);
+    }
+
+    fn focus_pin(f: &mut Fixture) {
+        f.harness
+            .get_by_role(egui::accesskit::Role::PasswordInput)
+            .focus();
+        f.harness.run_steps(2);
+    }
+
+    fn pin_focused(f: &Fixture) -> bool {
+        f.harness
+            .get_by_role(egui::accesskit::Role::PasswordInput)
+            .is_focused()
+    }
+
+    fn set_window_focused(f: &mut Fixture, focused: bool) {
+        f.harness
+            .input_mut()
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .focused = Some(focused);
     }
 
     fn banner_labels(h: &Harness<'_, OvnpApp>) -> Vec<String> {
@@ -747,6 +832,8 @@ mod tests {
         let (req, mut rx) = request(5, PinState::Ok);
         f.gateway.try_send(GatewayEvent::Approval(req)).unwrap();
         f.harness.run_steps(3);
+        pass_guard(&mut f);
+        focus_pin(&mut f);
         f.harness
             .get_by_role(egui::accesskit::Role::PasswordInput)
             .type_text("000000");
@@ -775,5 +862,116 @@ mod tests {
             panic!("dialog closed")
         };
         assert!(p.pin.is_empty());
+    }
+
+    #[test]
+    fn pin_field_gets_cursor_only_after_guard_in_focused_window() {
+        let _l = crate::test_locale("en");
+        let mut f = app();
+        set_window_focused(&mut f, true);
+        f.harness.run_steps(2);
+        let (req, _rx) = request(1, PinState::Ok);
+        f.gateway.try_send(GatewayEvent::Approval(req)).unwrap();
+        f.harness.run_steps(3);
+        assert!(
+            !pin_focused(&f),
+            "no cursor in the PIN field within the guard"
+        );
+        pass_guard(&mut f);
+        assert!(pin_focused(&f), "cursor once the guard is over");
+    }
+
+    #[test]
+    fn pin_field_gets_no_cursor_when_prompt_arrives_in_background() {
+        let _l = crate::test_locale("en");
+        let mut f = app();
+        set_window_focused(&mut f, false);
+        f.harness.run_steps(2);
+        let (req, _rx) = request(1, PinState::Ok);
+        f.gateway.try_send(GatewayEvent::Approval(req)).unwrap();
+        f.harness.run_steps(3);
+        // The raise gives the window focus, but the user was elsewhere.
+        set_window_focused(&mut f, true);
+        pass_guard(&mut f);
+        assert!(!pin_focused(&f), "the user must click into the PIN field");
+    }
+
+    #[test]
+    fn keys_within_guard_are_dropped_not_buffered() {
+        let _l = crate::test_locale("en");
+        let mut f = app();
+        let (req, mut rx) = request(1, PinState::Ok);
+        f.gateway.try_send(GatewayEvent::Approval(req)).unwrap();
+        f.harness.run_steps(3);
+        // Even with the field focused, typing and Enter within the guard
+        // do nothing.
+        focus_pin(&mut f);
+        f.harness
+            .get_by_role(egui::accesskit::Role::PasswordInput)
+            .type_text("123456");
+        f.harness.key_press(egui::Key::Enter);
+        f.harness.run_steps(2);
+        let Some(Prompt::Approval(p)) = f.harness.state().prompts.front() else {
+            panic!("dialog closed")
+        };
+        assert!(p.pin.is_empty(), "text within the guard must be dropped");
+        assert!(rx.try_recv().is_err(), "nothing submitted");
+
+        pass_guard(&mut f);
+        assert!(f.harness.state().prompts.front().is_some());
+        let Some(Prompt::Approval(p)) = f.harness.state().prompts.front() else {
+            panic!("dialog closed")
+        };
+        assert!(p.pin.is_empty(), "dropped input does not arrive later");
+        focus_pin(&mut f);
+        f.harness
+            .get_by_role(egui::accesskit::Role::PasswordInput)
+            .type_text("123456");
+        f.harness.run_steps(2);
+        let Some(Prompt::Approval(p)) = f.harness.state().prompts.front() else {
+            panic!("dialog closed")
+        };
+        assert_eq!(p.pin.as_str(), "123456", "typing works after the guard");
+    }
+
+    #[test]
+    fn connect_behind_set_aside_approval_shows_once_approval_leaves() {
+        let _l = crate::test_locale("en");
+        let allow = t!("connect.allow").into_owned();
+        for withdraw in [false, true] {
+            let mut f = app();
+            let (req, rx) = request(1, PinState::Ok);
+            f.gateway.try_send(GatewayEvent::Approval(req)).unwrap();
+            let (reply, _crx) = oneshot::channel();
+            let connect = ConnectRequest {
+                origin: "https://new.example.vn".into(),
+                reply,
+            };
+            f.gateway.try_send(GatewayEvent::Connect(connect)).unwrap();
+            f.harness.run_steps(3);
+            pass_guard(&mut f);
+
+            f.harness.key_press(egui::Key::Escape);
+            f.harness.run_steps(3);
+            assert!(f.harness.state().prompts.is_set_aside());
+            assert!(f.harness.query_by_label(&allow).is_none());
+
+            if withdraw {
+                drop(rx);
+            } else {
+                f.harness
+                    .get_by_role_and_label(egui::accesskit::Role::Button, &t!("banner.deny"))
+                    .click();
+            }
+            f.harness.run_steps(3);
+            assert!(
+                matches!(f.harness.state().prompts.front(), Some(Prompt::Connect(_))),
+                "withdraw={withdraw}"
+            );
+            assert!(
+                f.harness.query_by_label(&allow).is_some(),
+                "withdraw={withdraw}: the Connect prompt must be visible"
+            );
+        }
     }
 }
