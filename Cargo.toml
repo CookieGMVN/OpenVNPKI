@@ -12,3 +12,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 time = { version = "0.3", features = ["serde", "macros", "formatting", "parsing"] }
+x509-parser = "0.18"
+rcgen = "0.14"
+sha2 = "0.11"
+tempfile = "3"
