@@ -7,6 +7,8 @@
 | Editors | OpenVNPKI contributors |
 | Machine-readable form | [openapi.yaml](openapi.yaml) (OpenAPI 3.1) |
 | Reference implementation | OVNP (this repository), milestone 1 |
+| License | [CC BY 4.0](LICENSE.md) |
+| Translations | [Tiếng Việt](ovnp-local-signing-protocol-v1.vi.md) (informative; this English text is normative) |
 
 ## Abstract
 
@@ -17,6 +19,14 @@ The protocol is not tied to OVNP. Any signing helper, from any vendor, may imple
 ## Status of this document
 
 This is a draft. Version 1 describes what the OVNP reference implementation does in milestone 1. Changes are discussed in the repository's issue tracker. Breaking changes will go to a new major version (`/v2`); version 1 will stay as written once it leaves draft.
+
+## Copyright and license
+
+Copyright (c) 2026 OpenVNPKI contributors. This specification, including [openapi.yaml](openapi.yaml), is licensed under the Creative Commons Attribution 4.0 International License (CC BY 4.0), https://creativecommons.org/licenses/by/4.0/. You may copy, adapt, translate and implement it, including in commercial products, as long as you give attribution. Code in this repository is licensed separately under MIT.
+
+## Translations
+
+A Vietnamese translation is kept in [ovnp-local-signing-protocol-v1.vi.md](ovnp-local-signing-protocol-v1.vi.md). The translation is informative. If the two differ, this English text governs. Changes to this document must be made to the translation in the same commit.
 
 ## Table of contents
 

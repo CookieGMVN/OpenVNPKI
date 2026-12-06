@@ -29,8 +29,9 @@ Các trang web làm việc với OVNP qua **Giao thức ký cục bộ OVNP** (O
 
 - Đặc tả: [docs/protocol/ovnp-local-signing-protocol-v1.md](docs/protocol/ovnp-local-signing-protocol-v1.md)
 - Mô tả theo chuẩn OpenAPI 3.1: [docs/protocol/openapi.yaml](docs/protocol/openapi.yaml)
+- Bản tiếng Việt của đặc tả: [docs/protocol/ovnp-local-signing-protocol-v1.vi.md](docs/protocol/ovnp-local-signing-protocol-v1.vi.md)
 
-Giao thức được viết để bất kỳ phần mềm hỗ trợ ký nào cũng có thể triển khai, không riêng OVNP. Bản đặc tả hiện chỉ có tiếng Anh.
+Giao thức được viết để bất kỳ phần mềm hỗ trợ ký nào cũng có thể triển khai, không riêng OVNP.
 
 ## Lời mời gửi các tổ chức CA và nhà cung cấp plugin ký số
 
@@ -45,7 +46,7 @@ Chúng tôi mong cùng thống nhất một giao thức mở duy nhất. Khi đ�
 Chúng tôi trân trọng mời các tổ chức CA, các nhà cung cấp plugin, và đội ngũ phát triển các hệ thống dịch vụ công, thuế và hóa đơn điện tử cùng xem xét bản dự thảo và góp ý để hoàn thiện. Lời mời này gửi tới VNPT-CA, Viettel-CA, FPT-CA, BKAV-CA, Nacencomm và các đơn vị khác.
 
 - **Góp ý cho bản dự thảo:** hãy mở một issue trong kho mã này. Khi phiên bản 1 còn là dự thảo, các thay đổi lớn vẫn có thể được đưa vào.
-- **Triển khai trong phần mềm của bạn:** bản đặc tả dùng giấy phép MIT như toàn bộ kho mã, nên bạn có thể áp dụng mà không cần xin phép. Nếu bạn báo cho chúng tôi biết, việc giữ tương thích sẽ dễ dàng hơn.
+- **Triển khai trong phần mềm của bạn:** bản đặc tả được phát hành theo giấy phép [CC BY 4.0](docs/protocol/LICENSE.md), nên bạn có thể áp dụng, chỉnh sửa và dịch mà không cần xin phép, miễn là ghi nguồn. Nếu bạn báo cho chúng tôi biết, việc giữ tương thích sẽ dễ dàng hơn.
 - **Cho chúng tôi biết giao thức hiện tại của bạn cần gì:** trong khi chưa có giao thức chung, OVNP dự kiến làm các bộ chuyển đổi tương thích với giao thức plugin hiện có. Nếu bạn mô tả giao thức của mình, bộ chuyển đổi có thể khớp chính xác mà không phải phỏng đoán.
 
 OVNP là một dự án mã nguồn mở độc lập, không liên kết với và không được bảo trợ bởi bất kỳ tổ chức nào được nêu tên ở đây.
@@ -60,4 +61,4 @@ Các tài liệu thiết kế hiện chỉ có bản tiếng Anh.
 
 ## Giấy phép
 
-[MIT](LICENSE). OpenSC và các trình điều khiển PKCS#11 của nhà cung cấp giữ giấy phép riêng của chúng. OVNP không đóng gói kèm trình điều khiển độc quyền của nhà cung cấp.
+Mã nguồn: [MIT](LICENSE). Đặc tả giao thức (`docs/protocol/`): [CC BY 4.0](docs/protocol/LICENSE.md). OpenSC và các trình điều khiển PKCS#11 của nhà cung cấp giữ giấy phép riêng của chúng. OVNP không đóng gói kèm trình điều khiển độc quyền của nhà cung cấp.

@@ -7,8 +7,8 @@ info:
     Machine-readable form of docs/protocol/ovnp-local-signing-protocol-v1.md.
     The prose document is normative; where they differ, the prose wins.
   license:
-    name: MIT
-    identifier: MIT
+    name: CC BY 4.0
+    identifier: CC-BY-4.0
 servers:
   - url: http://127.0.0.1:{port}
     description: Signing helper on the loopback interface. Clients discover the port by trying 52080 to 52089 in order.

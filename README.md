@@ -29,6 +29,7 @@ Websites talk to OVNP through the **OVNP Local Signing Protocol**, an open HTTP 
 
 - Specification: [docs/protocol/ovnp-local-signing-protocol-v1.md](docs/protocol/ovnp-local-signing-protocol-v1.md)
 - OpenAPI 3.1 description: [docs/protocol/openapi.yaml](docs/protocol/openapi.yaml)
+- Vietnamese translation: [docs/protocol/ovnp-local-signing-protocol-v1.vi.md](docs/protocol/ovnp-local-signing-protocol-v1.vi.md)
 
 The protocol is written so that any signing helper can implement it, not only OVNP.
 
@@ -45,7 +46,7 @@ We would like to agree on one open protocol instead. With it, a website integrat
 We invite CAs, plugin vendors, and the developers of e-government, tax and e-invoice systems to review the draft and shape it with us. That includes VNPT-CA, Viettel-CA, FPT-CA, BKAV-CA, Nacencomm and others.
 
 - **Comment on the draft.** Open an issue in this repository. Breaking changes are still possible while version 1 is a draft.
-- **Implement it in your own helper.** The specification is MIT-licensed, like the rest of this repository, so you can adopt it without asking. Telling us helps us keep the protocol compatible.
+- **Implement it in your own helper.** The specification is published under [CC BY 4.0](docs/protocol/LICENSE.md), so you can adopt, adapt and translate it without asking, as long as you give attribution. Telling us helps us keep the protocol compatible.
 - **Tell us what your current protocol needs.** Until a common protocol exists, OVNP plans compatibility adapters for existing plugin protocols. If you describe yours, the adapter can match it exactly and there is no guesswork.
 
 OVNP is an independent open-source project. It is not affiliated with or endorsed by any of the organizations named here.
@@ -58,4 +59,4 @@ OVNP is an independent open-source project. It is not affiliated with or endorse
 
 ## License
 
-[MIT](LICENSE). OpenSC and any vendor PKCS#11 drivers keep their own licenses. OVNP does not bundle proprietary vendor drivers.
+Code: [MIT](LICENSE). Protocol specification (`docs/protocol/`): [CC BY 4.0](docs/protocol/LICENSE.md). OpenSC and any vendor PKCS#11 drivers keep their own licenses. OVNP does not bundle proprietary vendor drivers.
