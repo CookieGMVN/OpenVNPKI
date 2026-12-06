@@ -23,6 +23,33 @@ Bạn tự quyết định điều đó có phù hợp với mình hay không. B
 
 Dự kiến tiếp theo: ký XML cho hóa đơn điện tử và tờ khai thuế, ký PDF, chứng chỉ HTTPS cục bộ (cho Safari), bộ cài đặt, và bộ chuyển đổi tương thích với giao thức plugin của các nhà cung cấp hiện có.
 
+## Giao thức
+
+Các trang web làm việc với OVNP qua **Giao thức ký cục bộ OVNP** (OVNP Local Signing Protocol), một giao thức HTTP mở chạy tại `127.0.0.1`:
+
+- Đặc tả: [docs/protocol/ovnp-local-signing-protocol-v1.md](docs/protocol/ovnp-local-signing-protocol-v1.md)
+- Mô tả theo chuẩn OpenAPI 3.1: [docs/protocol/openapi.yaml](docs/protocol/openapi.yaml)
+
+Giao thức được viết để bất kỳ phần mềm hỗ trợ ký nào cũng có thể triển khai, không riêng OVNP. Bản đặc tả hiện chỉ có tiếng Anh.
+
+## Lời mời gửi các tổ chức CA và nhà cung cấp plugin ký số
+
+Hiện nay mỗi tổ chức cung cấp dịch vụ chứng thực chữ ký số (CA) và mỗi nhà cung cấp plugin lại có một plugin ký số riêng, với một giao diện lập trình (API) cục bộ riêng. Hệ quả là:
+
+- một trang web muốn nhận token của năm nhà cung cấp phải tích hợp năm plugin;
+- người dùng phải cài nhiều plugin cùng làm một việc;
+- mỗi plugin tự giải quyết những vấn đề bảo mật giống nhau (kiểm tra nguồn gọi, xử lý mã PIN, xin người dùng xác nhận) theo một cách khác nhau.
+
+Chúng tôi mong cùng thống nhất một giao thức mở duy nhất. Khi đó, trang web chỉ cần tích hợp một lần là dùng được với bất kỳ phần mềm hỗ trợ ký nào tuân theo giao thức mà người dùng đang có, dù đó là OVNP hay phần mềm của chính nhà cung cấp.
+
+Chúng tôi trân trọng mời các tổ chức CA, các nhà cung cấp plugin, và đội ngũ phát triển các hệ thống dịch vụ công, thuế và hóa đơn điện tử cùng xem xét bản dự thảo và góp ý để hoàn thiện. Lời mời này gửi tới VNPT-CA, Viettel-CA, FPT-CA, BKAV-CA, Nacencomm và các đơn vị khác.
+
+- **Góp ý cho bản dự thảo:** hãy mở một issue trong kho mã này. Khi phiên bản 1 còn là dự thảo, các thay đổi lớn vẫn có thể được đưa vào.
+- **Triển khai trong phần mềm của bạn:** bản đặc tả dùng giấy phép MIT như toàn bộ kho mã, nên bạn có thể áp dụng mà không cần xin phép. Nếu bạn báo cho chúng tôi biết, việc giữ tương thích sẽ dễ dàng hơn.
+- **Cho chúng tôi biết giao thức hiện tại của bạn cần gì:** trong khi chưa có giao thức chung, OVNP dự kiến làm các bộ chuyển đổi tương thích với giao thức plugin hiện có. Nếu bạn mô tả giao thức của mình, bộ chuyển đổi có thể khớp chính xác mà không phải phỏng đoán.
+
+OVNP là một dự án mã nguồn mở độc lập, không liên kết với và không được bảo trợ bởi bất kỳ tổ chức nào được nêu tên ở đây.
+
 ## Thiết kế
 
 - Tài liệu thiết kế: [docs/superpowers/specs/2026-12-07-openvnpki-design.md](docs/superpowers/specs/2026-12-07-openvnpki-design.md)

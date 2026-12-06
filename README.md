@@ -23,6 +23,33 @@ Decide for yourself whether that fits your needs. You are free to use it, fork i
 
 Planned next: XML signing for e-invoices and tax filings, PDF signing, a local HTTPS certificate (for Safari), installers, and adapters for existing vendor plugin protocols.
 
+## Protocol
+
+Websites talk to OVNP through the **OVNP Local Signing Protocol**, an open HTTP protocol on `127.0.0.1`:
+
+- Specification: [docs/protocol/ovnp-local-signing-protocol-v1.md](docs/protocol/ovnp-local-signing-protocol-v1.md)
+- OpenAPI 3.1 description: [docs/protocol/openapi.yaml](docs/protocol/openapi.yaml)
+
+The protocol is written so that any signing helper can implement it, not only OVNP.
+
+## An invitation to CAs and signing-plugin vendors
+
+Today every Vietnamese CA and plugin vendor ships its own signing plugin with its own local API. As a result:
+
+- a website that accepts tokens from five providers has to integrate five plugins;
+- users install several plugins that do the same job;
+- each plugin solves the same security problems (origin checks, PIN handling, user approval) in its own way.
+
+We would like to agree on one open protocol instead. With it, a website integrates once and works with whichever compliant helper the user has, whether that is OVNP or a vendor's own helper.
+
+We invite CAs, plugin vendors, and the developers of e-government, tax and e-invoice systems to review the draft and shape it with us. That includes VNPT-CA, Viettel-CA, FPT-CA, BKAV-CA, Nacencomm and others.
+
+- **Comment on the draft.** Open an issue in this repository. Breaking changes are still possible while version 1 is a draft.
+- **Implement it in your own helper.** The specification is MIT-licensed, like the rest of this repository, so you can adopt it without asking. Telling us helps us keep the protocol compatible.
+- **Tell us what your current protocol needs.** Until a common protocol exists, OVNP plans compatibility adapters for existing plugin protocols. If you describe yours, the adapter can match it exactly and there is no guesswork.
+
+OVNP is an independent open-source project. It is not affiliated with or endorsed by any of the organizations named here.
+
 ## Design
 
 - Design document: [docs/superpowers/specs/2026-12-07-openvnpki-design.md](docs/superpowers/specs/2026-12-07-openvnpki-design.md)

@@ -326,11 +326,10 @@ Errors are `{"error": code}` with these statuses:
 | Status | Codes |
 |---|---|
 | 400 | `bad_request`, `bad_digest` |
-| 403 | `origin_not_allowed`, `denied` |
+| 403 | `origin_not_allowed`, `denied`, `cancelled` (499 is not a registered status; see docs/protocol) |
 | 404 | `no_such_certificate` |
 | 409 | `token_removed` |
 | 423 | `pin_locked` |
-| 499 | `cancelled` |
 | 500 | `internal` |
 
 `PinIncorrect` is not returned to the client. The UI shows it and asks again within the same request.

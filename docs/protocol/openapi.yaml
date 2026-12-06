@@ -1,0 +1,228 @@
+openapi: 3.1.0
+info:
+  title: OVNP Local Signing Protocol
+  version: "1.0.0-draft"
+  summary: Loopback HTTP API for listing certificates and signing SHA-256 digests with a PKCS#11 token after user approval.
+  description: |
+    Machine-readable form of docs/protocol/ovnp-local-signing-protocol-v1.md.
+    The prose document is normative; where they differ, the prose wins.
+  license:
+    name: MIT
+    identifier: MIT
+servers:
+  - url: http://127.0.0.1:{port}
+    description: Signing helper on the loopback interface. Clients discover the port by trying 52080 to 52089 in order.
+    variables:
+      port:
+        default: "52080"
+        enum: ["52080", "52081", "52082", "52083", "52084", "52085", "52086", "52087", "52088", "52089"]
+paths:
+  /v1/status:
+    get:
+      operationId: getStatus
+      summary: Report that a helper is running.
+      responses:
+        "200":
+          description: Helper status.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Status" }
+  /v1/certificates:
+    parameters:
+      - $ref: "#/components/parameters/Origin"
+    get:
+      operationId: listCertificates
+      summary: List certificates on all present tokens.
+      description: Requires an allowed origin. An unknown origin may cause the helper to ask the user first.
+      responses:
+        "200":
+          description: Certificates. Empty when no usable token is present.
+          headers:
+            Access-Control-Allow-Origin: { $ref: "#/components/headers/AccessControlAllowOrigin" }
+            Vary: { $ref: "#/components/headers/Vary" }
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Certificate" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/Internal" }
+    options:
+      operationId: preflightCertificates
+      summary: CORS preflight.
+      parameters:
+        - $ref: "#/components/parameters/AccessControlRequestPrivateNetwork"
+      responses:
+        "204": { $ref: "#/components/responses/Preflight" }
+        "403": { description: Origin blocked, or unknown while the helper is set to refuse. }
+  /v1/sign:
+    parameters:
+      - $ref: "#/components/parameters/Origin"
+    post:
+      operationId: sign
+      summary: Ask the user to approve one signature over a SHA-256 digest.
+      description: |
+        The request is validated before anything is shown to the user. The call returns
+        only after the user decides, which may take minutes. Clients should not time out
+        in less than 5 minutes. Request bodies over 64 KiB get 413.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SignRequest" }
+      responses:
+        "200":
+          description: Signed.
+          headers:
+            Access-Control-Allow-Origin: { $ref: "#/components/headers/AccessControlAllowOrigin" }
+            Vary: { $ref: "#/components/headers/Vary" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SignResult" }
+        "400":
+          description: "`bad_request` or `bad_digest`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: "`origin_not_allowed`, `denied` or `cancelled`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: "`no_such_certificate`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: "`token_removed`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413":
+          description: Request body larger than 64 KiB. No body is defined.
+        "423":
+          description: "`pin_locked`. Refused without attempting a login."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500": { $ref: "#/components/responses/Internal" }
+    options:
+      operationId: preflightSign
+      summary: CORS preflight.
+      parameters:
+        - $ref: "#/components/parameters/AccessControlRequestPrivateNetwork"
+      responses:
+        "204": { $ref: "#/components/responses/Preflight" }
+        "403": { description: Origin blocked, or unknown while the helper is set to refuse. }
+components:
+  parameters:
+    Origin:
+      name: Origin
+      in: header
+      required: true
+      description: Web origin of the client (RFC 6454). Sent by browsers automatically.
+      schema: { type: string, examples: ["https://dichvucong.gov.vn"] }
+    AccessControlRequestPrivateNetwork:
+      name: Access-Control-Request-Private-Network
+      in: header
+      required: false
+      schema: { type: string, enum: ["true"] }
+  headers:
+    AccessControlAllowOrigin:
+      description: The request's Origin, echoed. Present only for allowed origins. Never `*`.
+      schema: { type: string }
+    Vary:
+      schema: { type: string, const: Origin }
+  responses:
+    Preflight:
+      description: Preflight accepted.
+      headers:
+        Access-Control-Allow-Origin: { $ref: "#/components/headers/AccessControlAllowOrigin" }
+        Vary: { $ref: "#/components/headers/Vary" }
+        Access-Control-Allow-Methods:
+          schema: { type: string, const: "GET, POST, OPTIONS" }
+        Access-Control-Allow-Headers:
+          schema: { type: string, const: content-type }
+        Access-Control-Max-Age:
+          schema: { type: string, const: "600" }
+        Access-Control-Allow-Private-Network:
+          description: Present when the preflight asked for private network access.
+          schema: { type: string, const: "true" }
+    Forbidden:
+      description: "`origin_not_allowed`."
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Internal:
+      description: "`internal`."
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+  schemas:
+    Base64:
+      type: string
+      contentEncoding: base64
+      description: RFC 4648 Section 4, standard alphabet, with padding, no line breaks.
+    Status:
+      type: object
+      required: [version, tokens, certificates]
+      properties:
+        version: { type: string, description: Helper software version (informational). }
+        tokens: { type: integer, minimum: 0 }
+        certificates: { type: integer, minimum: 0 }
+    Certificate:
+      type: object
+      required: [id, subjectCn, issuerCn, serialHex, notBefore, notAfter, key, pinState, certificate]
+      properties:
+        id: { type: string, description: Opaque certificate ID. Do not parse. }
+        subjectCn: { type: string }
+        organization: { type: [string, "null"] }
+        taxCode: { type: [string, "null"], description: "From subject UID `MST:<code>`." }
+        personalId: { type: [string, "null"], description: "From subject UID `CCCD:<n>` or `CMND:<n>`." }
+        issuerCn: { type: string }
+        serialHex: { type: string, pattern: "^[0-9a-f]+$" }
+        notBefore: { type: string, format: date-time }
+        notAfter: { type: string, format: date-time }
+        key: { type: string, pattern: "^(RSA-[0-9]+|EC-P256)$" }
+        pinState: { type: string, enum: [ok, count_low, final_try, locked] }
+        certificate:
+          $ref: "#/components/schemas/Base64"
+          description: DER X.509 certificate.
+    SignRequest:
+      type: object
+      required: [certId, digestAlg, digest, document]
+      properties:
+        certId: { type: string }
+        digestAlg: { type: string, const: SHA-256 }
+        digest:
+          $ref: "#/components/schemas/Base64"
+          description: SHA-256 digest; must decode to exactly 32 bytes.
+        document:
+          type: object
+          required: [name, kind]
+          properties:
+            name: { type: string, description: Shown to the user. }
+            kind: { type: string, description: "Short label, e.g. xml, pdf, invoice." }
+            summary: { type: [string, "null"], description: One line shown to the user. }
+    SignResult:
+      type: object
+      required: [signature, certificate, publicKey]
+      properties:
+        signature:
+          $ref: "#/components/schemas/Base64"
+          description: RSASSA-PKCS1-v1_5 signature for RSA keys; 64-byte r||s for EC-P256.
+        certificate:
+          $ref: "#/components/schemas/Base64"
+          description: DER X.509 signing certificate.
+        publicKey:
+          $ref: "#/components/schemas/Base64"
+          description: DER SubjectPublicKeyInfo.
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+          description: Error code. Clients must treat unknown codes as failures.
+          examples: [bad_request, bad_digest, origin_not_allowed, denied, cancelled, no_such_certificate, token_removed, pin_locked, internal]
