@@ -47,7 +47,9 @@ impl Default for Settings {
         Settings {
             language: Language::System,
             theme: ThemePref::System,
-            start_at_login: true,
+            // Off until the user turns it on: a login item is not something
+            // to add behind their back.
+            start_at_login: false,
             remember_pin: RememberPin::Never,
             port: 52080,
             custom_modules: Vec::new(),

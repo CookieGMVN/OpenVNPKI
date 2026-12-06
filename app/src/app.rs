@@ -24,7 +24,7 @@ use tokio::sync::mpsc;
 use crate::approval::{self, Gone, INPUT_GUARD, Prompt, Prompts, display_origin};
 use crate::dialogs::{DialogResult, Dialogs, SaveKind};
 use crate::nav::{NavAction, NavCounts};
-use crate::notify::Notifier;
+use crate::notify::{self, Notifier};
 use crate::pages::requests::RequestsAction;
 use crate::pages::settings::SettingsAction;
 use crate::pages::sites::{AddSite, AddSiteResult, SitesAction};
@@ -256,13 +256,15 @@ impl OvnpApp {
             eprintln!("ovnp: could not save settings: {e}");
             self.toast(t!("toast.settings_save_failed").into_owned(), true);
         }
+        let remember =
+            |s: &Settings| wiring::effective_remember(s.remember_pin, wiring::LOCK_CLEARING);
         *self
             .remember_mode
             .write()
-            .unwrap_or_else(|e| e.into_inner()) = new.remember_pin;
+            .unwrap_or_else(|e| e.into_inner()) = remember(&new);
         self.ask_unknown
             .store(new.ask_unknown_sites, Ordering::SeqCst);
-        if new.remember_pin == RememberPin::Never && old.remember_pin != RememberPin::Never {
+        if remember(&new) == RememberPin::Never && remember(&old) != RememberPin::Never {
             // The user stopped remembering PINs: drop the ones held now.
             wiring::forget_all(&self.policy);
         }
@@ -426,7 +428,7 @@ impl OvnpApp {
             let text = t!(
                 "toast.silent_signed",
                 origin = display_origin(&f.origin),
-                document = f.document
+                document = notify::clean_document(&f.document)
             )
             .into_owned();
             self.toast(text, true);
@@ -1714,6 +1716,42 @@ mod tests {
         assert!(app.guard_until.is_some(), "the window was raised");
     }
 
+    /// The fallback toast shows the site-written document name the same
+    /// way the notification does: no control characters, shortened.
+    #[test]
+    fn notification_failure_toast_cleans_document_name() {
+        let _l = crate::test_locale("en");
+        let mut f = app_with(Options {
+            notify_fails: true,
+            ..Options::default()
+        });
+        let document = format!("Hóa\nđơn {}", "x".repeat(500));
+        f.gateway
+            .try_send(GatewayEvent::SilentSigned {
+                origin: "https://einvoice.example.vn".into(),
+                document: document.clone(),
+            })
+            .unwrap();
+        run_until(&mut f, |app| !app.toasts.is_empty());
+        let expected = t!(
+            "toast.silent_signed",
+            origin = "einvoice.example.vn",
+            document = crate::notify::clean_document(&document)
+        )
+        .into_owned();
+        let app = f.harness.state();
+        assert!(
+            app.toasts.iter().any(|t| t.text == expected),
+            "missing toast {expected:?}"
+        );
+        assert!(app.toasts.iter().all(|t| !t.text.contains('\n')));
+        assert!(
+            app.toasts
+                .iter()
+                .all(|t| !t.text.contains(&"x".repeat(100)))
+        );
+    }
+
     #[test]
     fn settings_save_failure_shows_toast() {
         use std::os::unix::fs::PermissionsExt;
@@ -1741,11 +1779,10 @@ mod tests {
         let mut f = app();
         let plist = crate::login_item::plist_path(&f.launch_agents);
         goto(&mut f, Page::Settings);
-        // On by default; switching it off removes the agent, on writes it.
-        let label = t!("settings.start_at_login").into_owned();
-        f.harness.get_by_label(&label).click();
-        f.harness.run_steps(3);
+        // Off by default; switching it on writes the agent, off removes it.
+        assert!(!f.harness.state().store.settings().start_at_login);
         assert!(!plist.exists());
+        let label = t!("settings.start_at_login").into_owned();
         f.harness.get_by_label(&label).click();
         f.harness.run_steps(3);
         if cfg!(target_os = "macos") {
@@ -1753,6 +1790,9 @@ mod tests {
             let exe = std::env::current_exe().unwrap();
             assert!(text.contains(&*exe.to_string_lossy()), "{text}");
         }
+        f.harness.get_by_label(&label).click();
+        f.harness.run_steps(3);
+        assert!(!plist.exists());
     }
 
     #[test]

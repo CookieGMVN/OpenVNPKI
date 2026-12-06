@@ -42,10 +42,13 @@ const SUBMIT_TIMEOUT: Duration = Duration::from_secs(90);
 /// app must not land in the PIN field (or press Enter on it).
 pub const INPUT_GUARD: Duration = Duration::from_millis(750);
 
-/// Silent grants are offered: every silent signature raises a system
-/// notification (protocol §9.3.3, `notify::notify_silent`), with a toast and
-/// a raised window when the notification cannot be shown.
-const SILENT_GRANTS_ENABLED: bool = true;
+/// Silent grants are off in M1. Every silent signature must raise a system
+/// notification (protocol §9.3.3, `notify::notify_silent`), and on macOS
+/// nobody has yet confirmed that it is actually delivered (an unsigned
+/// binary may be refused without an error). The checkbox shows "coming in a
+/// later version"; the gateway's silent path and revocation stay in place.
+// TODO(M2): re-enable after a human verifies macOS notification delivery.
+const SILENT_GRANTS_ENABLED: bool = false;
 
 fn empty_pin() -> Zeroizing<String> {
     Zeroizing::new(String::with_capacity(PIN_CAPACITY))
@@ -791,7 +794,9 @@ pub fn approval_modal(
                         if r.changed() {
                             p.silent = silent;
                         }
-                        if !p.remember {
+                        if !SILENT_GRANTS_ENABLED {
+                            r.on_disabled_hover_text(t!("common.coming_later"));
+                        } else if !p.remember {
                             r.on_disabled_hover_text(t!("sign.silent_needs_remember"));
                         } else if p.site_asks_every_time {
                             r.on_disabled_hover_text(t!("sign.silent_site_asks"));
@@ -1090,26 +1095,32 @@ pub mod tests {
         assert!(cb.accesskit_node().is_disabled());
     }
 
-    /// With Remember PIN on, the user may opt in to a 10-minute silent
-    /// grant; every silent signature is announced (see `app` tests).
+    /// Silent grants are off in M1 (see `SILENT_GRANTS_ENABLED`): the
+    /// checkbox is disabled even with Remember PIN on, says it comes later,
+    /// and no silent grant is ever requested.
     #[test]
-    fn silent_checkbox_enabled_with_remember_and_sent() {
+    fn silent_checkbox_disabled_in_this_build() {
         let _l = crate::test_locale("en");
         let dont_ask = t!("sign.dont_ask").into_owned();
         for mode in [RememberPin::FiveMinutes, RememberPin::UntilUnplug] {
-            let mut h = harness(pending(PinState::Ok, mode));
+            let mut p = pending(PinState::Ok, mode);
+            p.silent = true; // even if it were set somehow
+            let mut h = harness(p);
             let cb = h.get_by_role_and_label(Role::CheckBox, &dont_ask);
-            assert!(!cb.accesskit_node().is_disabled(), "{mode:?}");
-            cb.click();
-            h.run_steps(2);
-            assert!(h.state().silent, "{mode:?}");
+            assert!(cb.accesskit_node().is_disabled(), "{mode:?}");
+            cb.hover();
+            h.run_steps(30);
+            assert!(
+                h.query_by_label(&t!("common.coming_later")).is_some(),
+                "{mode:?}: tooltip"
+            );
             h.state_mut().pin.push('1');
             match approve(h.state_mut()) {
                 ApprovalDecision::Approve {
                     remember,
                     silent_10min,
                     ..
-                } => assert!(remember && silent_10min, "{mode:?}"),
+                } => assert!(remember && !silent_10min, "{mode:?}"),
                 ApprovalDecision::Deny => panic!("expected Approve"),
             }
         }
@@ -1252,7 +1263,8 @@ pub mod tests {
                 silent_10min,
             }) => {
                 assert_eq!(pin.as_str(), "1111");
-                assert!(remember && silent_10min);
+                // Silent grants are off in M1.
+                assert!(remember && !silent_10min);
             }
             other => panic!("expected Approve, got {other:?}"),
         }

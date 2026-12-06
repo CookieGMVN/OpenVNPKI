@@ -199,6 +199,15 @@ mod tests {
     }
 
     #[test]
+    fn start_at_login_is_off_by_default() {
+        assert!(!Settings::default().start_at_login);
+        // A settings file without the key gets the default too.
+        let d = tempfile::tempdir().unwrap();
+        fs::write(d.path().join("settings.json"), r#"{"port":52080}"#).unwrap();
+        assert!(!Store::open(d.path()).unwrap().settings().start_at_login);
+    }
+
+    #[test]
     fn corrupt_settings_fall_back_to_default_and_keep_backup() {
         let d = tempfile::tempdir().unwrap();
         fs::write(d.path().join("settings.json"), "{").unwrap();

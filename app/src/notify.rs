@@ -20,13 +20,21 @@ pub fn system_notifier() -> Notifier {
     Arc::new(notify_silent)
 }
 
-/// Title and body of the silent-signature notification. The document name
-/// comes from the site: control characters are dropped and it is shortened.
-pub fn silent_text(origin: &str, document: &str) -> (String, String) {
-    let mut doc: String = document.chars().filter(|c| !c.is_control()).collect();
+/// A site-written document name made fit to show in one line: control
+/// characters dropped, cut to [`DOCUMENT_CHARS`] characters.
+pub fn clean_document(document: &str) -> String {
+    let doc: String = document.chars().filter(|c| !c.is_control()).collect();
     if doc.chars().count() > DOCUMENT_CHARS {
-        doc = doc.chars().take(DOCUMENT_CHARS - 1).collect::<String>() + "…";
+        doc.chars().take(DOCUMENT_CHARS - 1).collect::<String>() + "…"
+    } else {
+        doc
     }
+}
+
+/// Title and body of the silent-signature notification. The document name
+/// comes from the site, so it goes through [`clean_document`].
+pub fn silent_text(origin: &str, document: &str) -> (String, String) {
+    let doc = clean_document(document);
     let title = t!("notify.silent_title").into_owned();
     let body = t!(
         "notify.silent_body",
@@ -74,6 +82,14 @@ mod tests {
         assert!(body.contains("einvoice.example.vn"), "{body}");
         assert!(!body.contains("https://"), "{body}");
         assert!(body.contains("Hóa đơn#000185"), "{body}");
+    }
+
+    #[test]
+    fn clean_document_drops_controls_and_shortens() {
+        assert_eq!(clean_document("a\nb\tc"), "abc");
+        let long = clean_document(&"ạ".repeat(500));
+        assert_eq!(long.chars().count(), DOCUMENT_CHARS);
+        assert!(long.ends_with('…'));
     }
 
     #[test]

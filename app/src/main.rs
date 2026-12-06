@@ -40,10 +40,11 @@ fn main() -> eframe::Result {
         }
     };
 
-    // Release builds keep the LaunchAgent in step with the setting, so it
-    // follows the app when it moves. Debug runs leave it alone.
-    #[cfg(not(debug_assertions))]
+    // An installed app keeps the LaunchAgent in step with the setting, so it
+    // follows the app when it moves. A binary run from a build folder
+    // (`cargo run`, debug or release) leaves it alone.
     if let (Some(dir), Ok(exe)) = (login_item::launch_agents_dir(), std::env::current_exe())
+        && login_item::in_app_bundle(&exe)
         && let Err(e) = login_item::apply(&dir, store.settings().start_at_login, &exe)
     {
         eprintln!("ovnp: could not update start at login: {e}");

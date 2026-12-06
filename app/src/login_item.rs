@@ -73,6 +73,13 @@ pub fn apply(dir: &Path, enabled: bool, exe: &Path) -> io::Result<()> {
     }
 }
 
+/// True if `exe` runs from inside a macOS `.app` bundle. Only then does
+/// startup rewrite the LaunchAgent: a binary run from a build folder must
+/// not point the login item at itself.
+pub fn in_app_bundle(exe: &Path) -> bool {
+    exe.to_string_lossy().contains(".app/Contents/MacOS/")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -105,6 +112,25 @@ mod tests {
         assert!(!plist_path(&dir).exists());
         // Removing again is fine.
         apply(&dir, false, exe).unwrap();
+    }
+
+    #[test]
+    fn only_executables_inside_an_app_bundle_count() {
+        for exe in [
+            "/Applications/OpenVNPKI.app/Contents/MacOS/ovnp",
+            "/Users/a/Applications/Open VNPKI.app/Contents/MacOS/ovnp",
+        ] {
+            assert!(in_app_bundle(Path::new(exe)), "{exe}");
+        }
+        for exe in [
+            "/Users/a/openvnpki/target/release/ovnp",
+            "/Users/a/openvnpki/target/debug/ovnp",
+            "/Applications/OpenVNPKI.app/ovnp",
+            "/Users/a/my.app.tools/ovnp",
+            "C:\\Program Files\\OVNP\\ovnp.exe",
+        ] {
+            assert!(!in_app_bundle(Path::new(exe)), "{exe}");
+        }
     }
 
     #[test]

@@ -10,7 +10,7 @@ use ovnp_store::{Language, RememberPin, Settings, ThemePref};
 use rust_i18n::t;
 
 use super::{divider, note, section, weak};
-use crate::{fonts, theme};
+use crate::{fonts, theme, wiring};
 
 /// The lowest port the gateway may use: below it needs root on Unix.
 pub const MIN_PORT: u16 = 1024;
@@ -172,18 +172,31 @@ pub fn show(
                 RememberPin::FiveMinutes => t!("settings.pin_five_minutes"),
                 RememberPin::UntilUnplug => t!("settings.pin_until_unplug"),
             };
-            ComboBox::from_id_salt("st-pin")
-                .width(180.0)
-                .selected_text(remember(s.remember_pin))
-                .show_ui(ui, |ui| {
-                    for r in [
-                        RememberPin::Never,
-                        RememberPin::FiveMinutes,
-                        RememberPin::UntilUnplug,
-                    ] {
-                        ui.selectable_value(&mut s.remember_pin, r, remember(r));
-                    }
-                });
+            // Where the screen lock cannot clear remembered PINs yet (all
+            // but macOS), PINs are never remembered: the box shows Never
+            // and cannot be changed.
+            let lock_clearing = wiring::LOCK_CLEARING;
+            let shown = wiring::effective_remember(s.remember_pin, lock_clearing);
+            let combo = ui
+                .add_enabled_ui(lock_clearing, |ui| {
+                    ComboBox::from_id_salt("st-pin")
+                        .width(180.0)
+                        .selected_text(remember(shown))
+                        .show_ui(ui, |ui| {
+                            for r in [
+                                RememberPin::Never,
+                                RememberPin::FiveMinutes,
+                                RememberPin::UntilUnplug,
+                            ] {
+                                ui.selectable_value(&mut s.remember_pin, r, remember(r));
+                            }
+                        })
+                        .response
+                })
+                .inner;
+            if !lock_clearing {
+                combo.on_disabled_hover_text(t!("common.coming_later"));
+            }
             ui.end_row();
         });
 

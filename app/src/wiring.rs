@@ -229,7 +229,10 @@ pub fn start_runtime(store: &Store, egui_ctx: egui::Context) -> Runtime {
 
     let policy = Arc::new(Mutex::new(SessionPolicy::new(Arc::new(SystemClock))));
     let sites = Arc::new(RwLock::new(store.sites().clone()));
-    let remember_mode = Arc::new(RwLock::new(settings.remember_pin));
+    let remember_mode = Arc::new(RwLock::new(effective_remember(
+        settings.remember_pin,
+        LOCK_CLEARING,
+    )));
     let ask_unknown = Arc::new(AtomicBool::new(settings.ask_unknown_sites));
 
     forward_token_events(&tokens, &policy, &egui_ctx);
@@ -353,6 +356,20 @@ fn forget_token(policy: &Mutex<SessionPolicy>, serial: &str) {
 pub fn forget_all(policy: &Mutex<SessionPolicy>) {
     let mut p = policy.lock().unwrap_or_else(|e| e.into_inner());
     p.forget_all();
+}
+
+/// Whether remembered PINs are cleared when the screen locks or the
+/// computer sleeps on this platform (protocol §9.2.4). Only macOS so far.
+pub const LOCK_CLEARING: bool = cfg!(target_os = "macos");
+
+/// The Remember-PIN mode in effect: `saved`, or `Never` where locking the
+/// screen cannot clear remembered PINs yet.
+pub fn effective_remember(saved: RememberPin, lock_clearing: bool) -> RememberPin {
+    if lock_clearing {
+        saved
+    } else {
+        RememberPin::Never
+    }
 }
 
 /// Observers that clear remembered PINs when the screen locks, the user
@@ -612,5 +629,27 @@ mod prune_tests {
         }
         let reopened = RequestLog::open(&dir.path().join("requests.jsonl")).unwrap();
         assert!(reopened.recent(10).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod remember_tests {
+    use ovnp_store::RememberPin;
+
+    use super::{LOCK_CLEARING, effective_remember};
+
+    /// Where locking the screen cannot clear remembered PINs yet, no PIN is
+    /// remembered, whatever the settings file says.
+    #[test]
+    fn remember_pin_is_never_without_lock_clearing() {
+        for r in [
+            RememberPin::Never,
+            RememberPin::FiveMinutes,
+            RememberPin::UntilUnplug,
+        ] {
+            assert_eq!(effective_remember(r, false), RememberPin::Never, "{r:?}");
+            assert_eq!(effective_remember(r, true), r, "{r:?}");
+        }
+        assert_eq!(LOCK_CLEARING, cfg!(target_os = "macos"));
     }
 }
