@@ -1,6 +1,8 @@
 //! The token worker: one thread owns every PKCS#11 context, polls for tokens,
 //! and performs all token I/O on behalf of [`TokenHandle`].
 
+use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -118,7 +120,7 @@ impl TokenHandle {
                 reply,
             })
             .map_err(|_| worker_gone())?;
-        rx.recv().map_err(|_| worker_gone())?
+        wait(&rx)
     }
 
     pub fn export_cert(&self, cert: &CertId) -> Result<Vec<u8>, OvnpError> {
@@ -129,7 +131,7 @@ impl TokenHandle {
                 reply,
             })
             .map_err(|_| worker_gone())?;
-        rx.recv().map_err(|_| worker_gone())?
+        wait(&rx)
     }
 
     /// A new event stream; each call gets its own receiver.
@@ -141,6 +143,19 @@ impl TokenHandle {
 
     pub fn set_modules(&self, modules: Vec<ModuleInfo>) {
         let _ = self.tx.send(Request::SetModules(modules));
+    }
+}
+
+/// How long `sign` and `export_cert` wait for the worker before giving up.
+/// A timeout does not unstick the worker: a blocked driver call can keep the
+/// worker thread busy long after the caller has returned.
+const REPLY_TIMEOUT: Duration = Duration::from_secs(60);
+
+fn wait<T>(rx: &Receiver<Result<T, OvnpError>>) -> Result<T, OvnpError> {
+    match rx.recv_timeout(REPLY_TIMEOUT) {
+        Ok(r) => r,
+        Err(RecvTimeoutError::Timeout) => Err(OvnpError::Pkcs11("timeout".into())),
+        Err(RecvTimeoutError::Disconnected) => Err(worker_gone()),
     }
 }
 
@@ -161,6 +176,7 @@ pub fn spawn_worker(modules: Vec<ModuleInfo>, poll: Duration) -> TokenHandle {
             let mut w = Worker {
                 modules: Vec::new(),
                 shared: worker_shared,
+                retry: HashSet::new(),
             };
             w.set_modules(modules);
             w.scan();
@@ -180,6 +196,8 @@ struct Loaded {
 struct Worker {
     modules: Vec<Loaded>,
     shared: Arc<Mutex<Shared>>,
+    /// Tokens whose certificate read failed; retried on the next scan.
+    retry: HashSet<(PathBuf, u64, String)>,
 }
 
 impl Worker {
@@ -193,7 +211,16 @@ impl Worker {
                     pin,
                     reply,
                 }) => {
-                    let _ = reply.send(self.sign(&cert, alg, &digest, &pin));
+                    let result = self.sign(&cert, alg, &digest, &pin);
+                    let pin_failed = matches!(
+                        result,
+                        Err(OvnpError::PinIncorrect | OvnpError::PinLocked)
+                    );
+                    let _ = reply.send(result);
+                    if pin_failed {
+                        // Refresh counters so subscribers see FinalTry/Locked now.
+                        self.scan();
+                    }
                 }
                 Ok(Request::Export { cert, reply }) => {
                     let _ = reply.send(self.export(&cert));
@@ -228,6 +255,7 @@ impl Worker {
     fn scan(&mut self) {
         let old = self.snapshot();
         let mut new: Vec<TokenInfo> = Vec::new();
+        let mut retry: HashSet<(PathBuf, u64, String)> = HashSet::new();
         for m in &self.modules {
             let Ok(slots) = m.ctx.get_slots_with_token() else {
                 continue;
@@ -236,18 +264,34 @@ impl Worker {
                 let Ok(ti) = m.ctx.get_token_info(slot) else {
                     continue;
                 };
+                // SoftHSM (and some drivers) expose an empty slot with an
+                // uninitialized token; it is not something to show or sign with.
+                if !ti.token_initialized() {
+                    continue;
+                }
                 let serial = ti.serial_number().trim().to_owned();
                 let pin_state = pin_state_from_flags(PinFlags {
                     count_low: ti.user_pin_count_low(),
                     final_try: ti.user_pin_final_try(),
                     locked: ti.user_pin_locked(),
                 });
+                let key = (m.info.path.clone(), slot.id(), serial.clone());
                 let cached = old.iter().find(|t| {
                     t.serial == serial && t.slot_id == slot.id() && t.module == m.info.path
                 });
                 let certs = match cached {
-                    Some(t) => t.certs.clone(),
-                    None => read_certs(&m.ctx, slot, &serial).unwrap_or_default(),
+                    Some(t) if !self.retry.contains(&key) => t.certs.clone(),
+                    _ => match read_certs(&m.ctx, slot, &serial) {
+                        Ok(c) => {
+                            self.retry.remove(&key);
+                            c
+                        }
+                        Err(e) => {
+                            eprintln!("ovnp: cannot read certificates on slot {}: {e}", slot.id());
+                            retry.insert(key);
+                            Vec::new()
+                        }
+                    },
                 };
                 new.push(TokenInfo {
                     slot_id: slot.id(),
@@ -261,6 +305,7 @@ impl Worker {
                 });
             }
         }
+        self.retry = retry;
         if new == old {
             return;
         }
@@ -282,19 +327,7 @@ impl Worker {
     }
 
     fn locate(&self, cert: &CertId) -> Result<(&Loaded, TokenInfo, CertInfo, Vec<u8>), OvnpError> {
-        let tokens = self.snapshot();
-        let (serial, hex) = cert.0.rsplit_once(':').ok_or(OvnpError::NoSuchCert)?;
-        let cka_id = from_hex(hex).ok_or(OvnpError::NoSuchCert)?;
-        let token = tokens
-            .into_iter()
-            .find(|t| t.serial == serial)
-            .ok_or(OvnpError::NoSuchCert)?;
-        let info = token
-            .certs
-            .iter()
-            .find(|c| &c.id == cert)
-            .cloned()
-            .ok_or(OvnpError::NoSuchCert)?;
+        let (token, info, cka_id) = find_cert(&self.snapshot(), cert)?;
         let module = self
             .modules
             .iter()
@@ -326,9 +359,20 @@ impl Worker {
         }
         let (module, token, info, cka_id) = self.locate(cert)?;
         let spki = spki_of(&info.der)?;
-        precheck(token.pin_state)?;
 
+        // The snapshot may be a poll interval old: confirm the same token is
+        // still in the slot and judge the PIN state by fresh flags.
         let slot = Slot::try_from(token.slot_id).map_err(map_err)?;
+        let fresh = module.ctx.get_token_info(slot).map_err(map_err)?;
+        if fresh.serial_number().trim() != token.serial {
+            return Err(OvnpError::TokenRemoved);
+        }
+        precheck(pin_state_from_flags(PinFlags {
+            count_low: fresh.user_pin_count_low(),
+            final_try: fresh.user_pin_final_try(),
+            locked: fresh.user_pin_locked(),
+        }))?;
+
         let session = module.ctx.open_rw_session(slot).map_err(map_err)?;
         let result = sign_in_session(&session, &info.key, &cka_id, digest, pin);
         // Always log out and close, whatever happened above.
@@ -340,6 +384,26 @@ impl Worker {
             public_key_spki: spki,
         })
     }
+}
+
+/// Resolves a cert id against a snapshot. A serial that is no longer present
+/// means the token went away; a malformed id or unknown cert is `NoSuchCert`.
+fn find_cert(
+    tokens: &[TokenInfo],
+    cert: &CertId,
+) -> Result<(TokenInfo, CertInfo, Vec<u8>), OvnpError> {
+    let (serial, hex) = cert.0.rsplit_once(':').ok_or(OvnpError::NoSuchCert)?;
+    let cka_id = from_hex(hex).ok_or(OvnpError::NoSuchCert)?;
+    let token = tokens
+        .iter()
+        .find(|t| t.serial == serial)
+        .ok_or(OvnpError::TokenRemoved)?;
+    let info = token
+        .certs
+        .iter()
+        .find(|c| &c.id == cert)
+        .ok_or(OvnpError::NoSuchCert)?;
+    Ok((token.clone(), info.clone(), cka_id))
 }
 
 fn sign_in_session(
@@ -427,7 +491,11 @@ fn map_err(e: P11Error) -> OvnpError {
         P11Error::Pkcs11(rv, _) => match rv {
             RvError::PinIncorrect => OvnpError::PinIncorrect,
             RvError::PinLocked => OvnpError::PinLocked,
-            RvError::DeviceRemoved | RvError::TokenNotPresent | RvError::SessionHandleInvalid => {
+            RvError::DeviceRemoved
+            | RvError::TokenNotPresent
+            | RvError::TokenNotRecognized
+            | RvError::SlotIdInvalid
+            | RvError::SessionHandleInvalid => {
                 OvnpError::TokenRemoved
             }
             other => OvnpError::Pkcs11(format!("{other:?}")),
@@ -462,6 +530,65 @@ mod tests {
         assert_eq!(f(true, false, false), PinState::CountLow);
         assert_eq!(f(true, true, false), PinState::FinalTry);
         assert_eq!(f(true, true, true), PinState::Locked);
+    }
+
+    fn fake_token() -> TokenInfo {
+        TokenInfo {
+            slot_id: 0,
+            label: "t".into(),
+            manufacturer: String::new(),
+            model: String::new(),
+            serial: "S1".into(),
+            module: PathBuf::from("/m"),
+            pin_state: PinState::Ok,
+            certs: vec![CertInfo {
+                id: CertId::new("S1", &[1]),
+                subject_cn: String::new(),
+                organization: None,
+                tax_code: None,
+                personal_id: None,
+                issuer_cn: String::new(),
+                serial_hex: String::new(),
+                not_before: time::OffsetDateTime::UNIX_EPOCH,
+                not_after: time::OffsetDateTime::UNIX_EPOCH,
+                key: KeyKind::EcP256,
+                sha256_fingerprint_hex: String::new(),
+                der: vec![],
+            }],
+        }
+    }
+
+    #[test]
+    fn find_cert_distinguishes_removed_from_unknown() {
+        let tokens = vec![fake_token()];
+        assert!(find_cert(&tokens, &CertId::new("S1", &[1])).is_ok());
+        let err = |id: &str| find_cert(&tokens, &CertId(id.into())).unwrap_err();
+        assert_eq!(err("S1:02"), OvnpError::NoSuchCert);
+        assert_eq!(err("S1:zz"), OvnpError::NoSuchCert);
+        assert_eq!(err("garbage"), OvnpError::NoSuchCert);
+        assert_eq!(err("GONE:01"), OvnpError::TokenRemoved);
+        assert_eq!(
+            find_cert(&[], &CertId::new("S1", &[1])).unwrap_err(),
+            OvnpError::TokenRemoved
+        );
+    }
+
+    #[test]
+    fn rv_errors_map_to_ovnp_errors() {
+        use cryptoki::context::Function;
+        let m = |rv| map_err(P11Error::Pkcs11(rv, Function::Login));
+        assert_eq!(m(RvError::PinIncorrect), OvnpError::PinIncorrect);
+        assert_eq!(m(RvError::PinLocked), OvnpError::PinLocked);
+        for rv in [
+            RvError::DeviceRemoved,
+            RvError::TokenNotPresent,
+            RvError::TokenNotRecognized,
+            RvError::SlotIdInvalid,
+            RvError::SessionHandleInvalid,
+        ] {
+            assert_eq!(m(rv), OvnpError::TokenRemoved);
+        }
+        assert!(matches!(m(RvError::GeneralError), OvnpError::Pkcs11(_)));
     }
 
     #[test]

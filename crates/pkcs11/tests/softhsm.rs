@@ -111,8 +111,11 @@ fn rejects_wrong_digest_length() {
 #[test]
 fn unknown_cert_is_reported() {
     let Some(h) = handle() else { return };
-    let r = h.export_cert(&CertId("nope:ff".into()));
+    let serial = h.tokens()[0].serial.clone();
+    let r = h.export_cert(&CertId::new(&serial, &[0xff]));
     assert!(matches!(r, Err(OvnpError::NoSuchCert)), "{r:?}");
+    let r = h.export_cert(&CertId("nope:ff".into()));
+    assert!(matches!(r, Err(OvnpError::TokenRemoved)), "{r:?}");
 }
 
 #[test]

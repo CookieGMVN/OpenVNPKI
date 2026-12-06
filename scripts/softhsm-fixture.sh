@@ -7,7 +7,11 @@ UTIL=/opt/homebrew/bin/softhsm2-util
 P11=/opt/homebrew/bin/pkcs11-tool
 SSL=/opt/homebrew/bin/openssl
 {
-  rm -rf "$DIR"; mkdir -p "$DIR/tokens"; DIR="$(cd "$DIR" && pwd)"
+  mkdir -p "$DIR"; DIR="$(cd "$DIR" && pwd)"
+  # Only ever delete what this script creates, never the whole directory.
+  rm -rf "$DIR/tokens" "$DIR/softhsm2.conf"
+  rm -f "$DIR"/rsa.* "$DIR"/ec.*
+  mkdir -p "$DIR/tokens"
   cat > "$DIR/softhsm2.conf" <<CONF
 directories.tokendir = $DIR/tokens
 objectstore.backend = file
