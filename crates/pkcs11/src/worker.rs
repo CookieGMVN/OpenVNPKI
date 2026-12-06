@@ -1,0 +1,474 @@
+//! The token worker: one thread owns every PKCS#11 context, polls for tokens,
+//! and performs all token I/O on behalf of [`TokenHandle`].
+
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use cryptoki::context::{CInitializeArgs, CInitializeFlags, Pkcs11};
+use cryptoki::error::{Error as P11Error, RvError};
+use cryptoki::mechanism::Mechanism;
+use cryptoki::object::{Attribute, AttributeType, ObjectClass};
+use cryptoki::session::{Session, UserType};
+use cryptoki::slot::Slot;
+use cryptoki::types::AuthPin;
+use ovnp_core::{
+    CertId, CertInfo, DigestAlg, KeyKind, OvnpError, PinState, SignResult, TokenInfo,
+};
+use x509_parser::prelude::{FromDer, X509Certificate};
+use zeroize::Zeroizing;
+
+use crate::cert::parse_cert;
+use crate::discovery::ModuleInfo;
+
+/// DER prefix of a SHA-256 `DigestInfo`; the 32-byte digest follows.
+const SHA256_DIGEST_INFO: [u8; 19] = [
+    0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05,
+    0x00, 0x04, 0x20,
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TokenEvent {
+    /// A token appeared or its state (PIN counters, certificates) changed.
+    Changed,
+    /// A token with this serial is gone.
+    Removed { serial: String },
+}
+
+/// The PIN-related bits of a token's flags (`CKF_USER_PIN_*`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PinFlags {
+    pub count_low: bool,
+    pub final_try: bool,
+    pub locked: bool,
+}
+
+/// Pure mapping from token flags to the PIN state OVNP shows.
+pub fn pin_state_from_flags(flags: PinFlags) -> PinState {
+    if flags.locked {
+        PinState::Locked
+    } else if flags.final_try {
+        PinState::FinalTry
+    } else if flags.count_low {
+        PinState::CountLow
+    } else {
+        PinState::Ok
+    }
+}
+
+/// Refuse to attempt a login that cannot succeed, so a locked token never
+/// burns a try (or shows a misleading "wrong PIN").
+pub fn precheck(pin_state: PinState) -> Result<(), OvnpError> {
+    match pin_state {
+        PinState::Locked => Err(OvnpError::PinLocked),
+        PinState::Ok | PinState::CountLow | PinState::FinalTry => Ok(()),
+    }
+}
+
+enum Request {
+    Sign {
+        cert: CertId,
+        alg: DigestAlg,
+        digest: Vec<u8>,
+        pin: Zeroizing<String>,
+        reply: Sender<Result<SignResult, OvnpError>>,
+    },
+    Export {
+        cert: CertId,
+        reply: Sender<Result<Vec<u8>, OvnpError>>,
+    },
+    SetModules(Vec<ModuleInfo>),
+}
+
+#[derive(Default)]
+struct Shared {
+    tokens: Vec<TokenInfo>,
+    subscribers: Vec<Sender<TokenEvent>>,
+}
+
+/// Cheap, cloneable front for the worker thread.
+#[derive(Clone)]
+pub struct TokenHandle {
+    tx: Sender<Request>,
+    shared: Arc<Mutex<Shared>>,
+}
+
+impl TokenHandle {
+    /// The cached snapshot from the most recent scan.
+    pub fn tokens(&self) -> Vec<TokenInfo> {
+        self.shared.lock().expect("shared lock").tokens.clone()
+    }
+
+    /// Signs a SHA-256 `digest` with the key behind `cert`. The PIN is used
+    /// for one login and is never logged or stored.
+    pub fn sign(
+        &self,
+        cert: &CertId,
+        alg: DigestAlg,
+        digest: &[u8],
+        pin: &str,
+    ) -> Result<SignResult, OvnpError> {
+        let (reply, rx) = mpsc::channel();
+        self.tx
+            .send(Request::Sign {
+                cert: cert.clone(),
+                alg,
+                digest: digest.to_vec(),
+                pin: Zeroizing::new(pin.to_owned()),
+                reply,
+            })
+            .map_err(|_| worker_gone())?;
+        rx.recv().map_err(|_| worker_gone())?
+    }
+
+    pub fn export_cert(&self, cert: &CertId) -> Result<Vec<u8>, OvnpError> {
+        let (reply, rx) = mpsc::channel();
+        self.tx
+            .send(Request::Export {
+                cert: cert.clone(),
+                reply,
+            })
+            .map_err(|_| worker_gone())?;
+        rx.recv().map_err(|_| worker_gone())?
+    }
+
+    /// A new event stream; each call gets its own receiver.
+    pub fn subscribe(&self) -> Receiver<TokenEvent> {
+        let (tx, rx) = mpsc::channel();
+        self.shared.lock().expect("shared lock").subscribers.push(tx);
+        rx
+    }
+
+    pub fn set_modules(&self, modules: Vec<ModuleInfo>) {
+        let _ = self.tx.send(Request::SetModules(modules));
+    }
+}
+
+fn worker_gone() -> OvnpError {
+    OvnpError::Pkcs11("token worker stopped".into())
+}
+
+/// Starts the `ovnp-token-worker` thread and blocks until its first scan is
+/// done, so [`TokenHandle::tokens`] is populated on return.
+pub fn spawn_worker(modules: Vec<ModuleInfo>, poll: Duration) -> TokenHandle {
+    let (tx, rx) = mpsc::channel();
+    let shared = Arc::new(Mutex::new(Shared::default()));
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let worker_shared = Arc::clone(&shared);
+    std::thread::Builder::new()
+        .name("ovnp-token-worker".into())
+        .spawn(move || {
+            let mut w = Worker {
+                modules: Vec::new(),
+                shared: worker_shared,
+            };
+            w.set_modules(modules);
+            w.scan();
+            let _ = ready_tx.send(());
+            w.run(rx, poll);
+        })
+        .expect("spawn token worker thread");
+    let _ = ready_rx.recv();
+    TokenHandle { tx, shared }
+}
+
+struct Loaded {
+    info: ModuleInfo,
+    ctx: Pkcs11,
+}
+
+struct Worker {
+    modules: Vec<Loaded>,
+    shared: Arc<Mutex<Shared>>,
+}
+
+impl Worker {
+    fn run(&mut self, rx: Receiver<Request>, poll: Duration) {
+        loop {
+            match rx.recv_timeout(poll) {
+                Ok(Request::Sign {
+                    cert,
+                    alg,
+                    digest,
+                    pin,
+                    reply,
+                }) => {
+                    let _ = reply.send(self.sign(&cert, alg, &digest, &pin));
+                }
+                Ok(Request::Export { cert, reply }) => {
+                    let _ = reply.send(self.export(&cert));
+                }
+                Ok(Request::SetModules(m)) => {
+                    self.set_modules(m);
+                    self.scan();
+                }
+                Err(RecvTimeoutError::Timeout) => self.scan(),
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        }
+    }
+
+    fn set_modules(&mut self, modules: Vec<ModuleInfo>) {
+        let mut loaded = Vec::new();
+        for info in modules {
+            match load(&info) {
+                Ok(ctx) => loaded.push(Loaded { info, ctx }),
+                Err(e) => eprintln!("ovnp: cannot load {}: {e}", info.path.display()),
+            }
+        }
+        self.modules = loaded;
+    }
+
+    fn snapshot(&self) -> Vec<TokenInfo> {
+        self.shared.lock().expect("shared lock").tokens.clone()
+    }
+
+    /// Re-reads slots, reusing cached certificates for tokens already seen,
+    /// then publishes the snapshot and notifies subscribers of any change.
+    fn scan(&mut self) {
+        let old = self.snapshot();
+        let mut new: Vec<TokenInfo> = Vec::new();
+        for m in &self.modules {
+            let Ok(slots) = m.ctx.get_slots_with_token() else {
+                continue;
+            };
+            for slot in slots {
+                let Ok(ti) = m.ctx.get_token_info(slot) else {
+                    continue;
+                };
+                let serial = ti.serial_number().trim().to_owned();
+                let pin_state = pin_state_from_flags(PinFlags {
+                    count_low: ti.user_pin_count_low(),
+                    final_try: ti.user_pin_final_try(),
+                    locked: ti.user_pin_locked(),
+                });
+                let cached = old.iter().find(|t| {
+                    t.serial == serial && t.slot_id == slot.id() && t.module == m.info.path
+                });
+                let certs = match cached {
+                    Some(t) => t.certs.clone(),
+                    None => read_certs(&m.ctx, slot, &serial).unwrap_or_default(),
+                };
+                new.push(TokenInfo {
+                    slot_id: slot.id(),
+                    label: ti.label().trim().to_owned(),
+                    manufacturer: ti.manufacturer_id().trim().to_owned(),
+                    model: ti.model().trim().to_owned(),
+                    serial,
+                    module: m.info.path.clone(),
+                    pin_state,
+                    certs,
+                });
+            }
+        }
+        if new == old {
+            return;
+        }
+        let mut events: Vec<TokenEvent> = old
+            .iter()
+            .filter(|o| !new.iter().any(|n| n.serial == o.serial))
+            .map(|o| TokenEvent::Removed {
+                serial: o.serial.clone(),
+            })
+            .collect();
+        if new.iter().any(|n| !old.contains(n)) {
+            events.push(TokenEvent::Changed);
+        }
+        let mut shared = self.shared.lock().expect("shared lock");
+        shared.tokens = new;
+        for ev in events {
+            shared.subscribers.retain(|s| s.send(ev.clone()).is_ok());
+        }
+    }
+
+    fn locate(&self, cert: &CertId) -> Result<(&Loaded, TokenInfo, CertInfo, Vec<u8>), OvnpError> {
+        let tokens = self.snapshot();
+        let (serial, hex) = cert.0.rsplit_once(':').ok_or(OvnpError::NoSuchCert)?;
+        let cka_id = from_hex(hex).ok_or(OvnpError::NoSuchCert)?;
+        let token = tokens
+            .into_iter()
+            .find(|t| t.serial == serial)
+            .ok_or(OvnpError::NoSuchCert)?;
+        let info = token
+            .certs
+            .iter()
+            .find(|c| &c.id == cert)
+            .cloned()
+            .ok_or(OvnpError::NoSuchCert)?;
+        let module = self
+            .modules
+            .iter()
+            .find(|m| m.info.path == token.module)
+            .ok_or(OvnpError::TokenRemoved)?;
+        Ok((module, token, info, cka_id))
+    }
+
+    fn export(&self, cert: &CertId) -> Result<Vec<u8>, OvnpError> {
+        Ok(self.locate(cert)?.2.der)
+    }
+
+    fn sign(
+        &self,
+        cert: &CertId,
+        alg: DigestAlg,
+        digest: &[u8],
+        pin: &str,
+    ) -> Result<SignResult, OvnpError> {
+        // Validate everything we can before touching the token.
+        match alg {
+            DigestAlg::Sha256 if digest.len() != 32 => {
+                return Err(OvnpError::Unsupported(format!(
+                    "SHA-256 digest must be 32 bytes, got {}",
+                    digest.len()
+                )));
+            }
+            DigestAlg::Sha256 => {}
+        }
+        let (module, token, info, cka_id) = self.locate(cert)?;
+        let spki = spki_of(&info.der)?;
+        precheck(token.pin_state)?;
+
+        let slot = Slot::try_from(token.slot_id).map_err(map_err)?;
+        let session = module.ctx.open_rw_session(slot).map_err(map_err)?;
+        let result = sign_in_session(&session, &info.key, &cka_id, digest, pin);
+        // Always log out and close, whatever happened above.
+        let _ = session.logout();
+        drop(session);
+        Ok(SignResult {
+            signature: result?,
+            certificate_der: info.der,
+            public_key_spki: spki,
+        })
+    }
+}
+
+fn sign_in_session(
+    session: &Session,
+    key: &KeyKind,
+    cka_id: &[u8],
+    digest: &[u8],
+    pin: &str,
+) -> Result<Vec<u8>, OvnpError> {
+    let secret = AuthPin::from(Zeroizing::new(pin.to_owned()).as_str());
+    session.login(UserType::User, Some(&secret)).map_err(map_err)?;
+    let handle = session
+        .find_objects(&[
+            Attribute::Class(ObjectClass::PRIVATE_KEY),
+            Attribute::Id(cka_id.to_vec()),
+        ])
+        .map_err(map_err)?
+        .into_iter()
+        .next()
+        .ok_or(OvnpError::NoSuchCert)?;
+    match key {
+        KeyKind::Rsa { .. } => {
+            let mut data = SHA256_DIGEST_INFO.to_vec();
+            data.extend_from_slice(digest);
+            session.sign(&Mechanism::RsaPkcs, handle, &data)
+        }
+        KeyKind::EcP256 => session.sign(&Mechanism::Ecdsa, handle, digest),
+    }
+    .map_err(map_err)
+}
+
+fn load(info: &ModuleInfo) -> Result<Pkcs11, P11Error> {
+    let ctx = Pkcs11::new(&info.path)?;
+    match ctx.initialize(CInitializeArgs::new(CInitializeFlags::OS_LOCKING_OK)) {
+        Ok(()) | Err(P11Error::Pkcs11(RvError::CryptokiAlreadyInitialized, _)) => Ok(ctx),
+        Err(e) => Err(e),
+    }
+}
+
+/// Reads all certificates on a token. Private keys are usually invisible
+/// before login, so certificates are listed on their own; the key is looked
+/// up by `CKA_ID` at sign time.
+fn read_certs(ctx: &Pkcs11, slot: Slot, serial: &str) -> Result<Vec<CertInfo>, P11Error> {
+    let session = ctx.open_ro_session(slot)?;
+    let objects = session.find_objects(&[Attribute::Class(ObjectClass::CERTIFICATE)])?;
+    let mut certs = Vec::new();
+    for obj in objects {
+        let attrs = session.get_attributes(obj, &[AttributeType::Id, AttributeType::Value])?;
+        let (mut id, mut der) = (None, None);
+        for a in attrs {
+            match a {
+                Attribute::Id(v) => id = Some(v),
+                Attribute::Value(v) => der = Some(v),
+                _ => {}
+            }
+        }
+        let (Some(id), Some(der)) = (id, der) else {
+            continue;
+        };
+        if let Ok(info) = parse_cert(&der, CertId::new(serial, &id)) {
+            certs.push(info);
+        }
+    }
+    Ok(certs)
+}
+
+fn spki_of(der: &[u8]) -> Result<Vec<u8>, OvnpError> {
+    let (_, cert) = X509Certificate::from_der(der)
+        .map_err(|e| OvnpError::Unsupported(format!("bad certificate: {e}")))?;
+    Ok(cert.subject_pki.raw.to_vec())
+}
+
+fn from_hex(s: &str) -> Option<Vec<u8>> {
+    if !s.len().is_multiple_of(2) || !s.is_ascii() {
+        return None;
+    }
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok())
+        .collect()
+}
+
+fn map_err(e: P11Error) -> OvnpError {
+    match e {
+        P11Error::Pkcs11(rv, _) => match rv {
+            RvError::PinIncorrect => OvnpError::PinIncorrect,
+            RvError::PinLocked => OvnpError::PinLocked,
+            RvError::DeviceRemoved | RvError::TokenNotPresent | RvError::SessionHandleInvalid => {
+                OvnpError::TokenRemoved
+            }
+            other => OvnpError::Pkcs11(format!("{other:?}")),
+        },
+        // Library-level failures carry no secrets, but keep the text short.
+        other => OvnpError::Pkcs11(format!("{other}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn locked_token_is_refused_without_login() {
+        assert_eq!(precheck(PinState::Locked), Err(OvnpError::PinLocked));
+        assert_eq!(precheck(PinState::FinalTry), Ok(()));
+        assert_eq!(precheck(PinState::CountLow), Ok(()));
+        assert_eq!(precheck(PinState::Ok), Ok(()));
+    }
+
+    #[test]
+    fn flags_map_to_pin_state() {
+        let f = |count_low, final_try, locked| {
+            pin_state_from_flags(PinFlags {
+                count_low,
+                final_try,
+                locked,
+            })
+        };
+        assert_eq!(f(false, false, false), PinState::Ok);
+        assert_eq!(f(true, false, false), PinState::CountLow);
+        assert_eq!(f(true, true, false), PinState::FinalTry);
+        assert_eq!(f(true, true, true), PinState::Locked);
+    }
+
+    #[test]
+    fn hex_decoding() {
+        assert_eq!(from_hex("01ab"), Some(vec![1, 0xab]));
+        assert_eq!(from_hex(""), Some(vec![]));
+        assert_eq!(from_hex("0"), None);
+        assert_eq!(from_hex("zz"), None);
+    }
+}

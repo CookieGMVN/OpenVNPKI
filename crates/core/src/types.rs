@@ -8,6 +8,15 @@ use time::OffsetDateTime;
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct CertId(pub String);
 
+impl CertId {
+    /// Builds the id from a token serial (PKCS#11 space padding trimmed) and
+    /// the certificate's `CKA_ID`.
+    pub fn new(token_serial: &str, cka_id: &[u8]) -> CertId {
+        let hex: String = cka_id.iter().map(|b| format!("{b:02x}")).collect();
+        CertId(format!("{}:{hex}", token_serial.trim()))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum KeyKind {
     Rsa { bits: u32 },
@@ -136,6 +145,12 @@ mod tests {
             sha256_fingerprint_hex: "00".into(),
             der: vec![],
         }
+    }
+
+    #[test]
+    fn cert_id_is_serial_and_lowercase_hex() {
+        assert_eq!(CertId::new("0A1B  ", &[0x01, 0xAB]).0, "0A1B:01ab");
+        assert_eq!(CertId::new("t", &[]).0, "t:");
     }
 
     #[test]
