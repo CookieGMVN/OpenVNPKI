@@ -274,6 +274,7 @@ mod tests {
 
     #[test]
     fn nav_renders_four_items_and_version() {
+        let _l = crate::test_locale("en");
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::open(dir.path()).unwrap();
         store
@@ -283,9 +284,10 @@ mod tests {
             })
             .unwrap();
         let tokens = ovnp_pkcs11::spawn_worker(Vec::new(), Duration::from_secs(60));
+        let (rt, _gateway) = crate::wiring::Runtime::detached(tokens, store.sites().clone());
         let mut harness = Harness::builder()
             .with_size([860.0, 560.0])
-            .build_eframe(|cc| OvnpApp::new(&cc.egui_ctx, store, tokens));
+            .build_eframe(|cc| OvnpApp::new(&cc.egui_ctx, store, rt));
         harness.run();
 
         for label in ["Tokens", "Requests", "Allowed sites", "Settings"] {

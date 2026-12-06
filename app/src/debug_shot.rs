@@ -1,15 +1,38 @@
 //! Debug builds only: `OVNP_SCREENSHOT=out.png cargo run -p ovnp` renders a
 //! few frames, saves one as PNG and quits. Optional overrides, none of which
-//! are saved: `OVNP_SHOT_PAGE=tokens|requests|sites|settings`,
-//! `OVNP_SHOT_THEME=light|dark`, `OVNP_SHOT_LANG=en|vi`, `OVNP_SHOT_WAITING=n`.
+//! are saved:
+//! - `OVNP_SHOT_PAGE=tokens|requests|sites|settings`,
+//!   `OVNP_SHOT_THEME=light|dark`, `OVNP_SHOT_LANG=en|vi`,
+//!   `OVNP_SHOT_WAITING=n` (the nav badge);
+//! - `OVNP_SHOT_PROMPT=approval|wrong_pin|connect|banner` stages a fake
+//!   prompt (its reply goes nowhere; nothing can be signed through it);
+//! - `OVNP_SHOT_HIDE=1` closes the window (which hides it) after 10 frames;
+//! - `OVNP_SHOT_ON_PROMPT=1` waits for a real prompt to be on screen for 20
+//!   frames before saving (the hidden-window spike).
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use egui::{Theme, ViewportCommand};
+use ovnp_core::{
+    CertId, CertInfo, DigestAlg, DocumentMeta, KeyKind, PinState, SignRequest, TokenInfo,
+};
+use ovnp_gateway::{ApprovalDecision, ApprovalRequest, ConnectRequest};
+use time::OffsetDateTime;
+use tokio::sync::oneshot;
 
 use crate::app::Page;
+
+/// A prompt put straight into the queue.
+pub enum Staged {
+    Approval {
+        req: Box<ApprovalRequest>,
+        set_aside: bool,
+    },
+    Connect(ConnectRequest),
+}
 
 pub struct Shot {
     path: PathBuf,
@@ -17,8 +40,26 @@ pub struct Shot {
     theme: Option<Theme>,
     lang: Option<String>,
     pub waiting: Option<usize>,
+    prompt: Option<String>,
+    hide: bool,
+    on_prompt: bool,
     frames: u32,
+    prompt_frames: u32,
+    started: Instant,
+    requested: bool,
     saved: Arc<AtomicBool>,
+    /// Keeps staged replies open so the prompts are not seen as withdrawn.
+    held_approvals: Vec<oneshot::Receiver<ApprovalDecision>>,
+    held_connects: Vec<oneshot::Receiver<bool>>,
+}
+
+const TIMEOUT: Duration = Duration::from_secs(90);
+
+fn unix_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or_default()
 }
 
 impl Shot {
@@ -41,8 +82,16 @@ impl Shot {
             }),
             lang: var("OVNP_SHOT_LANG"),
             waiting: var("OVNP_SHOT_WAITING").and_then(|n| n.parse().ok()),
+            prompt: var("OVNP_SHOT_PROMPT"),
+            hide: var("OVNP_SHOT_HIDE").is_some(),
+            on_prompt: var("OVNP_SHOT_ON_PROMPT").is_some(),
             frames: 0,
+            prompt_frames: 0,
+            started: Instant::now(),
+            requested: false,
             saved: Arc::new(AtomicBool::new(false)),
+            held_approvals: Vec::new(),
+            held_connects: Vec::new(),
         })
     }
 
@@ -58,9 +107,87 @@ impl Shot {
         }
     }
 
-    pub fn tick(&mut self, ctx: &egui::Context) {
+    /// Whether closing the window should quit (rather than hide) now.
+    pub fn allows_close(&self) -> bool {
+        !self.hide || self.done()
+    }
+
+    fn done(&self) -> bool {
+        self.saved.load(Ordering::SeqCst) || self.started.elapsed() > TIMEOUT
+    }
+
+    /// The fake prompt asked for by `OVNP_SHOT_PROMPT`, using the first
+    /// certificate on a plugged-in token when there is one.
+    pub fn staged_prompt(&mut self, tokens: &[TokenInfo]) -> Option<Staged> {
+        let kind = self.prompt.clone()?;
+        let origin = "https://einvoice.example.vn".to_string();
+        if kind == "connect" {
+            let (reply, rx) = oneshot::channel();
+            self.held_connects.push(rx);
+            return Some(Staged::Connect(ConnectRequest {
+                origin: "https://hoadon.example.vn".into(),
+                reply,
+            }));
+        }
+        let found = tokens
+            .iter()
+            .find_map(|t| Some((t.certs.first()?.clone(), t.serial.clone())));
+        let (cert, serial) = found.unwrap_or_else(|| (sample_cert(), "S1".into()));
+        let (reply, rx) = oneshot::channel();
+        self.held_approvals.push(rx);
+        let wrong = kind == "wrong_pin";
+        let req = ApprovalRequest {
+            id: 1,
+            request: SignRequest {
+                origin,
+                cert_id: cert.id.clone(),
+                digest_alg: DigestAlg::Sha256,
+                digest: vec![
+                    0x3f, 0x9a, 0x81, 0xc0, 0x77, 0xd2, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70,
+                    0x80, 0x90, 0xa0, 0xb0, 0xc0, 0xd0, 0xe0, 0xf0, 0x01, 0x02, 0x03, 0x04, 0x05,
+                    0x06, 0x07, 0x0b, 0xe4, 0xc2, 0x1e,
+                ],
+                document: DocumentMeta {
+                    name: "Hóa đơn GTGT #000185".into(),
+                    kind: "xml".into(),
+                    summary: Some("CÔNG TY CP XYZ · 12.540.000 ₫".into()),
+                },
+            },
+            cert,
+            token_serial: serial,
+            pin_state: if wrong {
+                PinState::CountLow
+            } else {
+                PinState::Ok
+            },
+            previous_error: wrong.then(|| "pin_incorrect".into()),
+            reply,
+        };
+        Some(Staged::Approval {
+            req: Box::new(req),
+            set_aside: kind == "banner",
+        })
+    }
+
+    pub fn tick(&mut self, ctx: &egui::Context, prompt_open: bool) {
         self.frames += 1;
-        if self.frames == 20 {
+        if self.hide && self.frames == 10 {
+            eprintln!("ovnp-shot: closing the window at {} ms", unix_ms());
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+        if prompt_open {
+            self.prompt_frames += 1;
+            if self.prompt_frames == 1 {
+                eprintln!("ovnp-shot: prompt first painted at {} ms", unix_ms());
+            }
+        }
+        let ready = if self.on_prompt {
+            self.prompt_frames >= 20
+        } else {
+            self.frames >= 20
+        };
+        if ready && !self.requested {
+            self.requested = true;
             let (path, saved) = (self.path.clone(), Arc::clone(&self.saved));
             ctx.request_screenshot(move |img| {
                 let [w, h] = img.resolution();
@@ -77,9 +204,27 @@ impl Shot {
                 saved.store(true, Ordering::SeqCst);
             });
         }
-        if self.saved.load(Ordering::SeqCst) || self.frames > 600 {
+        if self.done() {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
         ctx.request_repaint();
+    }
+}
+
+fn sample_cert() -> CertInfo {
+    let now = OffsetDateTime::now_utc();
+    CertInfo {
+        id: CertId("S1:01".into()),
+        subject_cn: "CÔNG TY TNHH GIẢI PHÁP ABC".into(),
+        organization: None,
+        tax_code: Some("0101234567".into()),
+        personal_id: None,
+        issuer_cn: "VNPT-CA".into(),
+        serial_hex: "54010a7f3c91e208".into(),
+        not_before: now - time::Duration::days(270),
+        not_after: now + time::Duration::days(284),
+        key: KeyKind::Rsa { bits: 2048 },
+        sha256_fingerprint_hex: String::new(),
+        der: Vec::new(),
     }
 }

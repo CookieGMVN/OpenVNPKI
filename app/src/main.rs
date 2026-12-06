@@ -1,6 +1,7 @@
 //! OVNP desktop app: the egui shell around the token worker.
 
 mod app;
+mod approval;
 #[cfg(debug_assertions)]
 mod debug_shot;
 mod fonts;
@@ -8,24 +9,32 @@ mod nav;
 mod pages;
 mod status_bar;
 mod theme;
-
-use std::time::Duration;
+mod wiring;
 
 rust_i18n::i18n!("locales", fallback = "en");
 
 const ICON_PNG: &[u8] = include_bytes!("../assets/icon-256.png");
 
+/// The settings directory. Debug builds accept `OVNP_CONFIG_DIR` so manual
+/// tests can use a throwaway one.
+fn config_dir() -> std::path::PathBuf {
+    #[cfg(debug_assertions)]
+    if let Some(dir) = std::env::var_os("OVNP_CONFIG_DIR") {
+        return dir.into();
+    }
+    ovnp_store::default_config_dir()
+}
+
 fn main() -> eframe::Result {
-    let store = match ovnp_store::Store::open(&ovnp_store::default_config_dir()) {
+    // Before any other thread exists (see `init_local_offset`).
+    app::init_local_offset();
+    let store = match ovnp_store::Store::open(&config_dir()) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("ovnp: cannot open settings: {e}");
             std::process::exit(1);
         }
     };
-    // Task 8 moves worker (and gateway) startup into `start_runtime`.
-    let modules = ovnp_pkcs11::discover_modules(&store.settings().custom_modules);
-    let tokens = ovnp_pkcs11::spawn_worker(modules, Duration::from_secs(2));
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("OpenVNPKI")
@@ -43,8 +52,23 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "OpenVNPKI",
         options,
-        Box::new(move |cc| Ok(Box::new(app::OvnpApp::new(&cc.egui_ctx, store, tokens)))),
+        Box::new(move |cc| {
+            let runtime = wiring::start_runtime(&store, cc.egui_ctx.clone());
+            Ok(Box::new(app::OvnpApp::new(&cc.egui_ctx, store, runtime)))
+        }),
     )
+}
+
+/// The rust-i18n locale is global: tests that depend on it hold this guard.
+#[cfg(test)]
+static LOCALE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Serializes a locale-dependent test and switches to `lang`.
+#[cfg(test)]
+pub fn test_locale(lang: &str) -> std::sync::MutexGuard<'static, ()> {
+    let guard = LOCALE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    rust_i18n::set_locale(lang);
+    guard
 }
 
 #[cfg(test)]

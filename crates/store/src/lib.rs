@@ -90,6 +90,11 @@ impl Store {
         Ok(store)
     }
 
+    /// The directory the store keeps its files in.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     pub fn settings(&self) -> &Settings {
         &self.settings
     }

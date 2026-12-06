@@ -13,12 +13,23 @@ path = "src/main.rs"
 ovnp-core = { path = "../crates/core" }
 ovnp-store = { path = "../crates/store" }
 ovnp-pkcs11 = { path = "../crates/pkcs11" }
+ovnp-gateway = { path = "../crates/gateway" }
 eframe.workspace = true
 egui.workspace = true
 egui_extras.workspace = true
 rust-i18n.workspace = true
 sys-locale.workspace = true
 image.workspace = true
+tokio.workspace = true
+zeroize.workspace = true
+time.workspace = true
+rfd.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+objc2-foundation = { workspace = true, features = ["std", "block2", "NSNotification", "NSDistributedNotificationCenter", "NSString", "NSObject", "NSOperation"] }
+objc2-app-kit = { workspace = true, features = ["std", "NSWorkspace"] }
+block2.workspace = true
 
 [dev-dependencies]
 egui_kittest = { workspace = true, features = ["eframe"] }

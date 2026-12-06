@@ -1,0 +1,964 @@
+//! The approval dialog (`SignRequest.dc.html`), the Connect prompt, and the
+//! queue that shows them one at a time in arrival order.
+//!
+//! PIN hygiene: the PIN lives only in [`PendingApproval::pin`], a
+//! `Zeroizing<String>` with room reserved up front so typing never
+//! reallocates (and leaves copies behind). Sign moves that buffer into the
+//! [`ApprovalDecision`]; Deny, cancel and wrong-PIN resets drop it, which
+//! zeroes it. [`forget_pin_widget`] then clears egui's own text-edit state
+//! (cursor and undo history) for the field.
+
+use std::collections::VecDeque;
+use std::fmt;
+use std::time::{Duration, Instant};
+
+use egui::{
+    Align, Button, Color32, ComboBox, Frame, Grid, Id, Key, Layout, Margin, RichText, TextEdit, Ui,
+    text::LayoutJob, vec2,
+};
+use ovnp_core::{CertId, LogEntry, Outcome, PinState};
+use ovnp_gateway::{ApprovalDecision, ApprovalRequest, ConnectRequest};
+use ovnp_store::RememberPin;
+use rust_i18n::t;
+use tokio::sync::oneshot;
+use zeroize::Zeroizing;
+
+use crate::fonts;
+use crate::pages::rule;
+use crate::theme::{self, Palette};
+
+/// The most characters the PIN field accepts. Token PINs are far shorter.
+const PIN_MAX_CHARS: usize = 64;
+/// Bytes reserved up front: enough for the longest PIN in UTF-8, so the
+/// buffer never moves (leaving a copy behind) while it is typed.
+const PIN_CAPACITY: usize = PIN_MAX_CHARS * 4;
+
+/// How long a submitted request may wait for its result before the dialog
+/// gives up on it. Longer than the token worker's own 60 s reply timeout.
+const SUBMIT_TIMEOUT: Duration = Duration::from_secs(90);
+
+fn empty_pin() -> Zeroizing<String> {
+    Zeroizing::new(String::with_capacity(PIN_CAPACITY))
+}
+
+/// A sign request waiting for the user, plus what they have entered so far.
+pub struct PendingApproval {
+    pub req: ApprovalRequest,
+    pub pin: Zeroizing<String>,
+    /// The certificate shown in the (read-only) "Sign with" combo: the one
+    /// the site asked for. `ApprovalDecision` has no certificate field.
+    pub cert_choice: CertId,
+    /// Remember the PIN after a successful sign; follows the Settings choice.
+    pub remember: bool,
+    /// "Don't ask again for this site for 10 minutes".
+    pub silent: bool,
+    /// The gateway's error code from the previous try (`"pin_incorrect"`).
+    pub error: Option<String>,
+    pub arrived: Instant,
+    /// Set when Sign was pressed: the dialog waits for the gateway's result.
+    pub submitted: Option<Instant>,
+}
+
+/// Never prints the PIN, not even its length.
+impl fmt::Debug for PendingApproval {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PendingApproval")
+            .field("req", &self.req)
+            .field("pin", &"<redacted>")
+            .field("cert_choice", &self.cert_choice)
+            .field("remember", &self.remember)
+            .field("silent", &self.silent)
+            .field("error", &self.error)
+            .field("submitted", &self.submitted.is_some())
+            .finish()
+    }
+}
+
+impl PendingApproval {
+    pub fn new(req: ApprovalRequest, remember_mode: RememberPin) -> Self {
+        PendingApproval {
+            cert_choice: req.request.cert_id.clone(),
+            error: req.previous_error.clone(),
+            req,
+            pin: empty_pin(),
+            remember: remember_mode != RememberPin::Never,
+            silent: false,
+            arrived: Instant::now(),
+            submitted: None,
+        }
+    }
+
+    pub fn id(&self) -> u64 {
+        self.req.id
+    }
+
+    /// The gateway asks again under the same id (after a wrong PIN): keep
+    /// the dialog and the user's choices, take the new reply channel and PIN
+    /// state, and start the PIN over.
+    fn update(&mut self, req: ApprovalRequest) {
+        self.error = req.previous_error.clone();
+        self.req = req;
+        self.pin = empty_pin();
+        self.submitted = None;
+    }
+
+    /// Takes the reply sender, leaving a closed one in its place.
+    fn take_reply(&mut self) -> oneshot::Sender<ApprovalDecision> {
+        let (closed, _) = oneshot::channel();
+        std::mem::replace(&mut self.req.reply, closed)
+    }
+
+    fn can_sign(&self) -> bool {
+        self.submitted.is_none() && !self.pin.is_empty() && self.req.pin_state != PinState::Locked
+    }
+}
+
+pub enum Prompt {
+    Approval(Box<PendingApproval>),
+    Connect(ConnectRequest),
+}
+
+/// What became of a request that left the queue without the user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Gone {
+    /// The site withdrew its sign request (closed the connection).
+    Withdrawn { origin: String },
+    /// A submitted request ended with an outcome worth telling the user.
+    Failed(Outcome),
+}
+
+/// Approvals and Connect prompts in arrival order. Only the front one is
+/// shown. Every prompt is answered or found cancelled; none is dropped.
+#[derive(Default)]
+pub struct Prompts {
+    items: VecDeque<Prompt>,
+    /// The user put the front approval aside (Escape or a click outside);
+    /// the Tokens banner brings it back. Reset when a new prompt arrives.
+    pub set_aside: bool,
+    /// Approval ids whose PIN field must be cleared from egui memory.
+    widget_resets: Vec<u64>,
+}
+
+impl Prompts {
+    /// Adds a sign request, or updates the open one with the same id.
+    /// Returns true if it is new (the window should come forward).
+    pub fn push_approval(&mut self, req: ApprovalRequest, remember_mode: RememberPin) -> bool {
+        let existing = self.items.iter_mut().find_map(|p| match p {
+            Prompt::Approval(a) if a.id() == req.id => Some(a),
+            _ => None,
+        });
+        if let Some(a) = existing {
+            a.update(req);
+            self.widget_resets.push(a.id());
+            return false;
+        }
+        self.items
+            .push_back(Prompt::Approval(Box::new(PendingApproval::new(
+                req,
+                remember_mode,
+            ))));
+        self.set_aside = false;
+        true
+    }
+
+    pub fn push_connect(&mut self, req: ConnectRequest) {
+        self.items.push_back(Prompt::Connect(req));
+        self.set_aside = false;
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    /// Sign requests waiting for an answer (the nav badge).
+    pub fn waiting_signs(&self) -> usize {
+        self.items
+            .iter()
+            .filter(|p| matches!(p, Prompt::Approval(_)))
+            .count()
+    }
+
+    pub fn front(&self) -> Option<&Prompt> {
+        self.items.front()
+    }
+
+    pub fn front_mut(&mut self) -> Option<&mut Prompt> {
+        self.items.front_mut()
+    }
+
+    /// The oldest waiting sign request, for the Tokens banner.
+    pub fn first_approval(&self) -> Option<&PendingApproval> {
+        self.items.iter().find_map(|p| match p {
+            Prompt::Approval(a) => Some(&**a),
+            Prompt::Connect(_) => None,
+        })
+    }
+
+    pub fn take_widget_resets(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.widget_resets)
+    }
+
+    fn remove_at(&mut self, i: usize) -> Option<Prompt> {
+        let p = self.items.remove(i)?;
+        if let Prompt::Approval(a) = &p {
+            self.widget_resets.push(a.id());
+        }
+        Some(p)
+    }
+
+    /// Sends the user's decision for the front approval. An approved request
+    /// stays open (controls disabled) until the gateway reports back; a
+    /// denied one leaves the queue, and its PIN buffer is dropped.
+    pub fn decide_front(&mut self, decision: ApprovalDecision) {
+        let Some(Prompt::Approval(a)) = self.items.front_mut() else {
+            return;
+        };
+        let approve = matches!(decision, ApprovalDecision::Approve { .. });
+        let sent = a.take_reply().send(decision).is_ok();
+        if approve && sent {
+            a.submitted = Some(Instant::now());
+            // The field is empty now; drop its undo history of the PIN.
+            self.widget_resets.push(a.id());
+        } else {
+            // Denied, or the gateway already gave up (the decision and the
+            // PIN inside it were dropped by the failed send).
+            self.remove_at(0);
+        }
+    }
+
+    /// Denies the oldest waiting sign request (the banner's Deny button).
+    pub fn deny_first(&mut self) {
+        let Some(i) = self
+            .items
+            .iter()
+            .position(|p| matches!(p, Prompt::Approval(a) if a.submitted.is_none()))
+        else {
+            return;
+        };
+        if let Some(Prompt::Approval(mut a)) = self.remove_at(i) {
+            let _ = a.take_reply().send(ApprovalDecision::Deny);
+        }
+    }
+
+    /// Answers the front Connect prompt. Returns its origin.
+    pub fn answer_connect(&mut self, allow: bool) -> Option<String> {
+        if !matches!(self.items.front(), Some(Prompt::Connect(_))) {
+            return None;
+        }
+        let Some(Prompt::Connect(c)) = self.items.pop_front() else {
+            return None;
+        };
+        let _ = c.reply.send(allow);
+        Some(c.origin)
+    }
+
+    /// Removes prompts nobody is waiting for any more: sign requests whose
+    /// site went away, Connect prompts whose request was dropped, and
+    /// submitted requests that never got a result.
+    pub fn tick(&mut self, now: Instant) -> Vec<Gone> {
+        let mut gone = Vec::new();
+        let mut i = 0;
+        while i < self.items.len() {
+            let drop_it = match &self.items[i] {
+                Prompt::Approval(a) => match a.submitted {
+                    None if a.req.reply.is_closed() => {
+                        gone.push(Gone::Withdrawn {
+                            origin: a.req.request.origin.clone(),
+                        });
+                        true
+                    }
+                    None => false,
+                    Some(at) => now.duration_since(at) > SUBMIT_TIMEOUT,
+                },
+                Prompt::Connect(c) => c.reply.is_closed(),
+            };
+            if drop_it {
+                self.remove_at(i);
+            } else {
+                i += 1;
+            }
+        }
+        gone
+    }
+
+    /// A request-log entry arrived. A final outcome for the submitted
+    /// request closes its dialog. Signs are serialized by the gateway, so the
+    /// entry is matched by origin, document and certificate.
+    pub fn on_logged(&mut self, e: &LogEntry) -> Option<Gone> {
+        if e.outcome == Outcome::WrongPin {
+            return None; // the gateway asks again under the same id
+        }
+        let i = self.items.iter().position(|p| match p {
+            Prompt::Approval(a) => {
+                a.submitted.is_some()
+                    && a.req.request.origin == e.origin
+                    && e.document.as_deref() == Some(a.req.request.document.name.as_str())
+                    && e.cert_label.as_deref() == Some(a.req.cert.subject_cn.as_str())
+            }
+            Prompt::Connect(_) => false,
+        })?;
+        self.remove_at(i);
+        match &e.outcome {
+            Outcome::Signed | Outcome::SignedSilently | Outcome::Denied => None,
+            Outcome::Cancelled => Some(Gone::Withdrawn {
+                origin: e.origin.clone(),
+            }),
+            other => Some(Gone::Failed(other.clone())),
+        }
+    }
+}
+
+/// The widget id of the PIN field for request `id`.
+pub fn pin_widget_id(id: u64) -> Id {
+    Id::unique(("ovnp-pin", id))
+}
+
+/// Drops egui's text-edit state (cursor, undo history) for a PIN field.
+pub fn forget_pin_widget(ctx: &egui::Context, id: u64) {
+    ctx.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(pin_widget_id(id)));
+}
+
+/// `https://a.vn` shows as `a.vn`; any other scheme stays visible, so a
+/// plain-http origin never looks like a secure one.
+pub fn display_origin(origin: &str) -> &str {
+    origin.strip_prefix("https://").unwrap_or(origin)
+}
+
+/// First and last four bytes in hex, in pairs: `3f9a 81c0 … 0be4 c21e`.
+pub fn digest_preview(d: &[u8]) -> String {
+    let pairs = |b: &[u8]| -> String {
+        b.chunks(2)
+            .map(|c| c.iter().map(|x| format!("{x:02x}")).collect::<String>())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    if d.len() <= 8 {
+        return pairs(d);
+    }
+    format!("{} … {}", pairs(&d[..4]), pairs(&d[d.len() - 4..]))
+}
+
+/// The PIN state line for the dialog and the Tokens page, with its colour.
+/// From token flags only: no counts are invented.
+pub fn pin_state_label(state: PinState, pal: &Palette) -> (String, Color32) {
+    let color = match state {
+        PinState::Ok => pal.weak,
+        PinState::CountLow | PinState::FinalTry => pal.warn,
+        PinState::Locked => pal.risk,
+    };
+    (pin_state_text(state), color)
+}
+
+pub fn pin_state_text(state: PinState) -> String {
+    match state {
+        PinState::Ok => t!("pin.ok"),
+        PinState::CountLow => t!("pin.count_low"),
+        PinState::FinalTry => t!("pin.final_try"),
+        PinState::Locked => t!("pin.locked"),
+    }
+    .into_owned()
+}
+
+/// The frame both prompts are drawn in: the window colour, a 1 px border
+/// and the canvas's 6 px corners. Sections set their own padding.
+pub fn modal_frame(pal: &Palette) -> Frame {
+    Frame::new()
+        .fill(pal.bg)
+        .stroke(egui::Stroke::new(1.0, pal.stroke))
+        .corner_radius(6)
+        .inner_margin(Margin::ZERO)
+}
+
+const DIALOG_WIDTH: f32 = 440.0;
+const LABEL_COLUMN: f32 = 96.0;
+
+/// The dialog's title strip: 8 × 14 padding and a rule under it.
+fn title_strip(ui: &mut Ui, title: &str, pal: &Palette) {
+    Frame::new()
+        .inner_margin(Margin::symmetric(14, 8))
+        .show(ui, |ui| {
+            ui.set_width(DIALOG_WIDTH - 28.0);
+            ui.label(
+                RichText::new(title)
+                    .font(fonts::semibold(theme::BODY))
+                    .color(pal.strong),
+            );
+        });
+    ui.add_space(-ui.spacing().item_spacing.y);
+    rule(ui);
+}
+
+/// "<origin> <rest>" with the origin in semibold.
+fn origin_line(ui: &mut Ui, origin: &str, rest: &str, pal: &Palette) {
+    let mut job = LayoutJob::default();
+    job.append(
+        display_origin(origin),
+        0.0,
+        egui::TextFormat::simple(fonts::semibold(theme::BODY), pal.strong),
+    );
+    job.append(
+        &format!(" {rest}"),
+        0.0,
+        egui::TextFormat::simple(egui::FontId::proportional(theme::BODY), pal.text),
+    );
+    job.wrap.max_width = ui.available_width();
+    ui.label(job);
+}
+
+fn field(ui: &mut Ui, label: String, value: RichText, pal: &Palette) {
+    ui.label(RichText::new(label).color(pal.weak));
+    ui.add(egui::Label::new(value).wrap());
+    ui.end_row();
+}
+
+/// The contents of the approval modal. Returns the user's decision; the
+/// caller sends it. Sign stays disabled until a PIN is typed, and while the
+/// token is locked or a submitted request is still running.
+pub fn approval_modal(
+    ui: &mut Ui,
+    p: &mut PendingApproval,
+    pal: &Palette,
+) -> Option<ApprovalDecision> {
+    let mut decision = None;
+    let busy = p.submitted.is_some();
+    ui.set_width(DIALOG_WIDTH);
+    ui.spacing_mut().item_spacing.y = 0.0;
+    title_strip(ui, &t!("sign.title"), pal);
+
+    Frame::new()
+        .inner_margin(Margin::symmetric(16, 14))
+        .show(ui, |ui| {
+            ui.set_width(DIALOG_WIDTH - 32.0);
+            ui.spacing_mut().item_spacing.y = 12.0;
+            origin_line(ui, &p.req.request.origin, &t!("sign.wants_you"), pal);
+
+            let doc = &p.req.request.document;
+            // Rows as tight as the canvas (`gap: 3px`), not button height.
+            ui.spacing_mut().interact_size.y = 18.0;
+            Grid::new(("sr-doc", p.id()))
+                .num_columns(2)
+                .min_col_width(LABEL_COLUMN)
+                .spacing([12.0, 3.0])
+                .show(ui, |ui| {
+                    field(
+                        ui,
+                        t!("sign.document").into_owned(),
+                        RichText::new(&doc.name),
+                        pal,
+                    );
+                    if let Some(s) = doc.summary.as_deref().filter(|s| !s.is_empty()) {
+                        field(ui, t!("sign.summary").into_owned(), RichText::new(s), pal);
+                    }
+                    field(
+                        ui,
+                        t!("sign.format").into_owned(),
+                        RichText::new(&doc.kind),
+                        pal,
+                    );
+                    field(
+                        ui,
+                        t!("sign.digest").into_owned(),
+                        RichText::new(digest_preview(&p.req.request.digest))
+                            .font(fonts::mono(theme::SMALL)),
+                        pal,
+                    );
+                });
+
+            rule(ui);
+
+            let state = p.req.pin_state;
+            let mut submit = false;
+            ui.spacing_mut().interact_size.y = 26.0;
+            Grid::new(("sr-sign", p.id()))
+                .num_columns(2)
+                .min_col_width(LABEL_COLUMN)
+                .spacing([12.0, 8.0])
+                .show(ui, |ui| {
+                    let cert_label = ui.label(RichText::new(t!("sign.sign_with")).color(pal.weak));
+                    let cert = &p.req.cert;
+                    let cert_text = format!("{} — {}", cert.subject_cn, cert.issuer_cn);
+                    ui.add_enabled_ui(false, |ui| {
+                        ComboBox::from_id_salt(("sr-cert", p.id()))
+                            .width(ui.available_width())
+                            .selected_text(cert_text.clone())
+                            .show_ui(ui, |ui| {
+                                ui.label(cert_text);
+                            })
+                            .response
+                            .labelled_by(cert_label.id);
+                    })
+                    .response
+                    .on_disabled_hover_text(t!("sign.cert_fixed"));
+                    ui.end_row();
+
+                    let pin_label = ui.label(RichText::new(t!("sign.pin")).color(pal.weak));
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        let enabled = !busy && state != PinState::Locked;
+                        let edit = ui
+                            .add_enabled(
+                                enabled,
+                                TextEdit::singleline(&mut *p.pin)
+                                    .id(pin_widget_id(p.req.id))
+                                    .password(true)
+                                    .char_limit(PIN_MAX_CHARS)
+                                    .font(fonts::mono(theme::NOTE))
+                                    .desired_width(130.0),
+                            )
+                            .labelled_by(pin_label.id);
+                        // Start in the PIN field when nothing else has focus.
+                        if enabled && ui.memory(|m| m.focused().is_none()) {
+                            edit.request_focus();
+                        }
+                        if edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                            submit = true;
+                        }
+                        if state != PinState::Ok {
+                            let (text, color) = pin_state_label(state, pal);
+                            ui.label(RichText::new(text).size(theme::NOTE).color(color));
+                        }
+                    });
+                    ui.end_row();
+                });
+
+            if p.error.as_deref() == Some("pin_incorrect") {
+                ui.horizontal(|ui| {
+                    ui.add_space(LABEL_COLUMN + 12.0);
+                    ui.label(
+                        RichText::new(t!("pin.incorrect"))
+                            .size(theme::NOTE)
+                            .color(pal.risk),
+                    );
+                });
+            }
+
+            ui.add_enabled_ui(p.remember && !busy, |ui| {
+                let mut silent = p.silent && p.remember;
+                let r = ui.checkbox(
+                    &mut silent,
+                    RichText::new(t!("sign.dont_ask")).size(theme::CONTROL),
+                );
+                if r.changed() {
+                    p.silent = silent;
+                }
+                if !p.remember {
+                    r.on_disabled_hover_text(t!("sign.silent_needs_remember"));
+                }
+            });
+
+            if submit && p.can_sign() {
+                decision = Some(approve(p));
+            }
+        });
+
+    // Footer: Deny, then the accent Sign button, right-aligned.
+    Frame::new()
+        .inner_margin(Margin {
+            left: 16,
+            right: 16,
+            top: 10,
+            bottom: 14,
+        })
+        .show(ui, |ui| {
+            ui.set_width(DIALOG_WIDTH - 32.0);
+            let row = vec2(ui.available_width(), 28.0);
+            ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let sign_text = if busy {
+                    t!("sign.signing")
+                } else {
+                    t!("sign.sign")
+                };
+                let sign = Button::new(
+                    RichText::new(sign_text)
+                        .font(fonts::semibold(theme::BODY))
+                        .color(Color32::WHITE),
+                )
+                .fill(pal.accent)
+                .min_size(vec2(0.0, 28.0));
+                if ui.add_enabled(p.can_sign(), sign).clicked() {
+                    decision = Some(approve(p));
+                }
+                if busy {
+                    ui.spinner();
+                }
+                let deny = Button::new(RichText::new(t!("sign.deny")).size(theme::BODY))
+                    .min_size(vec2(0.0, 28.0));
+                if ui.add_enabled(!busy, deny).clicked() {
+                    p.pin = empty_pin();
+                    decision = Some(ApprovalDecision::Deny);
+                }
+            });
+        });
+    decision
+}
+
+/// Moves the PIN buffer into the decision; `p.pin` starts over empty.
+fn approve(p: &mut PendingApproval) -> ApprovalDecision {
+    ApprovalDecision::Approve {
+        pin: std::mem::replace(&mut p.pin, empty_pin()),
+        remember: p.remember,
+        silent_10min: p.silent && p.remember,
+    }
+}
+
+/// The Connect prompt: "<origin> wants to connect", what allowing means,
+/// then Block and Allow. Returns `Some(true)` for Allow.
+pub fn connect_modal(ui: &mut Ui, origin: &str, pal: &Palette) -> Option<bool> {
+    let mut answer = None;
+    ui.set_width(DIALOG_WIDTH);
+    ui.spacing_mut().item_spacing.y = 0.0;
+    title_strip(ui, &t!("connect.title"), pal);
+    Frame::new()
+        .inner_margin(Margin::symmetric(16, 14))
+        .show(ui, |ui| {
+            ui.set_width(DIALOG_WIDTH - 32.0);
+            ui.spacing_mut().item_spacing.y = 10.0;
+            origin_line(ui, origin, &t!("connect.wants"), pal);
+            if !origin.starts_with("https://") {
+                ui.label(
+                    RichText::new(t!("connect.not_https"))
+                        .size(theme::NOTE)
+                        .color(pal.warn),
+                );
+            }
+            ui.add(
+                egui::Label::new(
+                    RichText::new(t!("connect.explain"))
+                        .size(theme::NOTE)
+                        .color(pal.weak),
+                )
+                .wrap(),
+            );
+        });
+    Frame::new()
+        .inner_margin(Margin {
+            left: 16,
+            right: 16,
+            top: 6,
+            bottom: 14,
+        })
+        .show(ui, |ui| {
+            ui.set_width(DIALOG_WIDTH - 32.0);
+            let row = vec2(ui.available_width(), 28.0);
+            ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let allow = Button::new(RichText::new(t!("connect.allow")).size(theme::BODY))
+                    .min_size(vec2(0.0, 28.0));
+                if ui.add(allow).clicked() {
+                    answer = Some(true);
+                }
+                let block = Button::new(RichText::new(t!("connect.block")).size(theme::BODY))
+                    .min_size(vec2(0.0, 28.0));
+                if ui.add(block).clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+    answer
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use egui::accesskit::Role;
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
+    use ovnp_core::{CertInfo, DigestAlg, DocumentMeta, KeyKind, SignRequest};
+    use time::{Duration as TDuration, OffsetDateTime};
+
+    pub const ORIGIN: &str = "https://einvoice.example.vn";
+
+    pub fn cert() -> CertInfo {
+        let now = OffsetDateTime::now_utc();
+        CertInfo {
+            id: CertId("S1:01".into()),
+            subject_cn: "CÔNG TY TNHH GIẢI PHÁP ABC".into(),
+            organization: None,
+            tax_code: Some("0101234567".into()),
+            personal_id: None,
+            issuer_cn: "VNPT-CA".into(),
+            serial_hex: "54010a7f".into(),
+            not_before: now - TDuration::days(30),
+            not_after: now + TDuration::days(300),
+            key: KeyKind::Rsa { bits: 2048 },
+            sha256_fingerprint_hex: "00".into(),
+            der: vec![0x30, 0x00],
+        }
+    }
+
+    pub fn request(
+        id: u64,
+        pin_state: PinState,
+    ) -> (ApprovalRequest, oneshot::Receiver<ApprovalDecision>) {
+        let (reply, rx) = oneshot::channel();
+        let req = ApprovalRequest {
+            id,
+            request: SignRequest {
+                origin: ORIGIN.into(),
+                cert_id: CertId("S1:01".into()),
+                digest_alg: DigestAlg::Sha256,
+                digest: (0u8..32).collect(),
+                document: DocumentMeta {
+                    name: "Hóa đơn GTGT #000185".into(),
+                    kind: "xml".into(),
+                    summary: None,
+                },
+            },
+            cert: cert(),
+            token_serial: "S1".into(),
+            pin_state,
+            previous_error: None,
+            reply,
+        };
+        (req, rx)
+    }
+
+    fn connect(origin: &str) -> (ConnectRequest, oneshot::Receiver<bool>) {
+        let (reply, rx) = oneshot::channel();
+        (
+            ConnectRequest {
+                origin: origin.into(),
+                reply,
+            },
+            rx,
+        )
+    }
+
+    fn pending(state: PinState, mode: RememberPin) -> PendingApproval {
+        let (req, rx) = request(1, state);
+        std::mem::forget(rx); // keep the reply open for the test's lifetime
+        PendingApproval::new(req, mode)
+    }
+
+    fn harness(p: PendingApproval) -> Harness<'static, PendingApproval> {
+        let mut h = Harness::builder().with_size([480.0, 520.0]).build_ui_state(
+            {
+                let mut fonts_ready = false;
+                move |ui, p: &mut PendingApproval| {
+                    if !fonts_ready {
+                        // Fonts take effect from the next frame.
+                        crate::fonts::install_fonts(ui.ctx());
+                        theme::apply_theme(ui.ctx(), false);
+                        fonts_ready = true;
+                        return;
+                    }
+                    let pal = theme::palette(false);
+                    let _ = approval_modal(ui, p, &pal);
+                }
+            },
+            p,
+        );
+        h.run_steps(3);
+        h
+    }
+
+    fn sign_disabled(h: &Harness<'_, PendingApproval>) -> bool {
+        h.get_by_role_and_label(Role::Button, &t!("sign.sign"))
+            .accesskit_node()
+            .is_disabled()
+    }
+
+    #[test]
+    fn modal_sign_disabled_until_pin_entered() {
+        let _l = crate::test_locale("en");
+        let mut h = harness(pending(PinState::Ok, RememberPin::Never));
+        assert!(sign_disabled(&h), "Sign must start disabled");
+        h.get_by_role(Role::PasswordInput).type_text("123456");
+        h.run_steps(3);
+        assert!(!sign_disabled(&h), "Sign must enable once a PIN is typed");
+        assert_eq!(h.state().pin.as_str(), "123456");
+    }
+
+    #[test]
+    fn silent_checkbox_disabled_when_remember_never() {
+        let _l = crate::test_locale("en");
+        let dont_ask = t!("sign.dont_ask").into_owned();
+        let h = harness(pending(PinState::Ok, RememberPin::Never));
+        let cb = h.get_by_role_and_label(Role::CheckBox, &dont_ask);
+        assert!(cb.accesskit_node().is_disabled());
+
+        let h = harness(pending(PinState::Ok, RememberPin::FiveMinutes));
+        let cb = h.get_by_role_and_label(Role::CheckBox, &dont_ask);
+        assert!(!cb.accesskit_node().is_disabled());
+    }
+
+    #[test]
+    fn pin_state_labels() {
+        let _l = crate::test_locale("en");
+        for (state, key) in [
+            (PinState::CountLow, "pin.count_low"),
+            (PinState::FinalTry, "pin.final_try"),
+        ] {
+            let h = harness(pending(state, RememberPin::Never));
+            assert!(h.query_by_label(&t!(key)).is_some(), "{key} missing");
+            assert!(h.query_by_label(&t!("pin.locked")).is_none());
+        }
+        let mut p = pending(PinState::Locked, RememberPin::Never);
+        p.pin.push_str("123456");
+        let h = harness(p);
+        assert!(h.query_by_label(&t!("pin.locked")).is_some());
+        assert!(
+            sign_disabled(&h),
+            "Sign must stay disabled on a locked token"
+        );
+    }
+
+    #[test]
+    fn debug_output_redacts_pin() {
+        let mut p = pending(PinState::Ok, RememberPin::Never);
+        p.pin.push_str("987654");
+        let s = format!("{p:?}");
+        assert!(!s.contains("987654"), "{s}");
+        assert!(s.contains("<redacted>"));
+    }
+
+    #[test]
+    fn digest_preview_shows_first_and_last_four_bytes() {
+        let d: Vec<u8> = (0u8..32).collect();
+        assert_eq!(digest_preview(&d), "0001 0203 … 1c1d 1e1f");
+    }
+
+    #[test]
+    fn connect_and_approval_queue_in_arrival_order() {
+        let mut q = Prompts::default();
+        let (c, mut crx) = connect("https://new.example.vn");
+        q.push_connect(c);
+        let (a, _arx) = request(1, PinState::Ok);
+        assert!(q.push_approval(a, RememberPin::Never));
+        assert_eq!(q.waiting_signs(), 1);
+        assert!(matches!(q.front(), Some(Prompt::Connect(_))));
+
+        assert_eq!(
+            q.answer_connect(true).as_deref(),
+            Some("https://new.example.vn")
+        );
+        assert_eq!(crx.try_recv(), Ok(true));
+        assert!(matches!(q.front(), Some(Prompt::Approval(_))));
+        // The front is an approval now, so there is no Connect to answer.
+        assert_eq!(q.answer_connect(false), None);
+        assert_eq!(q.len(), 1);
+    }
+
+    #[test]
+    fn pending_closes_when_reply_dropped() {
+        let mut q = Prompts::default();
+        let (a, arx) = request(1, PinState::Ok);
+        q.push_approval(a, RememberPin::Never);
+        assert!(q.tick(Instant::now()).is_empty());
+        drop(arx);
+        let gone = q.tick(Instant::now());
+        assert!(q.is_empty());
+        assert_eq!(
+            gone,
+            vec![Gone::Withdrawn {
+                origin: ORIGIN.into()
+            }]
+        );
+        assert_eq!(q.take_widget_resets(), vec![1]);
+    }
+
+    #[test]
+    fn dropped_connect_request_leaves_queue() {
+        let mut q = Prompts::default();
+        let (c, crx) = connect("https://new.example.vn");
+        q.push_connect(c);
+        drop(crx);
+        assert!(q.tick(Instant::now()).is_empty());
+        assert!(q.is_empty());
+    }
+
+    #[test]
+    fn wrong_pin_reask_updates_open_dialog() {
+        let mut q = Prompts::default();
+        let (a, mut arx) = request(7, PinState::Ok);
+        q.push_approval(a, RememberPin::FiveMinutes);
+        let Some(Prompt::Approval(p)) = q.front_mut() else {
+            panic!("approval expected")
+        };
+        p.pin.push_str("1111");
+        p.silent = true;
+        let d = approve(p);
+        q.decide_front(d);
+        match arx.try_recv() {
+            Ok(ApprovalDecision::Approve {
+                pin,
+                remember,
+                silent_10min,
+            }) => {
+                assert_eq!(pin.as_str(), "1111");
+                assert!(remember && silent_10min);
+            }
+            other => panic!("expected Approve, got {other:?}"),
+        }
+        // Submitted: still open, and not mistaken for a withdrawn request.
+        assert!(q.tick(Instant::now()).is_empty());
+        assert_eq!(q.len(), 1);
+
+        // A Connect arrives meanwhile; then the gateway asks again.
+        let (c, _crx) = connect("https://other.example.vn");
+        q.push_connect(c);
+        let (mut again, _arx2) = request(7, PinState::CountLow);
+        again.previous_error = Some("pin_incorrect".into());
+        assert!(!q.push_approval(again, RememberPin::FiveMinutes));
+        assert_eq!(q.len(), 2);
+        let Some(Prompt::Approval(p)) = q.front() else {
+            panic!("the re-asked approval must stay in front")
+        };
+        assert!(p.pin.is_empty());
+        assert!(p.submitted.is_none());
+        assert!(p.silent, "the user's choices survive the re-ask");
+        assert_eq!(p.error.as_deref(), Some("pin_incorrect"));
+        assert_eq!(p.req.pin_state, PinState::CountLow);
+    }
+
+    #[test]
+    fn final_outcome_closes_submitted_dialog() {
+        let mut q = Prompts::default();
+        let (a, _arx) = request(3, PinState::Ok);
+        q.push_approval(a, RememberPin::Never);
+        let Some(Prompt::Approval(p)) = q.front_mut() else {
+            panic!()
+        };
+        p.pin.push('1');
+        let d = approve(p);
+        q.decide_front(d);
+        let entry = |outcome, cert_label: Option<&str>| LogEntry {
+            at: OffsetDateTime::now_utc(),
+            origin: ORIGIN.into(),
+            action: ovnp_core::Action::Sign,
+            document: Some("Hóa đơn GTGT #000185".into()),
+            cert_label: cert_label.map(str::to_owned),
+            outcome,
+        };
+        // A wrong PIN is not final; a waiting request's cancel has no cert.
+        assert_eq!(
+            q.on_logged(&entry(Outcome::WrongPin, Some(&cert().subject_cn))),
+            None
+        );
+        assert_eq!(q.on_logged(&entry(Outcome::Cancelled, None)), None);
+        assert_eq!(q.len(), 1);
+        assert_eq!(
+            q.on_logged(&entry(Outcome::TokenRemoved, Some(&cert().subject_cn))),
+            Some(Gone::Failed(Outcome::TokenRemoved))
+        );
+        assert!(q.is_empty());
+    }
+
+    #[test]
+    fn deny_drops_request_and_answers_deny() {
+        let mut q = Prompts::default();
+        let (a, mut arx) = request(4, PinState::Ok);
+        q.push_approval(a, RememberPin::Never);
+        q.deny_first();
+        assert!(q.is_empty());
+        assert!(matches!(arx.try_recv(), Ok(ApprovalDecision::Deny)));
+    }
+}
