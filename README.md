@@ -51,6 +51,41 @@ We invite CAs, plugin vendors, and the developers of e-government, tax and e-inv
 
 OVNP is an independent open-source project. It is not affiliated with or endorsed by any of the organizations named here.
 
+## Development
+
+You need Rust, plus SoftHSM and OpenSC for the token tests:
+
+```sh
+brew install softhsm opensc
+```
+
+`scripts/softhsm-fixture.sh` makes a throwaway SoftHSM token with an RSA and an EC P-256 certificate (PIN `123456`) and prints two `export` lines. Source it in the shell where you run the tests:
+
+```sh
+source <(scripts/softhsm-fixture.sh)
+```
+
+Run the app:
+
+```sh
+cargo run -p ovnp
+```
+
+Run the tests. Without the SoftHSM variables the token tests skip themselves and the rest still pass. With them, they run for real, including the end-to-end signing test in `app/tests/e2e_softhsm.rs`:
+
+```sh
+cargo test --workspace                                  # no SoftHSM: token tests skip
+source <(scripts/softhsm-fixture.sh) && cargo test --workspace   # with SoftHSM
+```
+
+To try signing from a browser, serve the test page and open http://localhost:8000 while OVNP is running:
+
+```sh
+python3 -m http.server 8000 -d tools/testpage
+```
+
+OVNP will ask whether `http://localhost:8000` may connect. Allow it, pick a certificate, press Sign, and approve in the OVNP window. The page checks the signature itself and says "Signature valid" or shows the error code.
+
 ## Design
 
 - Design document: [docs/superpowers/specs/2026-12-07-openvnpki-design.md](docs/superpowers/specs/2026-12-07-openvnpki-design.md) ([Tiếng Việt](docs/superpowers/specs/2026-12-07-openvnpki-design.vi.md))

@@ -51,6 +51,41 @@ Chúng tôi trân trọng mời các tổ chức CA, các nhà cung cấp plugin
 
 OVNP là một dự án mã nguồn mở độc lập, không liên kết với và không được bảo trợ bởi bất kỳ tổ chức nào được nêu tên ở đây.
 
+## Phát triển
+
+Bạn cần Rust, cùng SoftHSM và OpenSC để chạy các bài kiểm tra với token:
+
+```sh
+brew install softhsm opensc
+```
+
+`scripts/softhsm-fixture.sh` tạo một token SoftHSM dùng tạm, có chứng thư RSA và EC P-256 (PIN `123456`), rồi in ra hai dòng `export`. Hãy `source` nó trong cùng shell mà bạn chạy test:
+
+```sh
+source <(scripts/softhsm-fixture.sh)
+```
+
+Chạy ứng dụng:
+
+```sh
+cargo run -p ovnp
+```
+
+Chạy test. Khi chưa có biến môi trường SoftHSM, các test dùng token tự bỏ qua và phần còn lại vẫn qua. Khi đã có, chúng chạy thật, kể cả test ký đầu-cuối trong `app/tests/e2e_softhsm.rs`:
+
+```sh
+cargo test --workspace                                  # không SoftHSM: test token tự bỏ qua
+source <(scripts/softhsm-fixture.sh) && cargo test --workspace   # có SoftHSM
+```
+
+Muốn thử ký từ trình duyệt, hãy phục vụ trang thử và mở http://localhost:8000 khi OVNP đang chạy:
+
+```sh
+python3 -m http.server 8000 -d tools/testpage
+```
+
+OVNP sẽ hỏi có cho `http://localhost:8000` kết nối không. Hãy cho phép, chọn một chứng thư, bấm Sign rồi duyệt trong cửa sổ OVNP. Trang tự kiểm tra chữ ký và hiện "Signature valid" hoặc mã lỗi.
+
 ## Thiết kế
 
 - Tài liệu thiết kế: [docs/superpowers/specs/2026-12-07-openvnpki-design.vi.md](docs/superpowers/specs/2026-12-07-openvnpki-design.vi.md) (bản gốc tiếng Anh: [2026-12-07-openvnpki-design.md](docs/superpowers/specs/2026-12-07-openvnpki-design.md))

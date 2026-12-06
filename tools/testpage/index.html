@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<!-- OVNP developer test page. English only on purpose; not part of the product UI. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OVNP test page</title>
+<style>
+  body { font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; max-width: 42rem; margin: 2rem auto; padding: 0 1rem; color: #222; }
+  h1 { font-size: 1.4rem; margin-bottom: 0.2rem; }
+  h2 { font-size: 1.05rem; margin: 1.6rem 0 0.4rem; }
+  p.note { margin: 0; color: #555; }
+  ul { list-style: none; padding: 0; margin: 0; }
+  li { padding: 0.4rem 0; border-bottom: 1px solid #ddd; }
+  li label { cursor: pointer; display: block; }
+  small { color: #555; }
+  textarea { width: 100%; box-sizing: border-box; font: inherit; padding: 0.4rem; }
+  button { font: inherit; padding: 0.35rem 0.9rem; margin-top: 0.5rem; }
+  #result { margin-top: 1rem; padding: 0.6rem 0.8rem; border-left: 4px solid #999; background: #f5f5f5; white-space: pre-wrap; }
+  #result.ok { border-color: #2d7a3e; }
+  #result.bad { border-color: #b3261e; }
+</style>
+</head>
+<body>
+<h1>OVNP test page</h1>
+<p class="note" id="status">Looking for the helper on 127.0.0.1, ports 52080 to 52089...</p>
+
+<h2>Certificates</h2>
+<ul id="certs"></ul>
+
+<h2>Text to sign</h2>
+<textarea id="text" rows="4">Hello from the OVNP test page</textarea>
+<button id="sign" disabled>Sign</button>
+
+<div id="result" hidden></div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+let base = null;
+let certs = [];
+
+// Same discovery as Appendix A of the protocol spec.
+async function findHelper() {
+  for (let port = 52080; port <= 52089; port++) {
+    const url = `http://127.0.0.1:${port}`;
+    try {
+      const r = await fetch(`${url}/v1/status`, { signal: AbortSignal.timeout(1000) });
+      if (r.ok && typeof (await r.json()).version === "string") return url;
+    } catch { /* try the next port */ }
+  }
+  return null;
+}
+
+const toB64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
+const fromB64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+
+function show(text, cls) {
+  const el = $("result");
+  el.hidden = false;
+  el.className = cls || "";
+  el.textContent = text;
+}
+
+async function api(path, options) {
+  const res = await fetch(base + path, options);
+  let body = null;
+  try { body = await res.json(); } catch { /* no JSON body */ }
+  return { status: res.status, ok: res.ok, body };
+}
+
+async function loadCerts() {
+  const r = await api("/v1/certificates");
+  if (!r.ok) {
+    show(`Could not list certificates: ${r.body && r.body.error} (HTTP ${r.status})`, "bad");
+    return;
+  }
+  certs = r.body;
+  const list = $("certs");
+  list.textContent = "";
+  if (certs.length === 0) list.textContent = "No certificates. Plug in a token.";
+  certs.forEach((c, i) => {
+    const li = document.createElement("li");
+    const label = document.createElement("label");
+    const radio = document.createElement("input");
+    radio.type = "radio";
+    radio.name = "cert";
+    radio.value = i;
+    radio.checked = i === 0;
+    const text = document.createElement("span");
+    text.textContent = ` ${c.subjectCn} `;
+    const small = document.createElement("small");
+    small.textContent = `${c.key}, expires ${c.notAfter.slice(0, 10)}`;
+    label.append(radio, text, small);
+    li.append(label);
+    list.append(li);
+  });
+  $("sign").disabled = certs.length === 0;
+}
+
+// The helper signs the SHA-256 digest we sent. WebCrypto hashes the data
+// itself when verifying, so we hand it the original bytes. EC signatures are
+// raw r||s on the wire, which is the format WebCrypto expects.
+async function verify(cert, data, signature, publicKey) {
+  const rsa = cert.key.startsWith("RSA");
+  const importAlg = rsa ? { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" } : { name: "ECDSA", namedCurve: "P-256" };
+  const verifyAlg = rsa ? importAlg : { name: "ECDSA", hash: "SHA-256" };
+  const key = await crypto.subtle.importKey("spki", fromB64(publicKey), importAlg, false, ["verify"]);
+  return crypto.subtle.verify(verifyAlg, key, fromB64(signature), data);
+}
+
+async function sign() {
+  const cert = certs[Number(document.querySelector("input[name=cert]:checked").value)];
+  const text = $("text").value;
+  const data = new TextEncoder().encode(text);
+  const digest = await crypto.subtle.digest("SHA-256", data);
+  $("sign").disabled = true;
+  show("Waiting for approval in the OVNP window...");
+  try {
+    const r = await api("/v1/sign", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        certId: cert.id,
+        digestAlg: "SHA-256",
+        digest: toB64(digest),
+        document: { name: "test.txt", kind: "text", summary: text.slice(0, 80) },
+      }),
+    });
+    if (!r.ok) {
+      show(`Error: ${r.body && r.body.error} (HTTP ${r.status})`, "bad");
+      return;
+    }
+    const valid = await verify(cert, data, r.body.signature, r.body.publicKey);
+    show(`${valid ? "Signature valid" : "Signature INVALID"} (HTTP ${r.status})\n` +
+         `Certificate: ${cert.subjectCn}, ${cert.key}\n` +
+         `Signature: ${r.body.signature.slice(0, 48)}...`, valid ? "ok" : "bad");
+  } catch (e) {
+    show(`Request failed: ${e.message}`, "bad");
+  } finally {
+    $("sign").disabled = false;
+  }
+}
+
+async function main() {
+  base = await findHelper();
+  if (!base) {
+    $("status").textContent = "No helper found on 127.0.0.1, ports 52080 to 52089. Start OVNP and reload.";
+    return;
+  }
+  $("status").textContent = `Helper found at ${base}`;
+  $("sign").addEventListener("click", sign);
+  await loadCerts();
+}
+main();
+</script>
+</body>
+</html>
