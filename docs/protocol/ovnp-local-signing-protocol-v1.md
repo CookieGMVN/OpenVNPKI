@@ -124,7 +124,7 @@ The helper keeps a list of allowed origins and a list of blocked origins.
 
 1. An implementation MAY ship built-in allowed origins. The reference implementation allows `https://thuedientu.gdt.gov.vn` and `https://dichvucong.gov.vn` by default.
 2. When a request comes from an origin that is neither allowed nor blocked, the helper either asks or refuses, depending on its configuration:
-   - **Ask:** it MUST ask the user, in its own window, whether that origin may connect. Approval adds the origin to the allowed list. Refusal adds it to the blocked list and the request gets `403 origin_not_allowed`.
+   - **Ask:** it MUST ask the user, in its own window, whether that origin may connect. If the user agrees, the origin is added to the allowed list. If the user refuses, the helper adds it to the blocked list and the request gets `403 origin_not_allowed`.
    - **Refuse:** it MUST add the origin to the blocked list and answer `403 origin_not_allowed`.
 3. A request from a blocked origin MUST get `403 origin_not_allowed` without prompting the user.
 4. Allowing an origin to connect only lets it list certificates and *ask* for signatures. Every signature still needs an approval ([Section 9](#9-approval-semantics)).
@@ -221,7 +221,7 @@ Lists the certificates on all present tokens. Requires an allowed origin ([Secti
 | `issuerCn` | string | Issuer common name. |
 | `serialHex` | string | Certificate serial number, lowercase hexadecimal. |
 | `notBefore`, `notAfter` | timestamp | Validity period. |
-| `key` | string | `RSA-<bits>` (for example `RSA-2048`) or `EC-P256`. Other key types are not listed in version 1. |
+| `key` | string | `RSA-<bits>` (for example `RSA-2048`) or `EC-P256`. In version 1, certificates whose key is of any other type are left out of the list. |
 | `pinState` | string | `ok`, `count_low`, `final_try` or `locked`, from the token's PKCS#11 flags (`CKF_USER_PIN_COUNT_LOW`, `CKF_USER_PIN_FINAL_TRY`, `CKF_USER_PIN_LOCKED`). Helpers MUST NOT report retry counts they cannot read from the token. |
 | `certificate` | string | The certificate, base64 DER. |
 
@@ -334,7 +334,7 @@ Clients MUST treat any `error` value they do not recognize as a failure. Helpers
 1. A helper MAY offer the user a silent grant. A silent grant lets one origin sign with one certificate without a dialog, for at most 10 minutes.
 2. A silent grant MUST be:
    - opted into explicitly by the user;
-   - valid only while that certificate's PIN is held in memory under [Section 9.2](#92-pin-entry);
+   - valid only while the PIN of the token holding that certificate is held in memory under [Section 9.2](#92-pin-entry);
    - ended when that PIN is forgotten or replaced.
 3. Every signature made under a silent grant MUST produce a visible system notification.
 4. Clients cannot tell, and MUST NOT depend on, whether a signature was approved by dialog or by silent grant.
