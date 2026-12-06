@@ -1,0 +1,26 @@
+[package]
+name = "ovnp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "OpenVNPKI desktop app: sign with Vietnamese PKCS#11 USB tokens"
+
+[[bin]]
+name = "ovnp"
+path = "src/main.rs"
+
+[dependencies]
+ovnp-core = { path = "../crates/core" }
+ovnp-store = { path = "../crates/store" }
+ovnp-pkcs11 = { path = "../crates/pkcs11" }
+eframe.workspace = true
+egui.workspace = true
+egui_extras.workspace = true
+rust-i18n.workspace = true
+sys-locale.workspace = true
+image.workspace = true
+
+[dev-dependencies]
+egui_kittest = { workspace = true, features = ["eframe"] }
+serde_yaml_ng.workspace = true
+tempfile.workspace = true
