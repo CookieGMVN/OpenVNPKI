@@ -51,6 +51,8 @@ pub(crate) fn build(app: App) -> Router {
         )
         .route("/v1/sign", post(sign).route_layer(gate(Action::Sign)))
         .layer(from_fn_with_state(app.clone(), origin::preflight))
+        // Outermost: refuse non-loopback Host headers (DNS rebinding).
+        .layer(from_fn_with_state(app.clone(), origin::host_check))
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .with_state(app)
 }

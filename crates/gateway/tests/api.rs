@@ -32,6 +32,8 @@ const SERIAL: &str = "TOK1";
 const SIG: &[u8] = b"fake-signature-bytes";
 const CERT_DER: &[u8] = b"fake-cert-der";
 const SPKI: &[u8] = b"fake-spki";
+/// A valid Host header for `oneshot` tests (the router has no bound port).
+const HOST: &str = "127.0.0.1:52080";
 const HANG: Duration = Duration::from_secs(5);
 
 type SignFn = dyn Fn(&str) -> Result<SignResult, OvnpError> + Send + Sync;
@@ -220,7 +222,7 @@ async fn call(app: Router, req: Request<Body>) -> (StatusCode, HeaderMap, Value)
 }
 
 fn get(path: &str, origin: Option<&str>) -> Request<Body> {
-    let mut b = Request::get(path);
+    let mut b = Request::get(path).header("host", HOST);
     if let Some(o) = origin {
         b = b.header("origin", o);
     }
@@ -238,6 +240,7 @@ fn sign_body(digest: &[u8]) -> Value {
 
 fn sign_req(origin: &str, body: &Value) -> Request<Body> {
     Request::post("/v1/sign")
+        .header("host", HOST)
         .header("origin", origin)
         .header("content-type", "application/json")
         .body(Body::from(serde_json::to_vec(body).unwrap()))
@@ -333,6 +336,144 @@ async fn missing_or_null_origin_is_rejected() {
 }
 
 #[tokio::test]
+async fn rejects_foreign_host_header() {
+    let h = harness(FakeBackend::new());
+    for host in [
+        "evil.example",
+        "evil.example:52080",
+        "127.0.0.1.evil.example:52080",
+    ] {
+        let req = Request::get("/v1/certificates")
+            .header("host", host)
+            .header("origin", ALLOWED)
+            .body(Body::empty())
+            .unwrap();
+        let (status, headers, body) = call(h.app.clone(), req).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{host}");
+        assert_eq!(body["error"], "origin_not_allowed");
+        assert!(headers.get("access-control-allow-origin").is_none());
+    }
+    // Status and preflights are covered too.
+    let req = Request::get("/v1/status")
+        .header("host", "evil.example")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(call(h.app.clone(), req).await.0, StatusCode::FORBIDDEN);
+    let req = Request::options("/v1/sign")
+        .header("host", "evil.example")
+        .header("origin", ALLOWED)
+        .header("access-control-request-method", "POST")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(call(h.app.clone(), req).await.0, StatusCode::FORBIDDEN);
+    // A missing Host header is refused as well.
+    let req = Request::get("/v1/status").body(Body::empty()).unwrap();
+    assert_eq!(call(h.app.clone(), req).await.0, StatusCode::FORBIDDEN);
+    // Loopback names are accepted case-insensitively, on any port here.
+    for host in ["LOCALHOST:1234", "127.0.0.1", "localhost"] {
+        let req = Request::get("/v1/status")
+            .header("host", host)
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(call(h.app.clone(), req).await.0, StatusCode::OK, "{host}");
+    }
+}
+
+#[tokio::test]
+async fn blocked_origin_is_refused_without_prompt() {
+    let mut h = harness(FakeBackend::new());
+    h.state.sites.write().unwrap().block(
+        "https://evil.example",
+        None,
+        time::OffsetDateTime::UNIX_EPOCH,
+    );
+    assert!(h.state.ask_unknown.load(Ordering::SeqCst));
+    let pending = h.spawn(get("/v1/certificates", Some("https://evil.example")));
+    let (status, headers, body) = pending.await.unwrap();
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["error"], "origin_not_allowed");
+    assert!(headers.get("access-control-allow-origin").is_none());
+    assert_eq!(h.outcomes(), vec![Outcome::Blocked]);
+    // The attempt time is refreshed.
+    let last_attempt = h
+        .state
+        .sites
+        .read()
+        .unwrap()
+        .blocked
+        .iter()
+        .find(|b| b.origin == "https://evil.example")
+        .unwrap()
+        .last_attempt;
+    assert!(last_attempt > time::OffsetDateTime::UNIX_EPOCH);
+    // No Connect prompt: only the Logged event, and nothing else turns up.
+    let mut events = h.drain();
+    if let Ok(Some(e)) = timeout(Duration::from_millis(100), h.events.recv()).await {
+        events.push(e);
+    }
+    assert_eq!(events.len(), 1);
+    assert!(matches!(&events[0], GatewayEvent::Logged(e) if e.outcome == Outcome::Blocked));
+
+    // A blocked origin also fails the preflight.
+    let req = Request::options("/v1/sign")
+        .header("host", HOST)
+        .header("origin", "https://evil.example")
+        .header("access-control-request-method", "POST")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(call(h.app.clone(), req).await.0, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn concurrent_unknown_origin_requests_share_one_prompt() {
+    let mut h = harness(FakeBackend::new());
+    let origin = "https://einvoice.example.vn";
+    let p1 = h.spawn(get("/v1/certificates", Some(origin)));
+    let p2 = h.spawn(get("/v1/certificates", Some(origin)));
+    let connect = match timeout(HANG, h.events.recv()).await.unwrap().unwrap() {
+        GatewayEvent::Connect(c) => c,
+        _ => panic!("expected Connect"),
+    };
+    assert_eq!(connect.origin, origin);
+    // While that prompt is open, no second prompt appears.
+    assert!(
+        timeout(Duration::from_millis(200), h.events.recv())
+            .await
+            .is_err(),
+        "second event while the first prompt was open"
+    );
+    connect.reply.send(true).unwrap();
+    assert_eq!(p1.await.unwrap().0, StatusCode::OK);
+    assert_eq!(p2.await.unwrap().0, StatusCode::OK);
+    assert!(
+        !h.drain()
+            .iter()
+            .any(|e| matches!(e, GatewayEvent::Connect(_))),
+        "exactly one Connect"
+    );
+}
+
+#[tokio::test]
+async fn concurrent_unknown_origin_requests_share_a_refusal() {
+    let mut h = harness(FakeBackend::new());
+    let origin = "https://einvoice.example.vn";
+    let p1 = h.spawn(get("/v1/certificates", Some(origin)));
+    let p2 = h.spawn(get("/v1/certificates", Some(origin)));
+    match timeout(HANG, h.events.recv()).await.unwrap().unwrap() {
+        GatewayEvent::Connect(c) => c.reply.send(false).unwrap(),
+        _ => panic!("expected Connect"),
+    }
+    assert_eq!(p1.await.unwrap().0, StatusCode::FORBIDDEN);
+    assert_eq!(p2.await.unwrap().0, StatusCode::FORBIDDEN);
+    assert!(
+        !h.drain()
+            .iter()
+            .any(|e| matches!(e, GatewayEvent::Connect(_)))
+    );
+    assert_eq!(h.outcomes(), vec![Outcome::Blocked, Outcome::Blocked]);
+}
+
+#[tokio::test]
 async fn unknown_origin_asks_user_and_allows() {
     let mut h = harness(FakeBackend::new());
     let pending = h.spawn(get("/v1/certificates", Some("https://Einvoice.Example.vn")));
@@ -362,6 +503,7 @@ async fn unknown_origin_asks_user_and_allows() {
 async fn preflight_answers_private_network() {
     let h = harness(FakeBackend::new());
     let req = Request::options("/v1/sign")
+        .header("host", HOST)
         .header("origin", ALLOWED)
         .header("access-control-request-method", "POST")
         .header("access-control-request-headers", "content-type")
@@ -393,6 +535,7 @@ async fn preflight_answers_private_network() {
     // Unknown origin with ask_unknown off is refused at preflight.
     h.state.ask_unknown.store(false, Ordering::SeqCst);
     let req = Request::options("/v1/sign")
+        .header("host", HOST)
         .header("origin", "https://evil.example")
         .header("access-control-request-method", "POST")
         .body(Body::empty())
@@ -693,17 +836,23 @@ async fn serve_binds_loopback_and_falls_back() {
     assert!(addr.ip().is_loopback());
     assert_eq!(addr.port(), 52081);
 
-    let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
-    s.write_all(b"GET /v1/status HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-        .await
-        .unwrap();
-    let mut buf = Vec::new();
-    timeout(HANG, s.read_to_end(&mut buf))
-        .await
-        .unwrap()
-        .unwrap();
-    let text = String::from_utf8_lossy(&buf);
+    let raw_get = |host: String| async move {
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let req = format!("GET /v1/status HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+        s.write_all(req.as_bytes()).await.unwrap();
+        let mut buf = Vec::new();
+        timeout(HANG, s.read_to_end(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        String::from_utf8_lossy(&buf).into_owned()
+    };
+    let text = raw_get(format!("LocalHost:{}", addr.port())).await;
     assert!(text.starts_with("HTTP/1.1 200"), "{text}");
     assert!(text.contains("\"version\":\"0.1.0\""), "{text}");
+    // The router knows its bound port: another port is refused.
+    let text = raw_get("127.0.0.1:52080".to_string()).await;
+    assert!(text.starts_with("HTTP/1.1 403"), "{text}");
+    assert!(text.contains("origin_not_allowed"), "{text}");
     server.abort();
 }

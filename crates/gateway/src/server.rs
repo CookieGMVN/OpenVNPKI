@@ -37,6 +37,11 @@ pub(crate) struct App {
     /// only one dialog is open and one sign runs at a time.
     pub(crate) sign_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) next_id: Arc<AtomicU64>,
+    /// Held while a Connect prompt is open, so at most one is shown at a time.
+    pub(crate) connect_lock: Arc<tokio::sync::Mutex<()>>,
+    /// The listening port when known (set by [`serve`]); checked against the
+    /// `Host` header. `None` accepts any port on a loopback host name.
+    pub(crate) bound_port: Option<u16>,
 }
 
 impl App {
@@ -71,10 +76,16 @@ impl App {
 }
 
 pub fn router(state: GatewayState) -> Router {
+    build(state, None)
+}
+
+fn build(state: GatewayState, bound_port: Option<u16>) -> Router {
     let app = App {
         state,
         sign_lock: Arc::new(tokio::sync::Mutex::new(())),
         next_id: Arc::new(AtomicU64::new(1)),
+        connect_lock: Arc::new(tokio::sync::Mutex::new(())),
+        bound_port,
     };
     crate::routes::build(app)
 }
@@ -96,7 +107,7 @@ pub async fn serve(
         match TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await {
             Ok(listener) => {
                 let addr = listener.local_addr()?;
-                let app = router(state);
+                let app = build(state, Some(addr.port()));
                 let handle = tokio::spawn(async move {
                     // `serve` only returns on a listener error; nothing to do then.
                     let _ = axum::serve(listener, app).await;
