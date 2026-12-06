@@ -6,6 +6,7 @@
 //!   `OVNP_SHOT_WAITING=n` (the nav badge);
 //! - `OVNP_SHOT_PROMPT=approval|wrong_pin|connect|banner` stages a fake
 //!   prompt (its reply goes nowhere; nothing can be signed through it);
+//!   `OVNP_SHOT_SUMMARY=text` replaces its document summary;
 //! - `OVNP_SHOT_HIDE=1` closes the window (which hides it) after 10 frames;
 //! - `OVNP_SHOT_ON_PROMPT=1` waits for a real prompt to be on screen for 20
 //!   frames before saving (the hidden-window spike).
@@ -150,7 +151,10 @@ impl Shot {
                 document: DocumentMeta {
                     name: "Hóa đơn GTGT #000185".into(),
                     kind: "xml".into(),
-                    summary: Some("CÔNG TY CP XYZ · 12.540.000 ₫".into()),
+                    summary: Some(
+                        std::env::var("OVNP_SHOT_SUMMARY")
+                            .unwrap_or_else(|_| "CÔNG TY CP XYZ · 12.540.000 ₫".into()),
+                    ),
                 },
             },
             cert,

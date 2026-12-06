@@ -13,8 +13,8 @@ use std::fmt;
 use std::time::{Duration, Instant};
 
 use egui::{
-    Align, Button, Color32, Frame, Grid, Id, Key, Layout, Margin, RichText, TextEdit, Ui,
-    text::LayoutJob, vec2,
+    Align, Button, Color32, Frame, Grid, Id, Key, Layout, Margin, RichText, ScrollArea, TextEdit,
+    Ui, text::LayoutJob, vec2,
 };
 use ovnp_core::{CertId, LogEntry, Outcome, PinState};
 use ovnp_gateway::{ApprovalDecision, ApprovalRequest, ConnectRequest};
@@ -470,19 +470,10 @@ fn fix_width(ui: &mut Ui, width: f32) {
     ui.set_max_width(width);
 }
 
-/// A grid cell exactly [`VALUE_WIDTH`] wide.
-fn value_cell<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let size = vec2(VALUE_WIDTH, ui.spacing().interact_size.y);
-    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
-        fix_width(ui, VALUE_WIDTH);
-        add(ui)
-    })
-    .inner
-}
-
-/// Shortens `text` from the start ("…ample.vn") until it fits `max_width`.
-/// The end of a host names the site, so that part must stay visible: a site
-/// could otherwise push its real domain out of view with a long prefix.
+/// Shortens an origin until it fits `max_width` by cutting the start of the
+/// host ("…ample.vn"). The end of a host names the site, so it must stay
+/// visible: a site could otherwise push its real domain out of view with a
+/// long prefix. A scheme ("http://") is kept in front of the "…".
 fn elide_start(ui: &Ui, text: &str, font: &egui::FontId, max_width: f32) -> String {
     let width = |s: String| {
         ui.ctx()
@@ -491,8 +482,12 @@ fn elide_start(ui: &Ui, text: &str, font: &egui::FontId, max_width: f32) -> Stri
     if width(text.to_owned()) <= max_width {
         return text.to_owned();
     }
-    let chars: Vec<char> = text.chars().collect();
-    let with_dots = |from: usize| format!("…{}", chars[from..].iter().collect::<String>());
+    let (scheme, host) = match text.find("://") {
+        Some(i) => text.split_at(i + 3),
+        None => ("", text),
+    };
+    let chars: Vec<char> = host.chars().collect();
+    let with_dots = |from: usize| format!("{scheme}…{}", chars[from..].iter().collect::<String>());
     // The smallest start index whose "…" + tail fits.
     let (mut lo, mut hi) = (1, chars.len());
     while lo < hi {
@@ -544,12 +539,87 @@ fn origin_line(ui: &mut Ui, origin: &str, rest: &str, pal: &Palette) {
     }
 }
 
-/// A label and its value on one line. A value too long for the column is
-/// cut short with "…"; egui shows the full text on hover.
-fn field(ui: &mut Ui, label: String, value: RichText, pal: &Palette) {
-    ui.label(RichText::new(label).color(pal.weak));
-    value_cell(ui, |ui| ui.add(egui::Label::new(value).truncate()));
-    ui.end_row();
+/// "This site does not use HTTPS." under the origin of a non-https site,
+/// in both prompts. The origin line may shorten the host, so the scheme is
+/// also said in words.
+fn not_https_note(ui: &mut Ui, origin: &str, pal: &Palette) {
+    if !origin.starts_with("https://") {
+        ui.label(
+            RichText::new(t!("connect.not_https"))
+                .size(theme::NOTE)
+                .color(pal.warn),
+        );
+    }
+}
+
+/// Lines of a long site-supplied value shown before it scrolls.
+const VALUE_LINES: f32 = 4.0;
+/// Room for the scroll bar next to a value that scrolls.
+const SCROLL_GUTTER: f32 = 10.0;
+/// The modal's height outside its scrolling body: title strip, footer and
+/// some room above and below the dialog.
+const OUTSIDE_BODY: f32 = 150.0;
+
+/// A label and its value, top-aligned, in the label and value columns.
+fn doc_row(ui: &mut Ui, label: String, pal: &Palette, value: impl FnOnce(&mut Ui)) {
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = COLUMN_GAP;
+        let line = vec2(LABEL_COLUMN, ui.spacing().interact_size.y);
+        ui.allocate_ui_with_layout(line, Layout::left_to_right(Align::Min), |ui| {
+            fix_width(ui, LABEL_COLUMN);
+            ui.label(RichText::new(label).color(pal.weak));
+        });
+        let line = vec2(VALUE_WIDTH, ui.spacing().interact_size.y);
+        ui.allocate_ui_with_layout(line, Layout::top_down(Align::Min), |ui| {
+            fix_width(ui, VALUE_WIDTH);
+            value(ui);
+        });
+    });
+}
+
+/// Text the site wrote (document name, summary): always shown in full,
+/// wrapped. Past [`VALUE_LINES`] lines it scrolls, with a scroll bar that
+/// stays visible; it is never cut short, so nothing that decides consent
+/// hides behind a tooltip.
+fn site_text(ui: &mut Ui, id_salt: Id, text: &str) {
+    let font = egui::FontId::proportional(theme::BODY);
+    let color = ui.visuals().text_color();
+    let galley = ui.ctx().fonts_mut(|f| {
+        f.layout(
+            text.to_owned(),
+            font.clone(),
+            color,
+            VALUE_WIDTH - SCROLL_GUTTER,
+        )
+    });
+    let rows = galley.rows.len();
+    if rows as f32 <= VALUE_LINES {
+        ui.add(egui::Label::new(RichText::new(text).font(font)).wrap());
+        return;
+    }
+    // Exactly VALUE_LINES whole lines, so no line shows half cut.
+    let height = galley.size().y / rows as f32 * VALUE_LINES;
+    ui.scope(|ui| {
+        // A solid bar, 10 px ([`SCROLL_GUTTER`]), shown even when the
+        // pointer is elsewhere: it is what tells the user there is more.
+        ui.spacing_mut().scroll = egui::style::ScrollStyle {
+            // Drawn in the text colour: the widget colour is near white
+            // on the light theme and the handle would not show.
+            foreground_color: true,
+            dormant_background_opacity: 0.1,
+            dormant_handle_opacity: 0.4,
+            ..egui::style::ScrollStyle::solid()
+        };
+        ScrollArea::vertical()
+            .id_salt(id_salt)
+            // The row leaves no height to fill, so the minimum decides.
+            .min_scrolled_height(height)
+            .max_height(height)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.add(egui::Label::new(RichText::new(text).font(font)).wrap());
+            });
+    });
 }
 
 /// The contents of the approval modal. Returns the user's decision; the
@@ -566,163 +636,167 @@ pub fn approval_modal(
     ui.spacing_mut().item_spacing.y = 0.0;
     title_strip(ui, &t!("sign.title"), pal);
 
-    Frame::new()
-        .inner_margin(Margin::symmetric(16, 14))
+    // The body scrolls if it would not fit the window; the title and the
+    // Deny/Sign footer always stay on screen.
+    let body_max = (ui.ctx().content_rect().height() - OUTSIDE_BODY).max(120.0);
+    ScrollArea::vertical()
+        .id_salt(("sr-body", p.id()))
+        .max_height(body_max)
+        .auto_shrink([false, true])
         .show(ui, |ui| {
-            fix_width(ui, CONTENT_WIDTH);
-            ui.spacing_mut().item_spacing.y = 12.0;
-            origin_line(ui, &p.req.request.origin, &t!("sign.wants_you"), pal);
-
-            let doc = &p.req.request.document;
-            // Rows as tight as the canvas (`gap: 3px`), not button height.
-            ui.spacing_mut().interact_size.y = 18.0;
-            Grid::new(("sr-doc", p.id()))
-                .num_columns(2)
-                .min_col_width(LABEL_COLUMN)
-                .max_col_width(VALUE_WIDTH)
-                .spacing([COLUMN_GAP, 3.0])
+            Frame::new()
+                .inner_margin(Margin::symmetric(16, 14))
                 .show(ui, |ui| {
-                    field(
-                        ui,
-                        t!("sign.document").into_owned(),
-                        RichText::new(&doc.name),
-                        pal,
-                    );
-                    if let Some(s) = doc.summary.as_deref().filter(|s| !s.is_empty()) {
-                        field(ui, t!("sign.summary").into_owned(), RichText::new(s), pal);
-                    }
-                    field(
-                        ui,
-                        t!("sign.format").into_owned(),
-                        RichText::new(&doc.kind),
-                        pal,
-                    );
-                    field(
-                        ui,
-                        t!("sign.digest").into_owned(),
-                        RichText::new(digest_preview(&p.req.request.digest))
-                            .font(fonts::mono(theme::SMALL)),
-                        pal,
-                    );
-                });
+                    fix_width(ui, CONTENT_WIDTH);
+                    ui.spacing_mut().item_spacing.y = 12.0;
+                    origin_line(ui, &p.req.request.origin, &t!("sign.wants_you"), pal);
+                    not_https_note(ui, &p.req.request.origin, pal);
 
-            rule(ui);
-
-            let state = p.req.pin_state;
-            let mut submit = false;
-            ui.spacing_mut().interact_size.y = 26.0;
-            Grid::new(("sr-sign", p.id()))
-                .num_columns(2)
-                .min_col_width(LABEL_COLUMN)
-                .max_col_width(VALUE_WIDTH)
-                .spacing([COLUMN_GAP, 8.0])
-                .show(ui, |ui| {
-                    let cert_label = ui.label(RichText::new(t!("sign.sign_with")).color(pal.weak));
-                    let cert = &p.req.cert;
-                    let cert_text = format!("{} — {}", cert.subject_cn, cert.issuer_cn);
-                    // Read-only in M1 (the site picks the certificate): a
-                    // one-line box drawn like the canvas's select, not a
-                    // combo box, which would size itself to a long name.
-                    Frame::new()
-                        .fill(pal.widget)
-                        .stroke(egui::Stroke::new(1.0, pal.stroke))
-                        .corner_radius(theme::RADIUS)
-                        .inner_margin(Margin::symmetric(6, 3))
-                        .show(ui, |ui| {
-                            // 1 px stroke and 6 px padding on each side.
-                            fix_width(ui, VALUE_WIDTH - 14.0);
-                            ui.set_min_height(18.0);
-                            let full = format!("{cert_text}\n{}", t!("sign.cert_fixed"));
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&cert_text)
-                                        .size(theme::CONTROL)
-                                        .color(pal.text),
-                                )
-                                .truncate()
-                                .show_tooltip_when_elided(false),
-                            )
-                            .labelled_by(cert_label.id)
-                            .on_hover_text(full);
+                    let doc = &p.req.request.document;
+                    let id = p.req.id;
+                    ui.scope(|ui| {
+                        // Rows as tight as the canvas (`gap: 3px`), not button height.
+                        ui.spacing_mut().item_spacing.y = 3.0;
+                        ui.spacing_mut().interact_size.y = 18.0;
+                        doc_row(ui, t!("sign.document").into_owned(), pal, |ui| {
+                            site_text(ui, Id::unique(("sr-name", id)), &doc.name);
                         });
-                    ui.end_row();
+                        if let Some(s) = doc.summary.as_deref().filter(|s| !s.is_empty()) {
+                            doc_row(ui, t!("sign.summary").into_owned(), pal, |ui| {
+                                site_text(ui, Id::unique(("sr-summary", id)), s);
+                            });
+                        }
+                        // A short type label ("xml", "pdf"): one line is enough.
+                        doc_row(ui, t!("sign.format").into_owned(), pal, |ui| {
+                            ui.add(egui::Label::new(&doc.kind).truncate());
+                        });
+                        doc_row(ui, t!("sign.digest").into_owned(), pal, |ui| {
+                            ui.label(
+                                RichText::new(digest_preview(&p.req.request.digest))
+                                    .font(fonts::mono(theme::SMALL)),
+                            );
+                        });
+                    });
 
-                    let pin_label = ui.label(RichText::new(t!("sign.pin")).color(pal.weak));
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 10.0;
-                        let enabled = !busy && state != PinState::Locked;
-                        let edit = ui
-                            .add_enabled(
-                                enabled,
-                                TextEdit::singleline(&mut *p.pin)
-                                    .id(pin_widget_id(p.req.id))
-                                    .password(true)
-                                    .char_limit(PIN_MAX_CHARS)
-                                    .font(fonts::mono(theme::NOTE))
-                                    .desired_width(130.0),
-                            )
-                            .labelled_by(pin_label.id);
-                        // The cursor goes to the PIN field only when allowed
-                        // (see `autofocus_at`), once, and if nothing else
-                        // has focus.
-                        if let Some(at) = p.autofocus_at {
-                            let now = Instant::now();
-                            if now < at {
-                                ui.ctx().request_repaint_after(at - now);
-                            } else {
-                                p.autofocus_at = None;
-                                if enabled && ui.memory(|m| m.focused().is_none()) {
-                                    edit.request_focus();
+                    rule(ui);
+
+                    let state = p.req.pin_state;
+                    let mut submit = false;
+                    ui.spacing_mut().interact_size.y = 26.0;
+                    Grid::new(("sr-sign", p.id()))
+                        .num_columns(2)
+                        .min_col_width(LABEL_COLUMN)
+                        .max_col_width(VALUE_WIDTH)
+                        .spacing([COLUMN_GAP, 8.0])
+                        .show(ui, |ui| {
+                            let cert_label =
+                                ui.label(RichText::new(t!("sign.sign_with")).color(pal.weak));
+                            let cert = &p.req.cert;
+                            let cert_text = format!("{} — {}", cert.subject_cn, cert.issuer_cn);
+                            // Read-only in M1 (the site picks the certificate): a
+                            // one-line box drawn like the canvas's select, not a
+                            // combo box, which would size itself to a long name.
+                            Frame::new()
+                                .fill(pal.widget)
+                                .stroke(egui::Stroke::new(1.0, pal.stroke))
+                                .corner_radius(theme::RADIUS)
+                                .inner_margin(Margin::symmetric(6, 3))
+                                .show(ui, |ui| {
+                                    // 1 px stroke and 6 px padding on each side.
+                                    fix_width(ui, VALUE_WIDTH - 14.0);
+                                    ui.set_min_height(18.0);
+                                    let full = format!("{cert_text}\n{}", t!("sign.cert_fixed"));
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&cert_text)
+                                                .size(theme::CONTROL)
+                                                .color(pal.text),
+                                        )
+                                        .truncate()
+                                        .show_tooltip_when_elided(false),
+                                    )
+                                    .labelled_by(cert_label.id)
+                                    .on_hover_text(full);
+                                });
+                            ui.end_row();
+
+                            let pin_label = ui.label(RichText::new(t!("sign.pin")).color(pal.weak));
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 10.0;
+                                let enabled = !busy && state != PinState::Locked;
+                                let edit = ui
+                                    .add_enabled(
+                                        enabled,
+                                        TextEdit::singleline(&mut *p.pin)
+                                            .id(pin_widget_id(p.req.id))
+                                            .password(true)
+                                            .char_limit(PIN_MAX_CHARS)
+                                            .font(fonts::mono(theme::NOTE))
+                                            .desired_width(130.0),
+                                    )
+                                    .labelled_by(pin_label.id);
+                                // The cursor goes to the PIN field only when allowed
+                                // (see `autofocus_at`), once, and if nothing else
+                                // has focus.
+                                if let Some(at) = p.autofocus_at {
+                                    let now = Instant::now();
+                                    if now < at {
+                                        ui.ctx().request_repaint_after(at - now);
+                                    } else {
+                                        p.autofocus_at = None;
+                                        if enabled && ui.memory(|m| m.focused().is_none()) {
+                                            edit.request_focus();
+                                        }
+                                    }
                                 }
-                            }
+                                // With few tries left a stray Enter could lock the
+                                // token: then only a click on Sign submits.
+                                if state == PinState::Ok
+                                    && edit.lost_focus()
+                                    && ui.input(|i| i.key_pressed(Key::Enter))
+                                {
+                                    submit = true;
+                                }
+                                if state != PinState::Ok {
+                                    let (text, color) = pin_state_label(state, pal);
+                                    ui.label(RichText::new(text).size(theme::NOTE).color(color));
+                                }
+                            });
+                            ui.end_row();
+                        });
+
+                    if p.error.as_deref() == Some("pin_incorrect") {
+                        ui.horizontal(|ui| {
+                            ui.add_space(LABEL_COLUMN + 12.0);
+                            ui.label(
+                                RichText::new(t!("pin.incorrect"))
+                                    .size(theme::NOTE)
+                                    .color(pal.risk),
+                            );
+                        });
+                    }
+
+                    let silent_possible = SILENT_GRANTS_ENABLED && p.remember;
+                    ui.add_enabled_ui(silent_possible && !busy, |ui| {
+                        let mut silent = p.silent && silent_possible;
+                        let r = ui.checkbox(
+                            &mut silent,
+                            RichText::new(t!("sign.dont_ask")).size(theme::CONTROL),
+                        );
+                        if r.changed() {
+                            p.silent = silent;
                         }
-                        // With few tries left a stray Enter could lock the
-                        // token: then only a click on Sign submits.
-                        if state == PinState::Ok
-                            && edit.lost_focus()
-                            && ui.input(|i| i.key_pressed(Key::Enter))
-                        {
-                            submit = true;
-                        }
-                        if state != PinState::Ok {
-                            let (text, color) = pin_state_label(state, pal);
-                            ui.label(RichText::new(text).size(theme::NOTE).color(color));
+                        if !SILENT_GRANTS_ENABLED {
+                            r.on_disabled_hover_text(t!("common.coming_later"));
+                        } else if !p.remember {
+                            r.on_disabled_hover_text(t!("sign.silent_needs_remember"));
                         }
                     });
-                    ui.end_row();
+
+                    if submit && p.can_sign() {
+                        decision = Some(approve(p));
+                    }
                 });
-
-            if p.error.as_deref() == Some("pin_incorrect") {
-                ui.horizontal(|ui| {
-                    ui.add_space(LABEL_COLUMN + 12.0);
-                    ui.label(
-                        RichText::new(t!("pin.incorrect"))
-                            .size(theme::NOTE)
-                            .color(pal.risk),
-                    );
-                });
-            }
-
-            let silent_possible = SILENT_GRANTS_ENABLED && p.remember;
-            ui.add_enabled_ui(silent_possible && !busy, |ui| {
-                let mut silent = p.silent && silent_possible;
-                let r = ui.checkbox(
-                    &mut silent,
-                    RichText::new(t!("sign.dont_ask")).size(theme::CONTROL),
-                );
-                if r.changed() {
-                    p.silent = silent;
-                }
-                if !SILENT_GRANTS_ENABLED {
-                    r.on_disabled_hover_text(t!("common.coming_later"));
-                } else if !p.remember {
-                    r.on_disabled_hover_text(t!("sign.silent_needs_remember"));
-                }
-            });
-
-            if submit && p.can_sign() {
-                decision = Some(approve(p));
-            }
         });
 
     // Footer: Deny, then the accent Sign button, right-aligned.
@@ -789,13 +863,7 @@ pub fn connect_modal(ui: &mut Ui, origin: &str, pal: &Palette) -> Option<bool> {
             fix_width(ui, CONTENT_WIDTH);
             ui.spacing_mut().item_spacing.y = 10.0;
             origin_line(ui, origin, &t!("connect.wants"), pal);
-            if !origin.starts_with("https://") {
-                ui.label(
-                    RichText::new(t!("connect.not_https"))
-                        .size(theme::NOTE)
-                        .color(pal.warn),
-                );
-            }
+            not_https_note(ui, origin, pal);
             ui.add(
                 egui::Label::new(
                     RichText::new(t!("connect.explain"))
@@ -1285,31 +1353,30 @@ pub mod tests {
         assert_eq!(p.autofocus_at, Some(now + INPUT_GUARD));
     }
 
-    /// Draws the approval prompt in the real `Modal` and records its width.
-    type Measured = (PendingApproval, f32);
-    fn measured_harness(p: PendingApproval) -> Harness<'static, Measured> {
+    /// Draws the approval prompt in the real `Modal` in a window of `size`
+    /// and records the modal's rect.
+    type Measured = (PendingApproval, egui::Rect);
+    fn measured_harness(p: PendingApproval, size: [f32; 2]) -> Harness<'static, Measured> {
         type State = Measured;
-        let mut h = Harness::builder()
-            .with_size([1600.0, 700.0])
-            .build_ui_state(
-                {
-                    let mut fonts_ready = false;
-                    move |ui, (p, width): &mut State| {
-                        if !fonts_ready {
-                            crate::fonts::install_fonts(ui.ctx());
-                            theme::apply_theme(ui.ctx(), false);
-                            fonts_ready = true;
-                            return;
-                        }
-                        let pal = theme::palette(false);
-                        let r = egui::Modal::new(Id::unique("test-approval"))
-                            .frame(modal_frame(&pal))
-                            .show(ui.ctx(), |ui| approval_modal(ui, p, &pal));
-                        *width = r.response.rect.width();
+        let mut h = Harness::builder().with_size(size).build_ui_state(
+            {
+                let mut fonts_ready = false;
+                move |ui, (p, rect): &mut State| {
+                    if !fonts_ready {
+                        crate::fonts::install_fonts(ui.ctx());
+                        theme::apply_theme(ui.ctx(), false);
+                        fonts_ready = true;
+                        return;
                     }
-                },
-                (p, 0.0),
-            );
+                    let pal = theme::palette(false);
+                    let r = egui::Modal::new(Id::unique("test-approval"))
+                        .frame(modal_frame(&pal))
+                        .show(ui.ctx(), |ui| approval_modal(ui, p, &pal));
+                    *rect = r.response.rect;
+                }
+            },
+            (p, egui::Rect::NOTHING),
+        );
         h.run_steps(3);
         h
     }
@@ -1325,8 +1392,8 @@ pub mod tests {
         p.req.request.document.name = long.clone();
         p.req.request.document.summary = Some(long.clone());
         p.req.request.origin = format!("https://{}.example.vn", "a".repeat(200));
-        let h = measured_harness(p);
-        let width = h.state().1;
+        let h = measured_harness(p, [1600.0, 700.0]);
+        let width = h.state().1.width();
         // The frame adds a 1 px border on each side and no margin.
         assert!(width >= DIALOG_WIDTH, "the dialog is {width} px wide");
         assert!(
@@ -1342,5 +1409,79 @@ pub mod tests {
             })
             .count();
         assert_eq!(origin_shown, 1, "the end of the origin must stay visible");
+    }
+
+    /// The site writes the document name and summary: all of it must be
+    /// on screen (wrapped, scrollable when long), never cut short.
+    #[test]
+    fn site_text_wraps_in_full_and_dialog_fits_window() {
+        let _l = crate::test_locale("vi");
+        let text = |tag: &str| -> String {
+            let s = format!("{tag} Hóa đơn GTGT số 000185 của CÔNG TY CP XYZ, tổng 12.540.000 đ; ");
+            s.repeat(20).chars().take(600).collect()
+        };
+        let (name, summary) = (text("TÊN"), text("TÓM TẮT"));
+        let mut p = pending(PinState::FinalTry, RememberPin::Never);
+        p.error = Some("pin_incorrect".into());
+        p.req.request.document.name = name.clone();
+        p.req.request.document.summary = Some(summary.clone());
+        let h = measured_harness(p, [860.0, 560.0]);
+        let rect = h.state().1;
+        assert!(
+            (DIALOG_WIDTH..=DIALOG_WIDTH + 2.0).contains(&rect.width()),
+            "width {}",
+            rect.width()
+        );
+        assert!(rect.height() <= 560.0, "height {}", rect.height());
+        assert!(rect.min.y >= 0.0 && rect.max.y <= 560.0, "{rect:?}");
+        for full in [&name, &summary] {
+            let node = h
+                .query_all_by(|n| n.role() == Role::Label && n.value().as_deref() == Some(full))
+                .next()
+                .unwrap_or_else(|| panic!("no label holds the full text"));
+            // Laid out on many lines (not one cut-short line); the rows
+            // past the visible four are reached by scrolling.
+            assert!(node.rect().height() > 100.0, "{:?}", node.rect());
+        }
+        // The footer stays on screen.
+        let sign_label = t!("sign.sign").into_owned();
+        let sign = h.get_by_role_and_label(Role::Button, &sign_label);
+        assert!(sign.rect().max.y <= 560.0, "{:?}", sign.rect());
+
+        // In a window too short for the body, the body scrolls and the
+        // Deny/Sign footer is still on screen.
+        let mut p = pending(PinState::FinalTry, RememberPin::Never);
+        p.error = Some("pin_incorrect".into());
+        p.req.request.document.name = name.clone();
+        p.req.request.document.summary = Some(summary.clone());
+        let h = measured_harness(p, [860.0, 400.0]);
+        let rect = h.state().1;
+        assert!(rect.min.y >= 0.0 && rect.max.y <= 400.0, "{rect:?}");
+        let sign = h.get_by_role_and_label(Role::Button, &sign_label);
+        assert!(sign.rect().max.y <= 400.0, "{:?}", sign.rect());
+    }
+
+    #[test]
+    fn non_https_origin_is_marked_and_keeps_its_scheme() {
+        let _l = crate::test_locale("en");
+        let mut p = pending(PinState::Ok, RememberPin::Never);
+        p.req.request.origin = format!("http://{}.example.vn", "a".repeat(200));
+        let h = measured_harness(p, [860.0, 560.0]);
+        assert!(
+            h.query_by_label(&t!("connect.not_https")).is_some(),
+            "the non-https marker is missing"
+        );
+        let origin_shown = h
+            .query_all_by(|n| {
+                n.role() == Role::Label
+                    && n.value()
+                        .is_some_and(|v| v.starts_with("http://…") && v.contains(".example.vn "))
+            })
+            .count();
+        assert_eq!(origin_shown, 1, "scheme and domain must both stay visible");
+
+        // An https origin gets no marker.
+        let h = measured_harness(pending(PinState::Ok, RememberPin::Never), [860.0, 560.0]);
+        assert!(h.query_by_label(&t!("connect.not_https")).is_none());
     }
 }
