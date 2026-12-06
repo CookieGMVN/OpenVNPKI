@@ -116,6 +116,13 @@ impl SessionPolicy {
         true
     }
 
+    /// Ends every silent grant for `origin` (the user removed or blocked
+    /// the site, set it to ask every time, or allowed it anew). Remembered
+    /// PINs and other origins' grants stay.
+    pub fn revoke_origin(&mut self, origin: &str) {
+        self.grants.retain(|(o, _), _| o != origin);
+    }
+
     pub fn silent_allowed(&self, origin: &str, cert: &CertId, token_serial: &str) -> bool {
         let Some(grant) = self.grants.get(&(origin.to_string(), cert.clone())) else {
             return false;
@@ -202,6 +209,22 @@ mod tests {
         assert!(p.silent_allowed("https://a.vn", &c1, "S1"));
         advance(&t, Duration::seconds(2));
         assert!(!p.silent_allowed("https://a.vn", &c1, "S1"));
+    }
+
+    #[test]
+    fn revoke_origin_drops_only_that_origins_grants() {
+        let (mut p, _t) = setup();
+        let c1 = CertId::new("S1", &[1]);
+        let c2 = CertId::new("S1", &[2]);
+        p.remember_pin("S1", pin("1234"), RememberPin::UntilUnplug);
+        assert!(p.grant_silent("https://a.vn", &c1));
+        assert!(p.grant_silent("https://a.vn", &c2));
+        assert!(p.grant_silent("https://b.vn", &c1));
+        p.revoke_origin("https://a.vn");
+        assert!(!p.silent_allowed("https://a.vn", &c1, "S1"));
+        assert!(!p.silent_allowed("https://a.vn", &c2, "S1"));
+        assert!(p.silent_allowed("https://b.vn", &c1, "S1"));
+        assert!(p.pin_for("S1").is_some());
     }
 
     #[test]

@@ -974,6 +974,57 @@ async fn shutdown_during_connect_prompt_does_not_block_origin() {
     assert!(!sites.is_allowed(origin));
 }
 
+#[tokio::test]
+async fn ask_every_time_overrides_existing_silent_grant() {
+    let mut h = harness(FakeBackend::new());
+    grant_silent(&h, "123456");
+    // The user ticks "Ask every time" after the grant was made.
+    h.state
+        .sites
+        .write()
+        .unwrap()
+        .allowed
+        .iter_mut()
+        .find(|a| a.origin == ALLOWED)
+        .unwrap()
+        .ask_every_time = true;
+    let pending = h.spawn(sign_req(ALLOWED, &sign_body(&[7; 32])));
+    let a = h.next_approval().await;
+    a.reply.send(ApprovalDecision::Deny).unwrap();
+    let (status, _, body) = timeout(HANG, pending).await.unwrap().unwrap();
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["error"], "denied");
+    assert!(
+        !h.drain()
+            .iter()
+            .any(|e| matches!(e, GatewayEvent::SilentSigned { .. }))
+    );
+    assert_eq!(h.backend.signs.load(Ordering::SeqCst), 0);
+    assert_eq!(h.outcomes(), vec![Outcome::Denied]);
+}
+
+#[tokio::test]
+async fn removed_then_reallowed_origin_loses_its_grant() {
+    let mut h = harness(FakeBackend::new());
+    grant_silent(&h, "123456");
+    // The site is removed (the gateway's lists only, as if the app had not
+    // revoked anything), then the user allows it again from the prompt.
+    h.state.sites.write().unwrap().remove(ALLOWED).unwrap();
+    let pending = h.spawn(sign_req(ALLOWED, &sign_body(&[7; 32])));
+    match timeout(HANG, h.events.recv()).await.unwrap() {
+        Some(GatewayEvent::Connect(c)) => c.reply.send(true).unwrap(),
+        other => panic!("expected Connect, got {other:?}"),
+    }
+    let a = h.next_approval().await;
+    a.reply.send(ApprovalDecision::Deny).unwrap();
+    let (status, _, _) = timeout(HANG, pending).await.unwrap().unwrap();
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(h.backend.signs.load(Ordering::SeqCst), 0);
+    let p = h.state.policy.lock().unwrap();
+    assert!(!p.silent_allowed(ALLOWED, &cert_id(), SERIAL));
+    assert!(p.pin_for(SERIAL).is_some(), "the PIN itself is kept");
+}
+
 /// A policy holding `pin` for the token and a silent grant for ALLOWED.
 fn grant_silent(h: &Harness, pin: &str) {
     let mut p = h.state.policy.lock().unwrap();

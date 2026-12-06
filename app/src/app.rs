@@ -491,8 +491,17 @@ impl OvnpApp {
                 sites.block(&origin, None, OffsetDateTime::now_utc());
             }
         }
+        // A site that has to ask to connect holds no grant from before.
+        self.revoke_grants(&origin);
         self.persist_sites();
         self.prompts.answer_connect(allow);
+    }
+
+    /// Ends the silent grants of `origin`: the user removed or blocked the
+    /// site, or set it to ask every time. Remembered PINs stay.
+    fn revoke_grants(&self, origin: &str) {
+        let mut p = self.policy.lock().unwrap_or_else(|e| e.into_inner());
+        p.revoke_origin(origin);
     }
 
     /// Stops the gateway, or starts it again on the saved port. Requests in
@@ -869,6 +878,7 @@ impl OvnpApp {
                     .unwrap_or_else(|e| e.into_inner())
                     .remove(&origin);
                 if removed.is_ok() {
+                    self.revoke_grants(&origin);
                     self.persist_sites();
                 }
             }
@@ -878,6 +888,9 @@ impl OvnpApp {
                     if let Some(s) = sites.allowed.iter_mut().find(|a| a.origin == origin) {
                         s.ask_every_time = ask;
                     }
+                }
+                if ask {
+                    self.revoke_grants(&origin);
                 }
                 self.persist_sites();
             }
@@ -1812,5 +1825,87 @@ mod tests {
         f.harness.state_mut().on_tray(TrayAction::Quit);
         assert!(f.policy.lock().unwrap().pin_for("S1").is_none());
         assert!(f.harness.state().quitting);
+    }
+
+    /// A remembered PIN for token "S1" and silent grants for `origins`.
+    fn grant(f: &Fixture, origins: &[&str]) -> ovnp_core::CertId {
+        let cert = ovnp_core::CertId::new("S1", &[1]);
+        let mut p = f.policy.lock().unwrap();
+        p.remember_pin(
+            "S1",
+            zeroize::Zeroizing::new("123456".into()),
+            RememberPin::UntilUnplug,
+        );
+        for origin in origins {
+            assert!(p.grant_silent(origin, &cert));
+        }
+        cert
+    }
+
+    #[test]
+    fn removing_a_site_revokes_its_silent_grants() {
+        let _l = crate::test_locale("en");
+        let origin = "https://einvoice.example.vn";
+        let mut f = app_with(Options {
+            extra_sites: vec![origin],
+            ..Options::default()
+        });
+        let cert = grant(&f, &[origin, "https://dichvucong.gov.vn"]);
+        goto(&mut f, Page::Sites);
+        let remove = t!("sites.remove_site", site = "einvoice.example.vn").into_owned();
+        button(&f.harness, &remove).click();
+        f.harness.run_steps(3);
+        let p = f.policy.lock().unwrap();
+        assert!(
+            !p.silent_allowed(origin, &cert, "S1"),
+            "grant outlived Remove"
+        );
+        assert!(p.silent_allowed("https://dichvucong.gov.vn", &cert, "S1"));
+        assert!(p.pin_for("S1").is_some());
+    }
+
+    #[test]
+    fn ask_every_time_revokes_silent_grants() {
+        let _l = crate::test_locale("en");
+        let origin = "https://einvoice.example.vn";
+        let mut f = app_with(Options {
+            extra_sites: vec![origin],
+            ..Options::default()
+        });
+        let cert = grant(&f, &[origin]);
+        goto(&mut f, Page::Sites);
+        let name = t!("sites.ask_for", site = "einvoice.example.vn").into_owned();
+        f.harness
+            .get_by_role_and_label(egui::accesskit::Role::CheckBox, &name)
+            .click();
+        f.harness.run_steps(3);
+        assert!(
+            f.sites
+                .read()
+                .unwrap()
+                .allowed
+                .iter()
+                .any(|a| a.origin == origin && a.ask_every_time)
+        );
+        assert!(!f.policy.lock().unwrap().silent_allowed(origin, &cert, "S1"));
+    }
+
+    #[test]
+    fn connect_block_revokes_silent_grants() {
+        let _l = crate::test_locale("en");
+        let mut f = app();
+        let origin = "https://old.example.vn";
+        let cert = grant(&f, &[origin]);
+        let (reply, _rx) = oneshot::channel();
+        f.gateway
+            .try_send(GatewayEvent::Connect(ConnectRequest {
+                origin: origin.into(),
+                reply,
+            }))
+            .unwrap();
+        f.harness.run_steps(3);
+        button(&f.harness, &t!("connect.block")).click();
+        f.harness.run_steps(3);
+        assert!(!f.policy.lock().unwrap().silent_allowed(origin, &cert, "S1"));
     }
 }

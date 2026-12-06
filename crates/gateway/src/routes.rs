@@ -387,10 +387,23 @@ async fn sign_flow(
         return Err(outcome.fail(OvnpError::PinLocked));
     }
 
-    // Silent path: a live grant plus a remembered PIN skip the dialog.
+    // Silent path: a live grant plus a remembered PIN skip the dialog, and
+    // only while the site is still allowed and not set to ask every time.
+    // (The origin gate admitted it when the request arrived; the lists may
+    // have changed while it waited for the sign lock.)
     let silent_pin = {
-        let policy = app.state.policy.lock().expect("policy lock");
-        if policy.silent_allowed(&req.origin, &cert.id, &serial) {
+        let site_permits = {
+            let sites = app.state.sites.read().expect("sites lock");
+            sites
+                .allowed
+                .iter()
+                .any(|a| a.origin == req.origin && !a.ask_every_time)
+        };
+        let mut policy = app.state.policy.lock().expect("policy lock");
+        if !site_permits {
+            policy.revoke_origin(&req.origin);
+        }
+        if site_permits && policy.silent_allowed(&req.origin, &cert.id, &serial) {
             policy.pin_for(&serial)
         } else {
             None

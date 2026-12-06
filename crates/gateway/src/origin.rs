@@ -168,6 +168,11 @@ pub(crate) async fn gate(State(gate): State<Gate>, mut req: Request, next: Next)
             None,
             time::OffsetDateTime::now_utc(),
         );
+        app.state
+            .policy
+            .lock()
+            .expect("policy lock")
+            .revoke_origin(&norm);
         app.record(&norm, gate.action, None, None, Outcome::Blocked);
         return ApiError::ORIGIN_NOT_ALLOWED.into_response();
     }
@@ -194,6 +199,13 @@ async fn admit(app: &App, origin: &str) -> bool {
         SiteStatus::Blocked => false,
         SiteStatus::Unknown => {
             let yes = ask_user(app, origin).await;
+            // An origin that had to ask again was removed or never allowed:
+            // no grant from before may carry over, whatever the answer.
+            app.state
+                .policy
+                .lock()
+                .expect("policy lock")
+                .revoke_origin(origin);
             if yes {
                 // Cannot fail: `origin` is already normalized.
                 let _ = app
