@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>OpenVNPKI — Yêu cầu ký số</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div role="dialog" aria-labelledby="sr-title" style="width: 440px; height: 480px; box-sizing: border-box; display: flex; flex-direction: column; background: {{t.win}}; color: {{t.text}}; border: 1px solid {{t.stroke}}; border-radius: 6px; font-family: 'Be Vietnam Pro', system-ui, sans-serif; font-size: 13.5px; line-height: 1.5">
+  <div style="padding: 8px 14px; border-bottom: 1px solid {{t.stroke}}">
+    <h1 id="sr-title" style="margin: 0; font-size: 13.5px; font-weight: 600; color: {{t.strong}}">Yêu cầu ký số</h1>
+  </div>
+
+  <div style="flex: 1; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px">
+    <p style="margin: 0"><span style="font-weight: 600; color: {{t.strong}}">einvoice.example.vn</span> muốn bạn ký tài liệu này.</p>
+    <div style="display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 3px 12px">
+      <span style="color: {{t.weak}}">Tài liệu</span><span>Hóa đơn GTGT #000185</span>
+      <span style="color: {{t.weak}}">Người mua</span><span>CÔNG TY CP XYZ</span>
+      <span style="color: {{t.weak}}">Số tiền</span><span>12.540.000 ₫</span>
+      <span style="color: {{t.weak}}">Định dạng</span><span>Hóa đơn XML, 4.1 KB</span>
+      <span style="color: {{t.weak}}">Mã băm</span><span style="font-family: 'JetBrains Mono', monospace; font-size: 12px">3f9a 81c0 77d2 … 0be4 c21e</span>
+    </div>
+
+    <div style="height: 1px; background: {{t.stroke}}"></div>
+
+    <div style="display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 8px 12px; align-items: center">
+      <label for="sr-cert" style="color: {{t.weak}}">Ký bằng</label>
+      <select id="sr-cert" style="width: 100%; min-height: 26px; padding: 0 6px; border-radius: 4px; border: 1px solid {{t.stroke}}; background: {{t.widget}}; color: {{t.text}}; font: inherit; font-size: 13px"><option>ABC — VNPT-CA</option><option>Nguyễn Văn An — Viettel-CA</option></select>
+      <label for="sr-pin" style="color: {{t.weak}}">PIN</label>
+      <span style="display: flex; align-items: center; gap: 10px">
+        <input id="sr-pin" type="password" value="123456" style="width: 130px; min-height: 26px; box-sizing: border-box; padding: 0 8px; border-radius: 4px; border: 1px solid {{t.stroke}}; background: {{t.input}}; color: {{t.text}}; font-family: 'JetBrains Mono', monospace; font-size: 12.5px">
+        <span style="font-size: 12.5px; color: {{t.weak}}">còn 10 lượt</span>
+      </span>
+    </div>
+    <label style="display: flex; align-items: center; gap: 7px; font-size: 13px"><input type="checkbox"> Không hỏi lại trang này trong 10 phút</label>
+  </div>
+
+  <div style="display: flex; justify-content: flex-end; gap: 8px; padding: 10px 16px 14px">
+    <a href="{{backHref}}" style="display: inline-flex; align-items: center; min-height: 28px; padding: 0 14px; border-radius: 4px; border: 1px solid {{t.stroke}}; background: {{t.widget}}; color: {{t.text}}; text-decoration: none">Từ chối</a>
+    <a href="{{backHref}}" style="display: inline-flex; align-items: center; min-height: 28px; padding: 0 18px; border-radius: 4px; background: {{t.accent}}; color: #FFFFFF; font-weight: 600; text-decoration: none">Ký</a>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"dark":{"editor":"boolean","default":false},"$preview":{"width":440,"height":480}}'>
+const THEMES = {
+  light: { win: '#F7F6F3', widget: '#E9E7E1', input: '#FFFFFF', stroke: '#D8D5CD', text: '#26272B', weak: '#66686E', strong: '#111214', accent: '#B3261E' },
+  dark: { win: '#1E1F22', widget: '#2C2D31', input: '#151618', stroke: '#3A3B40', text: '#DCDDE0', weak: '#9C9EA4', strong: '#FFFFFF', accent: '#C23B2F' }
+};
+class Component extends DCLogic {
+  renderVals() {
+    const dark = !!(this.props.dark ?? false);
+    return { t: THEMES[dark ? 'dark' : 'light'], backHref: 'MainVi.dc.html' };
+  }
+}
+</script>
+</body>
+</html>

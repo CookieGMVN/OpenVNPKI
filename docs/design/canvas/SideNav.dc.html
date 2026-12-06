@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OpenVNPKI — Side navigation</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<nav aria-label="Main" style="width: 180px; min-height: 532px; box-sizing: border-box; display: flex; flex-direction: column; gap: 2px; padding: 14px 10px 12px; font-family: 'Be Vietnam Pro', system-ui, sans-serif; font-size: 13.5px; line-height: 1.5; color: {{t.text}}">
+  <div style="padding: 0 8px 14px; font-weight: 700; color: {{t.strong}}">OpenVNPKI</div>
+  <a href="{{h.tokens}}" style="display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 0 8px; border-radius: 4px; text-decoration: none; background: {{s.tokens.bg}}; color: {{s.tokens.fg}}"><span style="flex: 1; display: {{en}}">Tokens</span><span style="flex: 1; display: {{vi}}">Token</span><span style="font-family: 'JetBrains Mono', monospace; font-size: 11.5px; color: {{s.tokens.count}}">2</span></a>
+  <a href="{{h.requests}}" style="display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 0 8px; border-radius: 4px; text-decoration: none; background: {{s.requests.bg}}; color: {{s.requests.fg}}"><span style="flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: {{en}}">Requests</span><span style="flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: {{vi}}">Yêu cầu ký</span><span aria-label="{{waitingLabel}}" style="flex: none; min-width: 18px; height: 18px; box-sizing: border-box; padding: 0 5px; border-radius: 9px; background: {{t.badge}}; color: #FFFFFF; font-size: 11px; font-weight: 600; line-height: 18px; text-align: center">1</span></a>
+  <a href="{{h.sites}}" style="display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 0 8px; border-radius: 4px; text-decoration: none; background: {{s.sites.bg}}; color: {{s.sites.fg}}"><span style="flex: 1; display: {{en}}">Allowed sites</span><span style="flex: 1; display: {{vi}}">Trang web được phép</span><span style="font-family: 'JetBrains Mono', monospace; font-size: 11.5px; color: {{s.sites.count}}">4</span></a>
+  <a href="{{h.settings}}" style="display: flex; align-items: center; min-height: 30px; padding: 0 8px; border-radius: 4px; text-decoration: none; background: {{s.settings.bg}}; color: {{s.settings.fg}}"><span style="display: {{en}}">Settings</span><span style="display: {{vi}}">Cài đặt</span></a>
+  <div style="flex: 1"></div>
+  <button type="button" style="display: flex; align-items: center; gap: 7px; min-height: 28px; padding: 0 8px; border: 0; border-radius: 4px; background: transparent; color: {{t.weak}}; font: inherit; font-size: 12.5px; text-align: left; cursor: pointer">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"></path></svg>
+    <span style="display: {{en}}">Theme</span><span style="display: {{vi}}">Giao diện</span>
+  </button>
+  <div style="padding: 4px 0 0; text-align: center; white-space: nowrap; font-size: 11px; color: {{t.weak}}; display: {{enB}}">Version v0.1.0 · <button type="button" style="border: 0; padding: 0; background: transparent; color: {{t.link}}; font: inherit; cursor: pointer">Update</button></div>
+  <div style="padding: 4px 0 0; text-align: center; white-space: nowrap; font-size: 11px; color: {{t.weak}}; display: {{viB}}">Phiên bản v0.1.0 · <button type="button" style="border: 0; padding: 0; background: transparent; color: {{t.link}}; font: inherit; cursor: pointer">Cập nhật</button></div>
+</nav>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"active":{"editor":"enum","options":["tokens","requests","sites","settings"],"default":"tokens"},"dark":{"editor":"boolean","default":false},"lang":{"editor":"enum","options":["en","vi"],"default":"en"},"$preview":{"width":180,"height":532}}'>
+const THEMES = {
+  light: { text: '#26272B', weak: '#66686E', strong: '#111214', selBg: '#DCE6F7', selText: '#1E3A8A', accent: '#B3261E', badge: '#B3261E', link: '#2450A8' },
+  dark: { text: '#DCDDE0', weak: '#9C9EA4', strong: '#FFFFFF', selBg: '#24406E', selText: '#E6EEFF', accent: '#F07A6E', badge: '#C23B2F', link: '#8FB0F5' }
+};
+const TABS = { tokens: 'Main', requests: 'Activity', sites: 'Sites', settings: 'Settings' };
+class Component extends DCLogic {
+  renderVals() {
+    const dark = !!(this.props.dark ?? false);
+    const active = this.props.active ?? 'tokens';
+    const vi = (this.props.lang ?? 'en') === 'vi';
+    const t = THEMES[dark ? 'dark' : 'light'];
+    const h = {}, s = {};
+    Object.keys(TABS).forEach((k) => {
+      h[k] = TABS[k] + (vi ? 'Vi' : (dark ? 'Dark' : '')) + '.dc.html';
+      s[k] = k === active ? { bg: t.selBg, fg: t.selText, count: t.selText } : { bg: 'transparent', fg: t.text, count: t.weak };
+    });
+    return { t, h, s, en: vi ? 'none' : 'inline', vi: vi ? 'inline' : 'none', enB: vi ? 'none' : 'block', viB: vi ? 'block' : 'none', waitingLabel: vi ? '1 yêu cầu đang chờ' : '1 request waiting' };
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OpenVNPKI — Settings</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width: 100%; height: 560px; overflow: hidden; display: flex; flex-direction: column; background: {{t.bg}}; color: {{t.text}}; font-family: 'Be Vietnam Pro', system-ui, sans-serif; font-size: 13.5px; line-height: 1.5">
+  <div style="flex: 1; min-height: 0; display: flex">
+  <div style="flex: 0 0 180px; width: 180px; display: flex; background: {{t.bar}}; border-right: 1px solid {{t.stroke}}">
+    <dc-import name="SideNav" active="settings" dark="{{dark}}" hint-size="180px,532px"></dc-import>
+  </div>
+
+  <main style="flex: 1 1 auto; min-width: 0; overflow-y: auto">
+    <div style="max-width: 680px; box-sizing: border-box; padding: 16px 22px 24px">
+    <h2 style="margin: 0 0 6px; font-size: 15px; font-weight: 600; color: {{t.strong}}">General</h2>
+    <div style="display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 7px 14px; align-items: center">
+      <span></span>
+      <label style="display: flex; align-items: center; gap: 7px"><input type="checkbox" checked> Start OpenVNPKI when I log in</label>
+      <span style="color: {{t.weak}}">Appearance</span>
+      <span style="display: flex; gap: 14px">
+        <label style="display: flex; align-items: center; gap: 5px"><input type="radio" name="ap" checked> System</label>
+        <label style="display: flex; align-items: center; gap: 5px"><input type="radio" name="ap"> Light</label>
+        <label style="display: flex; align-items: center; gap: 5px"><input type="radio" name="ap"> Dark</label>
+      </span>
+      <label for="st-lang" style="color: {{t.weak}}">Language</label>
+      <span><select id="st-lang" style="min-height: 26px; padding: 0 6px; border-radius: 4px; border: 1px solid {{t.stroke}}; background: {{t.widget}}; color: {{t.text}}; font: inherit; font-size: 13px"><option>Tiếng Việt</option><option selected>English</option></select></span>
+      <label for="st-pin" style="color: {{t.weak}}">Remember PIN</label>
+      <span><select id="st-pin" style="min-height: 26px; padding: 0 6px; border-radius: 4px; border: 1px solid {{t.stroke}}; background: {{t.widget}}; color: {{t.text}}; font: inherit; font-size: 13px"><option>Never</option><option>For 5 minutes</option><option>Until the token is unplugged</option></select></span>
+    </div>
+
+    <div style="height: 1px; background: {{t.stroke}}; margin: 18px 0 14px"></div>
+
+    <h2 style="margin: 0 0 6px; font-size: 15px; font-weight: 600; color: {{t.strong}}">Drivers</h2>
+    <div style="display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) auto; gap: 6px 18px; align-items: center">
+      <span>OpenSC <span style="font-family: 'JetBrains Mono', monospace; font-size: 12px; color: {{t.weak}}">0.26</span></span>
+      <span style="color: {{t.weak}}">ePass2003 and others</span>
+      <span style="color: {{t.ok}}">Bundled, in use</span>
+      <span>SafeNet eToken <span style="font-family: 'JetBrains Mono', monospace; font-size: 12px; color: {{t.weak}}">10.8</span></span>
+      <span style="color: {{t.weak}}">VNPT-CA, FPT-CA</span>
+      <span style="color: {{t.ok}}">Found, in use</span>
+      <span>Viettel-CA</span>
+      <span style="color: {{t.weak}}">Viettel-CA tokens</span>
+      <span style="color: {{t.weak}}">Bundled</span>
+      <span>BKAV-CA</span>
+      <span style="color: {{t.weak}}">BKAV-CA tokens</span>
+      <span style="display: flex; align-items: center; gap: 8px"><span style="color: {{t.warn}}">Missing</span><button type="button" style="min-height: 24px; padding: 0 8px; border-radius: 4px; border: 1px solid {{t.stroke}}; background: {{t.widget}}; color: {{t.text}}; font: inherit; font-size: 12.5px; cursor: pointer">Install</button></span>
+    </div>
+    <div style="margin-top: 10px">
+      <button type="button" style="min-height: 26px; padding: 0 10px; border-radius: 4px; border: 1px solid {{t.stroke}}; background: {{t.widget}}; color: {{t.text}}; font: inherit; font-size: 13px; cursor: pointer">Add vendor library…</button>
+    </div>
+
+    <div style="height: 1px; background: {{t.stroke}}; margin: 18px 0 14px"></div>
+
+    <h2 style="margin: 0 0 6px; font-size: 15px; font-weight: 600; color: {{t.strong}}">Gateway</h2>
+    <div style="display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 7px 14px; align-items: center">
+      <label for="st-port" style="color: {{t.weak}}">Port</label>
+      <span><input id="st-port" value="52080" style="width: 80px; min-height: 26px; box-sizing: border-box; padding: 0 8px; border-radius: 4px; border: 1px solid {{t.stroke}}; background: {{t.input}}; color: {{t.text}}; font-family: 'JetBrains Mono', monospace; font-size: 12.5px"></span>
+      <span style="color: {{t.weak}}">HTTPS certificate</span>
+      <span style="display: flex; align-items: center; gap: 10px">Trusted by this computer, renews 2027 <button type="button" style="min-height: 24px; padding: 0 8px; border-radius: 4px; border: 1px solid {{t.stroke}}; background: {{t.widget}}; color: {{t.text}}; font: inherit; font-size: 12.5px; cursor: pointer">Reinstall…</button></span>
+      <span></span>
+      <label style="display: flex; align-items: center; gap: 7px"><input type="checkbox"> Log raw requests (for developers)</label>
+    </div>
+    </div>
+  </main>
+  </div>
+
+  <footer style="height: 28px; box-sizing: border-box; display: flex; align-items: center; gap: 14px; padding: 0 14px; background: {{t.bar}}; border-top: 1px solid {{t.stroke}}; font-size: 12px; color: {{t.weak}}">
+    <span style="display: flex; align-items: center; gap: 6px"><span style="width: 7px; height: 7px; border-radius: 4px; background: {{t.ok}}"></span>Gateway listening on <span style="font-family: 'JetBrains Mono', monospace; font-size: 11.5px">127.0.0.1:52080</span></span>
+    <span style="flex: 1"></span>
+    <span>14 signed today</span>
+  </footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"dark":{"editor":"boolean","default":false},"$preview":{"width":860,"height":560}}'>
+const THEMES = {
+  light: { bg: '#F7F6F3', bar: '#EFEDE8', widget: '#E9E7E1', input: '#FFFFFF', stroke: '#D8D5CD', text: '#26272B', weak: '#66686E', strong: '#111214', ok: '#1E7A46', warn: '#8F5A00' },
+  dark: { bg: '#1E1F22', bar: '#18191B', widget: '#2C2D31', input: '#151618', stroke: '#3A3B40', text: '#DCDDE0', weak: '#9C9EA4', strong: '#FFFFFF', ok: '#6CCB8F', warn: '#E5B05A' }
+};
+class Component extends DCLogic {
+  renderVals() {
+    const dark = !!(this.props.dark ?? false);
+    return { dark, t: THEMES[dark ? 'dark' : 'light'] };
+  }
+}
+</script>
+</body>
+</html>

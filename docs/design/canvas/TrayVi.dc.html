@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>OpenVNPKI — Menu khay hệ thống và thông báo</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width: 300px; height: 440px; box-sizing: border-box; padding: 16px; display: flex; flex-direction: column; gap: 16px; background: {{t.bg}}; color: {{t.text}}; font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; font-size: 13px; line-height: 1.45">
+  <div role="menu" aria-label="Menu OpenVNPKI" style="background: {{t.menu}}; border: 1px solid {{t.stroke}}; border-radius: 8px; padding: 5px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16)">
+    <div style="padding: 4px 10px; color: {{t.weak}}">Cổng kết nối đang bật · 2 token</div>
+    <div style="height: 1px; background: {{t.stroke}}; margin: 4px 6px"></div>
+    <a href="{{signHref}}" role="menuitem" style="display: flex; align-items: center; min-height: 26px; padding: 0 10px; border-radius: 5px; text-decoration: none; color: {{t.text}}; font-weight: 600">Xem yêu cầu từ einvoice.example.vn…</a>
+    <div style="height: 1px; background: {{t.stroke}}; margin: 4px 6px"></div>
+    <a href="{{mainHref}}" role="menuitem" style="display: flex; align-items: center; min-height: 26px; padding: 0 10px; border-radius: 5px; text-decoration: none; background: {{t.hover}}; color: #FFFFFF">Mở OpenVNPKI</a>
+    <button type="button" role="menuitem" style="width: 100%; display: flex; align-items: center; min-height: 26px; padding: 0 10px; border: 0; border-radius: 5px; background: transparent; color: {{t.text}}; font: inherit; text-align: left; cursor: pointer">Tạm dừng cổng kết nối</button>
+    <button type="button" role="menuitem" style="width: 100%; display: flex; align-items: center; min-height: 26px; padding: 0 10px; border: 0; border-radius: 5px; background: transparent; color: {{t.text}}; font: inherit; text-align: left; cursor: pointer">Thoát</button>
+  </div>
+
+  <div style="background: {{t.menu}}; border: 1px solid {{t.stroke}}; border-radius: 10px; padding: 11px 12px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12)">
+    <div style="display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: {{t.weak}}">OpenVNPKI <span style="flex: 1"></span> vừa xong</div>
+    <div style="font-weight: 600; margin-top: 3px">Chứng thư số hết hạn sau 21 ngày</div>
+    <div style="color: {{t.weak}}">Nguyễn Văn An (Viettel-CA). Liên hệ nhà cung cấp để gia hạn trước 28/12/2026.</div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"dark":{"editor":"boolean","default":false},"$preview":{"width":300,"height":440}}'>
+const THEMES = {
+  light: { bg: '#E6E4DF', menu: '#FBFBFA', stroke: '#D8D5CD', text: '#1F2023', weak: '#5F6167', hover: '#2F62D0' },
+  dark: { bg: '#121315', menu: '#2A2B2F', stroke: '#3C3D42', text: '#E6E6E8', weak: '#A4A6AC', hover: '#2F62D0' }
+};
+class Component extends DCLogic {
+  renderVals() {
+    const dark = !!(this.props.dark ?? false);
+    const sfx = 'Vi';
+    return { t: THEMES[dark ? 'dark' : 'light'], mainHref: 'Main' + sfx + '.dc.html', signHref: 'SignRequest' + sfx + '.dc.html' };
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OpenVNPKI — Allowed sites</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width: 100%; height: 560px; overflow: hidden; display: flex; flex-direction: column; background: {{t.bg}}; color: {{t.text}}; font-family: 'Be Vietnam Pro', system-ui, sans-serif; font-size: 13.5px; line-height: 1.5">
+  <div style="flex: 1; min-height: 0; display: flex">
+  <div style="flex: 0 0 180px; width: 180px; display: flex; background: {{t.bar}}; border-right: 1px solid {{t.stroke}}">
+    <dc-import name="SideNav" active="sites" dark="{{dark}}" hint-size="180px,532px"></dc-import>
+  </div>
+  <main style="flex: 1 1 auto; min-width: 0; overflow-y: auto">
+    <div style="max-width: 720px; box-sizing: border-box; padding: 18px 22px 24px">
+      <div style="display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px">
+        <h1 style="margin: 0; font-size: 17px; font-weight: 600; color: {{t.strong}}">Allowed sites</h1>
+        <span style="color: {{t.weak}}">4 sites and apps</span>
+        <span style="flex: 1"></span>
+        <button type="button" style="min-height: 26px; padding: 0 10px; border-radius: 4px; border: 1px solid {{t.stroke}}; background: {{t.widget}}; color: {{t.text}}; font: inherit; font-size: 13px; cursor: pointer">Pair desktop app…</button>
+        <button type="button" style="min-height: 26px; padding: 0 10px; border-radius: 4px; border: 1px solid {{t.stroke}}; background: {{t.widget}}; color: {{t.text}}; font: inherit; font-size: 13px; cursor: pointer">Add site…</button>
+      </div>
+      <p style="margin: 4px 0 0; font-size: 12.5px; color: {{t.weak}}">Only these sites and apps can see your certificates or ask for a signature.</p>
+
+      <div style="margin-top: 12px; overflow-x: auto">
+        <table style="width: 100%; min-width: 560px; border-collapse: collapse; font-size: 13px">
+          <thead>
+            <tr style="border-bottom: 1px solid {{t.stroke}}">
+              <th style="text-align: left; padding: 5px 8px; font-weight: 600; color: {{t.strong}}">Site or app</th>
+              <th style="text-align: left; padding: 5px 8px; font-weight: 600; color: {{t.strong}}">Ask every time</th>
+              <th style="text-align: left; padding: 5px 8px; font-weight: 600; color: {{t.strong}}">Last request</th>
+              <th style="padding: 5px 8px"></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td style="padding: 6px 8px">thuedientu.gdt.gov.vn <span style="color: {{t.weak}}">· built in</span></td>
+              <td style="padding: 6px 8px"><input type="checkbox" checked aria-label="Ask every time for thuedientu.gdt.gov.vn"></td>
+              <td style="padding: 6px 8px; color: {{t.weak}}">Today 10:42</td>
+              <td style="padding: 6px 8px; text-align: right"><button type="button" disabled style="min-height: 24px; padding: 0 8px; border-radius: 4px; border: 1px solid {{t.stroke}}; background: transparent; color: {{t.weak}}; font: inherit; font-size: 12.5px">Remove</button></td>
+            </tr>
+            <tr style="background: {{t.stripe}}">
+              <td style="padding: 6px 8px">dichvucong.gov.vn <span style="color: {{t.weak}}">· built in</span></td>
+              <td style="padding: 6px 8px"><input type="checkbox" checked aria-label="Ask every time for dichvucong.gov.vn"></td>
+              <td style="padding: 6px 8px; color: {{t.weak}}">Today 10:12</td>
+              <td style="padding: 6px 8px; text-align: right"><button type="button" disabled style="min-height: 24px; padding: 0 8px; border-radius: 4px; border: 1px solid {{t.stroke}}; background: transparent; color: {{t.weak}}; font: inherit; font-size: 12.5px">Remove</button></td>
+            </tr>
+            <tr>
+              <td style="padding: 6px 8px">einvoice.example.vn <span style="color: {{t.weak}}">· added 02/11/2026</span></td>
+              <td style="padding: 6px 8px"><input type="checkbox" checked aria-label="Ask every time for einvoice.example.vn"></td>
+              <td style="padding: 6px 8px; color: {{t.weak}}">Today 10:31</td>
+              <td style="padding: 6px 8px; text-align: right"><button type="button" style="min-height: 24px; padding: 0 8px; border-radius: 4px; border: 1px solid {{t.stroke}}; background: {{t.widget}}; color: {{t.text}}; font: inherit; font-size: 12.5px; cursor: pointer">Remove</button></td>
+            </tr>
+            <tr style="background: {{t.stripe}}">
+              <td style="padding: 6px 8px">ketoan.exe <span style="color: {{t.weak}}">· desktop app, paired with code 4821</span></td>
+              <td style="padding: 6px 8px"><input type="checkbox" aria-label="Ask every time for ketoan.exe"></td>
+              <td style="padding: 6px 8px; color: {{t.weak}}">Today 08:15</td>
+              <td style="padding: 6px 8px; text-align: right"><button type="button" style="min-height: 24px; padding: 0 8px; border-radius: 4px; border: 1px solid {{t.stroke}}; background: {{t.widget}}; color: {{t.text}}; font: inherit; font-size: 12.5px; cursor: pointer">Remove</button></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div style="height: 1px; background: {{t.stroke}}; margin: 18px 0 14px"></div>
+
+      <h2 style="margin: 0 0 6px; font-size: 15px; font-weight: 600; color: {{t.strong}}">Blocked</h2>
+      <div style="display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 18px; align-items: center">
+        <span>unknown-site.xyz <span style="color: {{t.weak}}">· tried to sign contract.pdf today at 09:58</span></span>
+        <button type="button" style="min-height: 24px; padding: 0 8px; border-radius: 4px; border: 1px solid {{t.stroke}}; background: {{t.widget}}; color: {{t.text}}; font: inherit; font-size: 12.5px; cursor: pointer">Allow…</button>
+      </div>
+
+      <div style="height: 1px; background: {{t.stroke}}; margin: 18px 0 14px"></div>
+
+      <label style="display: flex; align-items: center; gap: 7px"><input type="checkbox" checked> Ask me when an unknown site tries to connect</label>
+      <p style="margin: 2px 0 0 22px; font-size: 12.5px; color: {{t.weak}}">If this is off, unknown sites are blocked without asking.</p>
+    </div>
+  </main>
+  </div>
+
+  <footer style="height: 28px; box-sizing: border-box; display: flex; align-items: center; gap: 14px; padding: 0 14px; background: {{t.bar}}; border-top: 1px solid {{t.stroke}}; font-size: 12px; color: {{t.weak}}">
+    <span style="display: flex; align-items: center; gap: 6px"><span style="width: 7px; height: 7px; border-radius: 4px; background: {{t.ok}}"></span>Gateway listening on <span style="font-family: 'JetBrains Mono', monospace; font-size: 11.5px">127.0.0.1:52080</span></span>
+    <span style="flex: 1"></span>
+    <span>14 signed today</span>
+  </footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"dark":{"editor":"boolean","default":false},"$preview":{"width":860,"height":560}}'>
+const THEMES = {
+  light: { bg: '#F7F6F3', bar: '#EFEDE8', widget: '#E9E7E1', stroke: '#D8D5CD', stripe: '#EFEDE8', text: '#26272B', weak: '#66686E', strong: '#111214', ok: '#1E7A46' },
+  dark: { bg: '#1E1F22', bar: '#18191B', widget: '#2C2D31', stroke: '#3A3B40', stripe: '#25262A', text: '#DCDDE0', weak: '#9C9EA4', strong: '#FFFFFF', ok: '#6CCB8F' }
+};
+class Component extends DCLogic {
+  renderVals() {
+    const dark = !!(this.props.dark ?? false);
+    return { dark, t: THEMES[dark ? 'dark' : 'light'] };
+  }
+}
+</script>
+</body>
+</html>

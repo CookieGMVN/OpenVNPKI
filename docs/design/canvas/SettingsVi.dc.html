@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>OpenVNPKI — Cài đặt</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width: 100%; height: 560px; overflow: hidden; display: flex; flex-direction: column; background: {{t.bg}}; color: {{t.text}}; font-family: 'Be Vietnam Pro', system-ui, sans-serif; font-size: 13.5px; line-height: 1.5">
+  <div style="flex: 1; min-height: 0; display: flex">
+  <div style="flex: 0 0 180px; width: 180px; display: flex; background: {{t.bar}}; border-right: 1px solid {{t.stroke}}">
+    <dc-import name="SideNav" active="settings" dark="{{dark}}" lang="vi" hint-size="180px,532px"></dc-import>
+  </div>
+
+  <main style="flex: 1 1 auto; min-width: 0; overflow-y: auto">
+    <div style="max-width: 680px; box-sizing: border-box; padding: 16px 22px 24px">
+    <h2 style="margin: 0 0 6px; font-size: 15px; font-weight: 600; color: {{t.strong}}">Chung</h2>
+    <div style="display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 7px 14px; align-items: center">
+      <span></span>
+      <label style="display: flex; align-items: center; gap: 7px"><input type="checkbox" checked> Mở OpenVNPKI khi đăng nhập máy tính</label>
+      <span style="color: {{t.weak}}">Giao diện</span>
+      <span style="display: flex; gap: 14px">
+        <label style="display: flex; align-items: center; gap: 5px"><input type="radio" name="ap" checked> Theo hệ thống</label>
+        <label style="display: flex; align-items: center; gap: 5px"><input type="radio" name="ap"> Sáng</label>
+        <label style="display: flex; align-items: center; gap: 5px"><input type="radio" name="ap"> Tối</label>
+      </span>
+      <label for="st-lang" style="color: {{t.weak}}">Ngôn ngữ</label>
+      <span><select id="st-lang" style="min-height: 26px; padding: 0 6px; border-radius: 4px; border: 1px solid {{t.stroke}}; background: {{t.widget}}; color: {{t.text}}; font: inherit; font-size: 13px"><option selected>Tiếng Việt</option><option>English</option></select></span>
+      <label for="st-pin" style="color: {{t.weak}}">Ghi nhớ PIN</label>
+      <span><select id="st-pin" style="min-height: 26px; padding: 0 6px; border-radius: 4px; border: 1px solid {{t.stroke}}; background: {{t.widget}}; color: {{t.text}}; font: inherit; font-size: 13px"><option>Không ghi nhớ</option><option>Trong 5 phút</option><option>Đến khi rút token</option></select></span>
+    </div>
+
+    <div style="height: 1px; background: {{t.stroke}}; margin: 18px 0 14px"></div>
+
+    <h2 style="margin: 0 0 6px; font-size: 15px; font-weight: 600; color: {{t.strong}}">Trình điều khiển</h2>
+    <div style="display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) auto; gap: 6px 18px; align-items: center">
+      <span>OpenSC <span style="font-family: 'JetBrains Mono', monospace; font-size: 12px; color: {{t.weak}}">0.26</span></span>
+      <span style="color: {{t.weak}}">ePass2003 và các loại khác</span>
+      <span style="color: {{t.ok}}">Có sẵn, đang dùng</span>
+      <span>SafeNet eToken <span style="font-family: 'JetBrains Mono', monospace; font-size: 12px; color: {{t.weak}}">10.8</span></span>
+      <span style="color: {{t.weak}}">VNPT-CA, FPT-CA</span>
+      <span style="color: {{t.ok}}">Đã tìm thấy, đang dùng</span>
+      <span>Viettel-CA</span>
+      <span style="color: {{t.weak}}">Token Viettel-CA</span>
+      <span style="color: {{t.weak}}">Có sẵn</span>
+      <span>BKAV-CA</span>
+      <span style="color: {{t.weak}}">Token BKAV-CA</span>
+      <span style="display: flex; align-items: center; gap: 8px"><span style="color: {{t.warn}}">Chưa cài</span><button type="button" style="min-height: 24px; padding: 0 8px; border-radius: 4px; border: 1px solid {{t.stroke}}; background: {{t.widget}}; color: {{t.text}}; font: inherit; font-size: 12.5px; cursor: pointer">Cài đặt</button></span>
+    </div>
+    <div style="margin-top: 10px">
+      <button type="button" style="min-height: 26px; padding: 0 10px; border-radius: 4px; border: 1px solid {{t.stroke}}; background: {{t.widget}}; color: {{t.text}}; font: inherit; font-size: 13px; cursor: pointer">Thêm thư viện của nhà cung cấp…</button>
+    </div>
+
+    <div style="height: 1px; background: {{t.stroke}}; margin: 18px 0 14px"></div>
+
+    <h2 style="margin: 0 0 6px; font-size: 15px; font-weight: 600; color: {{t.strong}}">Cổng kết nối</h2>
+    <div style="display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 7px 14px; align-items: center">
+      <label for="st-port" style="color: {{t.weak}}">Cổng</label>
+      <span><input id="st-port" value="52080" style="width: 80px; min-height: 26px; box-sizing: border-box; padding: 0 8px; border-radius: 4px; border: 1px solid {{t.stroke}}; background: {{t.input}}; color: {{t.text}}; font-family: 'JetBrains Mono', monospace; font-size: 12.5px"></span>
+      <span style="color: {{t.weak}}">Chứng chỉ HTTPS</span>
+      <span style="display: flex; align-items: center; gap: 10px">Được máy tính này tin cậy, gia hạn năm 2027 <button type="button" style="min-height: 24px; padding: 0 8px; border-radius: 4px; border: 1px solid {{t.stroke}}; background: {{t.widget}}; color: {{t.text}}; font: inherit; font-size: 12.5px; cursor: pointer">Cài lại…</button></span>
+      <span></span>
+      <label style="display: flex; align-items: center; gap: 7px"><input type="checkbox"> Ghi log yêu cầu thô (cho lập trình viên)</label>
+    </div>
+    </div>
+  </main>
+  </div>
+
+  <footer style="height: 28px; box-sizing: border-box; display: flex; align-items: center; gap: 14px; padding: 0 14px; background: {{t.bar}}; border-top: 1px solid {{t.stroke}}; font-size: 12px; color: {{t.weak}}">
+    <span style="display: flex; align-items: center; gap: 6px"><span style="width: 7px; height: 7px; border-radius: 4px; background: {{t.ok}}"></span>Cổng kết nối đang chạy tại <span style="font-family: 'JetBrains Mono', monospace; font-size: 11.5px">127.0.0.1:52080</span></span>
+    <span style="flex: 1"></span>
+    <span>Hôm nay đã ký 14 tài liệu</span>
+  </footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"dark":{"editor":"boolean","default":false},"$preview":{"width":860,"height":560}}'>
+const THEMES = {
+  light: { bg: '#F7F6F3', bar: '#EFEDE8', widget: '#E9E7E1', input: '#FFFFFF', stroke: '#D8D5CD', text: '#26272B', weak: '#66686E', strong: '#111214', ok: '#1E7A46', warn: '#8F5A00' },
+  dark: { bg: '#1E1F22', bar: '#18191B', widget: '#2C2D31', input: '#151618', stroke: '#3A3B40', text: '#DCDDE0', weak: '#9C9EA4', strong: '#FFFFFF', ok: '#6CCB8F', warn: '#E5B05A' }
+};
+class Component extends DCLogic {
+  renderVals() {
+    const dark = !!(this.props.dark ?? false);
+    return { dark, t: THEMES[dark ? 'dark' : 'light'] };
+  }
+}
+</script>
+</body>
+</html>

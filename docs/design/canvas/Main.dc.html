@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OpenVNPKI — Tokens</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width: 100%; height: 560px; overflow: hidden; display: flex; flex-direction: column; background: {{t.bg}}; color: {{t.text}}; font-family: 'Be Vietnam Pro', system-ui, sans-serif; font-size: 13.5px; line-height: 1.5">
+  <div style="flex: 1; min-height: 0; display: flex">
+  <div style="flex: 0 0 180px; width: 180px; display: flex; background: {{t.bar}}; border-right: 1px solid {{t.stroke}}">
+    <dc-import name="SideNav" active="tokens" dark="{{dark}}" hint-size="180px,532px"></dc-import>
+  </div>
+
+  <main style="flex: 1 1 auto; min-width: 0; overflow-y: auto">
+    <div style="max-width: 760px; box-sizing: border-box; padding: 18px 22px 20px">
+    <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 10px 12px; border: 1px solid {{t.accent}}; border-radius: 4px; background: {{t.pendingBg}}">
+      <div style="flex: 1 1 300px; min-width: 0">
+        <span style="font-weight: 600; color: {{t.strong}}">einvoice.example.vn</span> wants to sign <span style="font-weight: 600; color: {{t.strong}}">Hóa đơn GTGT #000185</span>
+        <span style="color: {{t.weak}}"> · 12 s ago</span>
+      </div>
+      <div style="display: flex; gap: 6px">
+        <a href="{{self}}" style="display: inline-flex; align-items: center; min-height: 26px; padding: 0 10px; border-radius: 4px; border: 1px solid {{t.stroke}}; background: {{t.widget}}; color: {{t.text}}; text-decoration: none">Deny</a>
+        <a href="{{signHref}}" style="display: inline-flex; align-items: center; min-height: 26px; padding: 0 12px; border-radius: 4px; background: {{t.accent}}; color: #FFFFFF; font-weight: 600; text-decoration: none">Review…</a>
+      </div>
+    </div>
+
+    <div style="display: flex; align-items: baseline; gap: 10px; margin-top: 22px">
+      <h1 style="margin: 0; font-size: 17px; font-weight: 600; color: {{t.strong}}">Tokens</h1>
+      <span style="color: {{t.weak}}">2 plugged in</span>
+    </div>
+
+    <div style="margin-top: 8px; border-top: 1px solid {{t.stroke}}">
+      <div style="display: flex; align-items: center; gap: 6px; padding: 9px 0 7px">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: {{t.weak}}"><path d="M6 9l6 6 6-6"></path></svg>
+        <span style="font-weight: 600; color: {{t.strong}}">CÔNG TY TNHH GIẢI PHÁP ABC</span>
+        <span style="color: {{t.weak}}">— VNPT-CA</span>
+        <span style="flex: 1"></span>
+        <span style="font-size: 12px; color: {{t.weak}}">valid until 18/09/2027</span>
+      </div>
+      <div style="display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 3px 14px; padding: 0 0 12px 20px">
+        <span style="color: {{t.weak}}">Device</span><span>SafeNet eToken 5110</span>
+        <span style="color: {{t.weak}}">Tax code (MST)</span><span style="font-family: 'JetBrains Mono', monospace; font-size: 12.5px">0101234567</span>
+        <span style="color: {{t.weak}}">Issuer</span><span>VNPT Certification Authority</span>
+        <span style="color: {{t.weak}}">Serial</span><span style="font-family: 'JetBrains Mono', monospace; font-size: 12.5px">54 01 0A 7F 3C 91 E2 08</span>
+        <span style="color: {{t.weak}}">Valid</span><span>12/03/2026 – 18/09/2027 <span style="color: {{t.weak}}">(284 days left)</span></span>
+        <span style="color: {{t.weak}}">PIN tries left</span><span>10 of 10</span>
+        <span></span>
+        <span style="display: flex; gap: 6px; margin-top: 6px">
+          <button type="button" style="min-height: 26px; padding: 0 10px; border-radius: 4px; border: 1px solid {{t.stroke}}; background: {{t.widget}}; color: {{t.text}}; font: inherit; font-size: 13px; cursor: pointer">Change PIN…</button>
+          <button type="button" style="min-height: 26px; padding: 0 10px; border-radius: 4px; border: 1px solid {{t.stroke}}; background: {{t.widget}}; color: {{t.text}}; font: inherit; font-size: 13px; cursor: pointer">Export certificate…</button>
+        </span>
+      </div>
+    </div>
+
+    <div style="border-top: 1px solid {{t.stroke}}; border-bottom: 1px solid {{t.stroke}}">
+      <div style="display: flex; align-items: center; gap: 6px; padding: 9px 0">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: {{t.weak}}"><path d="M9 6l6 6-6 6"></path></svg>
+        <span style="font-weight: 600; color: {{t.strong}}">NGUYỄN VĂN AN</span>
+        <span style="color: {{t.weak}}">— Viettel-CA</span>
+        <span style="flex: 1"></span>
+        <span style="font-size: 12px; color: {{t.warn}}; font-weight: 600">expires in 21 days · 3 PIN tries left</span>
+      </div>
+    </div>
+
+    <p style="margin: 12px 0 0; font-size: 12.5px; color: {{t.weak}}">Token not listed? Unplug it and plug it back in, or check drivers in <a href="{{settingsHref}}" style="color: {{t.link}}">Settings</a>.</p>
+    </div>
+  </main>
+  </div>
+
+  <footer style="height: 28px; box-sizing: border-box; display: flex; align-items: center; gap: 14px; padding: 0 14px; background: {{t.bar}}; border-top: 1px solid {{t.stroke}}; font-size: 12px; color: {{t.weak}}">
+    <span style="display: flex; align-items: center; gap: 6px"><span style="width: 7px; height: 7px; border-radius: 4px; background: {{t.ok}}"></span>Gateway listening on <span style="font-family: 'JetBrains Mono', monospace; font-size: 11.5px">127.0.0.1:52080</span></span>
+    <span style="flex: 1"></span>
+    <span>14 signed today</span>
+  </footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"dark":{"editor":"boolean","default":false},"$preview":{"width":860,"height":560}}'>
+const THEMES = {
+  light: { bg: '#F7F6F3', bar: '#EFEDE8', widget: '#E9E7E1', stroke: '#D8D5CD', text: '#26272B', weak: '#66686E', strong: '#111214', accent: '#B3261E', pendingBg: '#FBEDEA', ok: '#1E7A46', warn: '#8F5A00', link: '#2450A8' },
+  dark: { bg: '#1E1F22', bar: '#18191B', widget: '#2C2D31', stroke: '#3A3B40', text: '#DCDDE0', weak: '#9C9EA4', strong: '#FFFFFF', accent: '#C23B2F', pendingBg: '#3A1E1B', ok: '#6CCB8F', warn: '#E5B05A', link: '#8FB0F5' }
+};
+class Component extends DCLogic {
+  renderVals() {
+    const dark = !!(this.props.dark ?? false);
+    const sfx = dark ? 'Dark' : '';
+    return { dark, t: THEMES[dark ? 'dark' : 'light'], self: 'Main' + sfx + '.dc.html', signHref: 'SignRequest' + sfx + '.dc.html', settingsHref: 'Settings' + sfx + '.dc.html' };
+  }
+}
+</script>
+</body>
+</html>

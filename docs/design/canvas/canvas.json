@@ -1,0 +1,237 @@
+{
+ "v": 3,
+ "createdOnFiles": {
+  "v": 1,
+  "at": "2026-12-07T01:35:00Z"
+ },
+ "title": "OpenVNPKI UI mock",
+ "launch": {
+  "view": "canvas"
+ },
+ "pages": [],
+ "boards": {
+  "Main.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 860,
+   "h": 560,
+   "title": "Tokens",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "MainDark.dc.html": {
+   "x": 0,
+   "y": 980,
+   "w": 860,
+   "h": 560,
+   "title": "Tokens — dark",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "Activity.dc.html": {
+   "x": 940,
+   "y": 0,
+   "w": 860,
+   "h": 560,
+   "title": "Requests",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "ActivityDark.dc.html": {
+   "x": 940,
+   "y": 980,
+   "w": 860,
+   "h": 560,
+   "title": "Requests — dark",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "Settings.dc.html": {
+   "x": 2820,
+   "y": 0,
+   "w": 860,
+   "h": 560,
+   "title": "Settings",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "SettingsDark.dc.html": {
+   "x": 2820,
+   "y": 980,
+   "w": 860,
+   "h": 560,
+   "title": "Settings — dark",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "SignRequest.dc.html": {
+   "x": 3760,
+   "y": 0,
+   "w": 440,
+   "h": 480,
+   "title": "Signature request (modal)",
+   "is_interactive": true
+  },
+  "SignRequestDark.dc.html": {
+   "x": 3760,
+   "y": 980,
+   "w": 440,
+   "h": 480,
+   "title": "Signature request (modal) — dark",
+   "is_interactive": true
+  },
+  "Tray.dc.html": {
+   "x": 4280,
+   "y": 0,
+   "w": 300,
+   "h": 440,
+   "title": "Tray menu & notification",
+   "is_interactive": true
+  },
+  "TrayDark.dc.html": {
+   "x": 4280,
+   "y": 980,
+   "w": 300,
+   "h": 440,
+   "title": "Tray menu & notification — dark",
+   "is_interactive": true
+  },
+  "SideNav.dc.html": {
+   "x": 4660,
+   "y": 0,
+   "w": 180,
+   "h": 532,
+   "title": "Side navigation (shared component)"
+  },
+  "Sites.dc.html": {
+   "x": 1880,
+   "y": 0,
+   "w": 860,
+   "h": 560,
+   "title": "Allowed sites",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "SitesDark.dc.html": {
+   "x": 1880,
+   "y": 980,
+   "w": 860,
+   "h": 560,
+   "title": "Allowed sites — dark",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "MainVi.dc.html": {
+   "x": 0,
+   "y": 1960,
+   "w": 860,
+   "h": 560,
+   "title": "Token — Tiếng Việt",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "ActivityVi.dc.html": {
+   "x": 940,
+   "y": 1960,
+   "w": 860,
+   "h": 560,
+   "title": "Yêu cầu ký — Tiếng Việt",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "SitesVi.dc.html": {
+   "x": 1880,
+   "y": 1960,
+   "w": 860,
+   "h": 560,
+   "title": "Trang web được phép — Tiếng Việt",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "SettingsVi.dc.html": {
+   "x": 2820,
+   "y": 1960,
+   "w": 860,
+   "h": 560,
+   "title": "Cài đặt — Tiếng Việt",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "SignRequestVi.dc.html": {
+   "x": 3760,
+   "y": 1960,
+   "w": 440,
+   "h": 480,
+   "title": "Yêu cầu ký số (hộp thoại) — Tiếng Việt",
+   "is_interactive": true
+  },
+  "TrayVi.dc.html": {
+   "x": 4280,
+   "y": 1960,
+   "w": 300,
+   "h": 440,
+   "title": "Menu khay & thông báo — Tiếng Việt",
+   "is_interactive": true
+  },
+  "Icons.dc.html": {
+   "x": 0,
+   "y": 2940,
+   "w": 1040,
+   "h": 820,
+   "title": "App icon options"
+  }
+ },
+ "order": [
+  "Main.dc.html",
+  "Activity.dc.html",
+  "Sites.dc.html",
+  "Settings.dc.html",
+  "SignRequest.dc.html",
+  "Tray.dc.html",
+  "SideNav.dc.html",
+  "MainDark.dc.html",
+  "ActivityDark.dc.html",
+  "SitesDark.dc.html",
+  "SettingsDark.dc.html",
+  "SignRequestDark.dc.html",
+  "TrayDark.dc.html",
+  "MainVi.dc.html",
+  "ActivityVi.dc.html",
+  "SitesVi.dc.html",
+  "SettingsVi.dc.html",
+  "SignRequestVi.dc.html",
+  "TrayVi.dc.html",
+  "Icons.dc.html"
+ ],
+ "notes": {
+  "lightTitle": {
+   "x": 0,
+   "y": -300,
+   "text": "Light",
+   "kind": "title1",
+   "maxW": 5520
+  },
+  "darkTitle": {
+   "x": 0,
+   "y": 680,
+   "text": "Dark",
+   "kind": "title1",
+   "maxW": 5520
+  },
+  "viTitle": {
+   "x": 0,
+   "y": 1660,
+   "text": "Tiếng Việt",
+   "kind": "title1",
+   "maxW": 5520
+  },
+  "iconTitle": {
+   "x": 0,
+   "y": 2640,
+   "text": "App icon",
+   "kind": "title1",
+   "maxW": 1040
+  }
+ },
+ "designSystems": []
+}
