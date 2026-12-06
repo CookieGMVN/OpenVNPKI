@@ -11,6 +11,11 @@ use ovnp_pkcs11::{ModuleInfo, ModuleSource, TokenHandle, spawn_worker};
 use sha2::{Digest, Sha256};
 
 const PIN: &str = "123456";
+const POLL: Duration = Duration::from_millis(200);
+
+/// Serializes the tests that enter a wrong PIN, since they change the shared
+/// token's retry flags.
+static WRONG_PIN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn handle() -> Option<&'static TokenHandle> {
     static H: OnceLock<Option<TokenHandle>> = OnceLock::new();
@@ -23,7 +28,7 @@ fn handle() -> Option<&'static TokenHandle> {
             path: PathBuf::from(path),
             source: ModuleSource::Custom,
         };
-        Some(spawn_worker(vec![m], Duration::from_millis(200)))
+        Some(spawn_worker(vec![m], POLL))
     })
     .as_ref()
 }
@@ -95,6 +100,7 @@ fn ec_signature_verifies() {
 #[test]
 fn wrong_pin_is_reported() {
     let Some(h) = handle() else { return };
+    let _serial = WRONG_PIN.lock().unwrap_or_else(|e| e.into_inner());
     let c = rsa_cert(h);
     let r = h.sign(&c.id, DigestAlg::Sha256, &digest(), "000000");
     assert!(matches!(r, Err(OvnpError::PinIncorrect)), "{r:?}");
@@ -123,4 +129,30 @@ fn export_returns_der() {
     let Some(h) = handle() else { return };
     let c = rsa_cert(h);
     assert_eq!(h.export_cert(&c.id).unwrap(), c.der);
+}
+
+#[test]
+fn wrong_pin_state_is_fresh_when_sign_returns() {
+    let Some(h) = handle() else { return };
+    let _serial = WRONG_PIN.lock().unwrap_or_else(|e| e.into_inner());
+    let c = ec_cert(h);
+    let serial = c.id.token_serial().unwrap().to_string();
+    let state = |h: &TokenHandle| {
+        h.tokens()
+            .into_iter()
+            .find(|t| t.serial == serial)
+            .unwrap()
+            .pin_state
+    };
+    // Setup: a good login clears SoftHSM's CKF_USER_PIN_COUNT_LOW; wait for
+    // a periodic scan to publish that, so the check below can tell a fresh
+    // snapshot from a stale one.
+    h.sign(&c.id, DigestAlg::Sha256, &digest(), PIN).unwrap();
+    std::thread::sleep(POLL * 3);
+    assert_eq!(state(h), ovnp_core::PinState::Ok, "setup");
+
+    let r = h.sign(&c.id, DigestAlg::Sha256, &digest(), "000001");
+    assert!(matches!(r, Err(OvnpError::PinIncorrect)), "{r:?}");
+    // Read immediately: the worker must have rescanned before replying.
+    assert_ne!(state(h), ovnp_core::PinState::Ok);
 }

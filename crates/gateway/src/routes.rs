@@ -341,6 +341,20 @@ async fn find_cert(app: &App, id: &CertId) -> Result<Option<(TokenInfo, CertInfo
     }))
 }
 
+/// The token's retry state after a wrong PIN, for the next dialog. A locked
+/// or vanished token ends the request instead (423 / 409), with no dialog.
+async fn fresh_pin_state(
+    app: &App,
+    serial: &str,
+    outcome: &mut OutcomeGuard,
+) -> Result<PinState, ApiError> {
+    match tokens(app).await?.into_iter().find(|t| t.serial == serial) {
+        None => Err(outcome.fail(OvnpError::TokenRemoved)),
+        Some(t) if t.pin_state == PinState::Locked => Err(outcome.fail(OvnpError::PinLocked)),
+        Some(t) => Ok(t.pin_state),
+    }
+}
+
 /// The approval-and-sign sequence. Runs under `sign_lock`.
 async fn sign_flow(
     app: &App,
@@ -365,32 +379,43 @@ async fn sign_flow(
             None
         }
     };
+    let mut pin_state = token.pin_state;
     if let Some(pin) = silent_pin {
-        match sign_with(app, req, pin).await {
-            Ok(r) => {
-                outcome.finish(Outcome::SignedSilently);
-                app.notify(GatewayEvent::SilentSigned {
-                    origin: req.origin.clone(),
-                    document: req.document.name.clone(),
-                });
-                return Ok(r);
+        // A silent signature must never go out unannounced: reserve room for
+        // SilentSigned before signing. A closed channel (no UI) means no
+        // silent sign; the dialog path below then ends as cancelled.
+        if let Ok(permit) = app.state.events.reserve().await {
+            match sign_with(app, req, pin).await {
+                Ok(r) => {
+                    permit.send(GatewayEvent::SilentSigned {
+                        origin: req.origin.clone(),
+                        document: req.document.name.clone(),
+                    });
+                    outcome.finish(Outcome::SignedSilently);
+                    return Ok(r);
+                }
+                Err(OvnpError::PinIncorrect) => {
+                    drop(permit);
+                    // The stored PIN went stale: drop it and its grants, then ask.
+                    app.state
+                        .policy
+                        .lock()
+                        .expect("policy lock")
+                        .forget_token(&serial);
+                    outcome.record(Outcome::WrongPin);
+                    pin_state = fresh_pin_state(app, &serial, outcome).await?;
+                }
+                Err(e) => {
+                    // Free the reserved slot so the outcome's Logged event fits.
+                    drop(permit);
+                    return Err(outcome.fail(e));
+                }
             }
-            Err(OvnpError::PinIncorrect) => {
-                // The stored PIN went stale: drop it and its grants, then ask.
-                app.state
-                    .policy
-                    .lock()
-                    .expect("policy lock")
-                    .forget_token(&serial);
-                outcome.record(Outcome::WrongPin);
-            }
-            Err(e) => return Err(outcome.fail(e)),
         }
     }
 
     // Dialog path. A wrong PIN re-asks under the same id.
     let id = app.next_id.fetch_add(1, Ordering::Relaxed);
-    let mut pin_state = token.pin_state;
     let mut previous_error = None;
     loop {
         let (reply, rx) = oneshot::channel();
@@ -443,13 +468,7 @@ async fn sign_flow(
             }
             Err(OvnpError::PinIncorrect) => {
                 outcome.record(Outcome::WrongPin);
-                // Fresh retry counter for the next dialog.
-                if let Some(t) = tokens(app).await?.into_iter().find(|t| t.serial == serial) {
-                    pin_state = t.pin_state;
-                }
-                if pin_state == PinState::Locked {
-                    return Err(outcome.fail(OvnpError::PinLocked));
-                }
+                pin_state = fresh_pin_state(app, &serial, outcome).await?;
                 previous_error = Some("pin_incorrect".to_string());
             }
             Err(e) => return Err(outcome.fail(e)),

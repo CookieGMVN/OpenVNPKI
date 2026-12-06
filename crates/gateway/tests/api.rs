@@ -36,10 +36,12 @@ const SPKI: &[u8] = b"fake-spki";
 const HOST: &str = "127.0.0.1:52080";
 const HANG: Duration = Duration::from_secs(5);
 
-type SignFn = dyn Fn(&str) -> Result<SignResult, OvnpError> + Send + Sync;
+/// Gets the PIN and the backend's token list, which it may change (to
+/// simulate retry counters dropping or the token being unplugged).
+type SignFn = dyn Fn(&str, &mut Vec<TokenInfo>) -> Result<SignResult, OvnpError> + Send + Sync;
 
 struct FakeBackend {
-    tokens: Vec<TokenInfo>,
+    tokens: Mutex<Vec<TokenInfo>>,
     sign_fn: Box<SignFn>,
     signs: AtomicUsize,
 }
@@ -57,17 +59,28 @@ impl FakeBackend {
     }
 
     fn with(f: impl Fn(&str) -> Result<SignResult, OvnpError> + Send + Sync + 'static) -> Self {
+        Self::scripted(move |pin, _| f(pin))
+    }
+
+    fn scripted(
+        f: impl Fn(&str, &mut Vec<TokenInfo>) -> Result<SignResult, OvnpError> + Send + Sync + 'static,
+    ) -> Self {
         Self {
-            tokens: vec![token()],
+            tokens: Mutex::new(vec![token()]),
             sign_fn: Box::new(f),
             signs: AtomicUsize::new(0),
         }
+    }
+
+    fn with_pin_state(self, state: PinState) -> Self {
+        self.tokens.lock().unwrap()[0].pin_state = state;
+        self
     }
 }
 
 impl TokenBackend for FakeBackend {
     fn tokens(&self) -> Vec<TokenInfo> {
-        self.tokens.clone()
+        self.tokens.lock().unwrap().clone()
     }
 
     fn sign(
@@ -80,7 +93,7 @@ impl TokenBackend for FakeBackend {
         assert_eq!(cert, &cert_id());
         assert_eq!(alg, DigestAlg::Sha256);
         assert_eq!(digest.len(), 32);
-        let r = (self.sign_fn)(pin);
+        let r = (self.sign_fn)(pin, &mut self.tokens.lock().unwrap());
         self.signs.fetch_add(1, Ordering::SeqCst);
         r
     }
@@ -138,10 +151,14 @@ struct Harness {
 }
 
 fn harness(backend: FakeBackend) -> Harness {
+    harness_with_capacity(backend, 64)
+}
+
+fn harness_with_capacity(backend: FakeBackend, capacity: usize) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let mut sites = Sites::default();
     sites.allow(ALLOWED, SiteKind::Website).unwrap();
-    let (tx, rx) = mpsc::channel(64);
+    let (tx, rx) = mpsc::channel(capacity);
     let backend = Arc::new(backend);
     let state = GatewayState {
         backend: backend.clone(),
@@ -829,12 +846,13 @@ async fn serve_binds_loopback_and_falls_back() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let h = harness(FakeBackend::new());
-    // Occupy the first port (if something else already holds it, serve must
-    // skip it just the same).
+    // Occupy the first port. If something else already holds it, serve must
+    // skip it just the same; either way 52080 is taken while serve runs.
     let _occupied = std::net::TcpListener::bind("127.0.0.1:52080");
     let (addr, server) = serve(h.state.clone(), 52080).await.unwrap();
     assert!(addr.ip().is_loopback());
-    assert_eq!(addr.port(), 52081);
+    assert_ne!(addr.port(), 52080);
+    assert!((52081..=52089).contains(&addr.port()), "{addr}");
 
     let raw_get = |host: String| async move {
         let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
@@ -855,4 +873,217 @@ async fn serve_binds_loopback_and_falls_back() {
     assert!(text.starts_with("HTTP/1.1 403"), "{text}");
     assert!(text.contains("origin_not_allowed"), "{text}");
     server.abort();
+}
+
+/// A policy holding `pin` for the token and a silent grant for ALLOWED.
+fn grant_silent(h: &Harness, pin: &str) {
+    let mut p = h.state.policy.lock().unwrap();
+    p.remember_pin(SERIAL, Zeroizing::new(pin.into()), RememberPin::UntilUnplug);
+    assert!(p.grant_silent(ALLOWED, &cert_id()));
+}
+
+fn no_approval(events: &[GatewayEvent]) -> bool {
+    !events
+        .iter()
+        .any(|e| matches!(e, GatewayEvent::Approval(_)))
+}
+
+fn dummy_log_event() -> GatewayEvent {
+    GatewayEvent::Logged(LogEntry {
+        at: time::OffsetDateTime::UNIX_EPOCH,
+        origin: "https://filler.example".into(),
+        action: ovnp_core::Action::Sign,
+        document: None,
+        cert_label: None,
+        outcome: Outcome::Denied,
+    })
+}
+
+#[tokio::test]
+async fn silent_sign_waits_for_room_to_announce() {
+    let mut h = harness_with_capacity(FakeBackend::new(), 1);
+    grant_silent(&h, "123456");
+    // The channel is full before the request arrives.
+    h.state.events.try_send(dummy_log_event()).unwrap();
+    let pending = h.spawn(sign_req(ALLOWED, &sign_body(&[7; 32])));
+    // With no room for SilentSigned, the request must not finish, and the
+    // token must not have signed yet.
+    let mut pending = pending;
+    assert!(
+        timeout(Duration::from_millis(200), &mut pending)
+            .await
+            .is_err(),
+        "silent sign returned while SilentSigned could not be sent"
+    );
+    assert_eq!(h.backend.signs.load(Ordering::SeqCst), 0);
+    // The approver drains the filler; the next event is the announcement.
+    assert!(matches!(
+        timeout(HANG, h.events.recv()).await.unwrap().unwrap(),
+        GatewayEvent::Logged(_)
+    ));
+    match timeout(HANG, h.events.recv()).await.unwrap().unwrap() {
+        GatewayEvent::SilentSigned { origin, document } => {
+            assert_eq!(origin, ALLOWED);
+            assert_eq!(document, "hoadon.xml");
+        }
+        _ => panic!("expected SilentSigned"),
+    }
+    let (status, _, _) = pending.await.unwrap();
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(h.outcomes(), vec![Outcome::SignedSilently]);
+}
+
+#[tokio::test]
+async fn silent_sign_refused_when_events_closed() {
+    let mut h = harness(FakeBackend::new());
+    grant_silent(&h, "123456");
+    let (_tx, dummy) = mpsc::channel(1);
+    drop(std::mem::replace(&mut h.events, dummy));
+    let (status, _, body) = call(h.app.clone(), sign_req(ALLOWED, &sign_body(&[7; 32]))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["error"], "cancelled");
+    assert_eq!(h.backend.signs.load(Ordering::SeqCst), 0);
+    assert_eq!(h.outcomes(), vec![Outcome::Cancelled]);
+}
+
+#[tokio::test]
+async fn locked_token_returns_423_without_dialog() {
+    let mut h = harness(FakeBackend::new().with_pin_state(PinState::Locked));
+    let (status, _, body) = call(h.app.clone(), sign_req(ALLOWED, &sign_body(&[7; 32]))).await;
+    assert_eq!(status, StatusCode::LOCKED);
+    assert_eq!(body["error"], "pin_locked");
+    assert!(no_approval(&h.drain()));
+    assert_eq!(h.backend.signs.load(Ordering::SeqCst), 0);
+    assert_eq!(h.log().len(), 1);
+}
+
+#[tokio::test]
+async fn unknown_cert_returns_404_without_dialog() {
+    let mut h = harness(FakeBackend::new());
+    let mut body = sign_body(&[7; 32]);
+    body["certId"] = json!("TOK1:ff");
+    let (status, _, body) = call(h.app.clone(), sign_req(ALLOWED, &body)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"], "no_such_certificate");
+    assert!(no_approval(&h.drain()));
+    assert_eq!(h.backend.signs.load(Ordering::SeqCst), 0);
+}
+
+/// Wrong PIN drops the token to CountLow, like a real driver.
+fn counting_backend() -> FakeBackend {
+    FakeBackend::scripted(|pin, tokens| {
+        if pin == "123456" {
+            Ok(ok_result())
+        } else {
+            tokens[0].pin_state = PinState::CountLow;
+            Err(OvnpError::PinIncorrect)
+        }
+    })
+}
+
+#[tokio::test]
+async fn silent_wrong_pin_forgets_and_asks_with_fresh_state() {
+    let mut h = harness(counting_backend());
+    grant_silent(&h, "999999");
+    let pending = h.spawn(sign_req(ALLOWED, &sign_body(&[7; 32])));
+    let a = h.next_approval().await;
+    // The stale PIN and its grant are gone before the dialog opens.
+    {
+        let p = h.state.policy.lock().unwrap();
+        assert!(p.pin_for(SERIAL).is_none());
+        assert!(!p.silent_allowed(ALLOWED, &cert_id(), SERIAL));
+    }
+    assert_eq!(
+        a.pin_state,
+        PinState::CountLow,
+        "dialog must show fresh state"
+    );
+    assert_eq!(h.outcomes(), vec![Outcome::WrongPin]);
+    a.reply.send(approve("123456")).ok().unwrap();
+    assert_eq!(pending.await.unwrap().0, StatusCode::OK);
+    assert_eq!(h.outcomes(), vec![Outcome::WrongPin, Outcome::Signed]);
+    assert_eq!(h.backend.signs.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn silent_wrong_pin_then_locked_returns_423_without_dialog() {
+    let mut h = harness(FakeBackend::scripted(|_, tokens| {
+        tokens[0].pin_state = PinState::Locked;
+        Err(OvnpError::PinIncorrect)
+    }));
+    grant_silent(&h, "999999");
+    let (status, _, body) = call(h.app.clone(), sign_req(ALLOWED, &sign_body(&[7; 32]))).await;
+    assert_eq!(status, StatusCode::LOCKED);
+    assert_eq!(body["error"], "pin_locked");
+    assert!(no_approval(&h.drain()));
+}
+
+#[tokio::test]
+async fn silent_wrong_pin_then_token_gone_returns_409_without_dialog() {
+    let mut h = harness(FakeBackend::scripted(|_, tokens| {
+        tokens.clear();
+        Err(OvnpError::PinIncorrect)
+    }));
+    grant_silent(&h, "999999");
+    let (status, _, body) = call(h.app.clone(), sign_req(ALLOWED, &sign_body(&[7; 32]))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"], "token_removed");
+    assert!(no_approval(&h.drain()));
+    assert_eq!(h.outcomes(), vec![Outcome::WrongPin, Outcome::TokenRemoved]);
+}
+
+#[tokio::test]
+async fn silent_pin_locked_returns_423() {
+    let mut h = harness(FakeBackend::with(|_| Err(OvnpError::PinLocked)));
+    grant_silent(&h, "123456");
+    let (status, _, body) = call(h.app.clone(), sign_req(ALLOWED, &sign_body(&[7; 32]))).await;
+    assert_eq!(status, StatusCode::LOCKED);
+    assert_eq!(body["error"], "pin_locked");
+    assert!(no_approval(&h.drain()));
+}
+
+#[tokio::test]
+async fn silent_token_removed_returns_409() {
+    let mut h = harness(FakeBackend::with(|_| Err(OvnpError::TokenRemoved)));
+    grant_silent(&h, "123456");
+    let (status, _, body) = call(h.app.clone(), sign_req(ALLOWED, &sign_body(&[7; 32]))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"], "token_removed");
+    assert!(no_approval(&h.drain()));
+    assert_eq!(h.outcomes(), vec![Outcome::TokenRemoved]);
+}
+
+#[tokio::test]
+async fn reask_refreshes_state_and_stops_for_vanished_token() {
+    // Fresh counter on the re-ask.
+    let mut h = harness(counting_backend());
+    let pending = h.spawn(sign_req(ALLOWED, &sign_body(&[7; 32])));
+    h.next_approval()
+        .await
+        .reply
+        .send(approve("000000"))
+        .ok()
+        .unwrap();
+    let second = h.next_approval().await;
+    assert_eq!(second.pin_state, PinState::CountLow);
+    second.reply.send(ApprovalDecision::Deny).ok().unwrap();
+    assert_eq!(pending.await.unwrap().0, StatusCode::FORBIDDEN);
+
+    // Token unplugged during the wrong-PIN attempt: 409, no second dialog.
+    let mut h = harness(FakeBackend::scripted(|_, tokens| {
+        tokens.clear();
+        Err(OvnpError::PinIncorrect)
+    }));
+    let pending = h.spawn(sign_req(ALLOWED, &sign_body(&[7; 32])));
+    h.next_approval()
+        .await
+        .reply
+        .send(approve("000000"))
+        .ok()
+        .unwrap();
+    let (status, _, body) = pending.await.unwrap();
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"], "token_removed");
+    assert!(no_approval(&h.drain()), "no dialog for a vanished token");
+    assert_eq!(h.outcomes(), vec![Outcome::WrongPin, Outcome::TokenRemoved]);
 }

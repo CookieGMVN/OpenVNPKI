@@ -216,11 +216,13 @@ impl Worker {
                         result,
                         Err(OvnpError::PinIncorrect | OvnpError::PinLocked)
                     );
-                    let _ = reply.send(result);
                     if pin_failed {
-                        // Refresh counters so subscribers see FinalTry/Locked now.
+                        // Refresh counters before replying, so a caller that
+                        // reads `tokens()` right after sees FinalTry/Locked,
+                        // and subscribers get `Changed`.
                         self.scan();
                     }
+                    let _ = reply.send(result);
                 }
                 Ok(Request::Export { cert, reply }) => {
                     let _ = reply.send(self.export(&cert));
