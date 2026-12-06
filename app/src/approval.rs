@@ -13,7 +13,7 @@ use std::fmt;
 use std::time::{Duration, Instant};
 
 use egui::{
-    Align, Button, Color32, ComboBox, Frame, Grid, Id, Key, Layout, Margin, RichText, TextEdit, Ui,
+    Align, Button, Color32, Frame, Grid, Id, Key, Layout, Margin, RichText, TextEdit, Ui,
     text::LayoutJob, vec2,
 };
 use ovnp_core::{CertId, LogEntry, Outcome, PinState};
@@ -55,7 +55,7 @@ fn empty_pin() -> Zeroizing<String> {
 pub struct PendingApproval {
     pub req: ApprovalRequest,
     pub pin: Zeroizing<String>,
-    /// The certificate shown in the (read-only) "Sign with" combo: the one
+    /// The certificate shown in the read-only "Sign with" box: the one
     /// the site asked for. `ApprovalDecision` has no certificate field.
     pub cert_choice: CertId,
     /// Remember the PIN after a successful sign; follows the Settings choice.
@@ -454,15 +454,64 @@ pub fn modal_frame(pal: &Palette) -> Frame {
         .inner_margin(Margin::ZERO)
 }
 
+/// The dialog's width, from the canvas (`SignRequest.dc.html`: 440 px).
 const DIALOG_WIDTH: f32 = 440.0;
+/// The width inside the 16 px side padding of the body and footer.
+const CONTENT_WIDTH: f32 = DIALOG_WIDTH - 32.0;
 const LABEL_COLUMN: f32 = 96.0;
+const COLUMN_GAP: f32 = 12.0;
+/// The width of the value column next to the labels.
+const VALUE_WIDTH: f32 = CONTENT_WIDTH - LABEL_COLUMN - COLUMN_GAP;
+
+/// Pins `ui` to exactly `width`. `Ui::set_width` only sets a minimum, so
+/// long text would otherwise widen the dialog.
+fn fix_width(ui: &mut Ui, width: f32) {
+    ui.set_min_width(width);
+    ui.set_max_width(width);
+}
+
+/// A grid cell exactly [`VALUE_WIDTH`] wide.
+fn value_cell<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let size = vec2(VALUE_WIDTH, ui.spacing().interact_size.y);
+    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+        fix_width(ui, VALUE_WIDTH);
+        add(ui)
+    })
+    .inner
+}
+
+/// Shortens `text` from the start ("…ample.vn") until it fits `max_width`.
+/// The end of a host names the site, so that part must stay visible: a site
+/// could otherwise push its real domain out of view with a long prefix.
+fn elide_start(ui: &Ui, text: &str, font: &egui::FontId, max_width: f32) -> String {
+    let width = |s: String| {
+        ui.ctx()
+            .fonts_mut(|f| f.layout_no_wrap(s, font.clone(), Color32::WHITE).size().x)
+    };
+    if width(text.to_owned()) <= max_width {
+        return text.to_owned();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let with_dots = |from: usize| format!("…{}", chars[from..].iter().collect::<String>());
+    // The smallest start index whose "…" + tail fits.
+    let (mut lo, mut hi) = (1, chars.len());
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if width(with_dots(mid)) <= max_width {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    with_dots(lo)
+}
 
 /// The dialog's title strip: 8 × 14 padding and a rule under it.
 fn title_strip(ui: &mut Ui, title: &str, pal: &Palette) {
     Frame::new()
         .inner_margin(Margin::symmetric(14, 8))
         .show(ui, |ui| {
-            ui.set_width(DIALOG_WIDTH - 28.0);
+            fix_width(ui, DIALOG_WIDTH - 28.0);
             ui.label(
                 RichText::new(title)
                     .font(fonts::semibold(theme::BODY))
@@ -473,26 +522,33 @@ fn title_strip(ui: &mut Ui, title: &str, pal: &Palette) {
     rule(ui);
 }
 
-/// "<origin> <rest>" with the origin in semibold.
+/// "<origin> <rest>" with the origin in semibold. An origin too long for
+/// one line loses its start, not its end (see [`elide_start`]); the full
+/// origin shows on hover.
 fn origin_line(ui: &mut Ui, origin: &str, rest: &str, pal: &Palette) {
+    let font = fonts::semibold(theme::BODY);
+    let full = display_origin(origin);
+    let shown = elide_start(ui, full, &font, ui.available_width());
+    let elided = shown != full;
     let mut job = LayoutJob::default();
-    job.append(
-        display_origin(origin),
-        0.0,
-        egui::TextFormat::simple(fonts::semibold(theme::BODY), pal.strong),
-    );
+    job.append(&shown, 0.0, egui::TextFormat::simple(font, pal.strong));
     job.append(
         &format!(" {rest}"),
         0.0,
         egui::TextFormat::simple(egui::FontId::proportional(theme::BODY), pal.text),
     );
     job.wrap.max_width = ui.available_width();
-    ui.label(job);
+    let r = ui.label(job);
+    if elided {
+        r.on_hover_text(full);
+    }
 }
 
+/// A label and its value on one line. A value too long for the column is
+/// cut short with "…"; egui shows the full text on hover.
 fn field(ui: &mut Ui, label: String, value: RichText, pal: &Palette) {
     ui.label(RichText::new(label).color(pal.weak));
-    ui.add(egui::Label::new(value).wrap());
+    value_cell(ui, |ui| ui.add(egui::Label::new(value).truncate()));
     ui.end_row();
 }
 
@@ -506,14 +562,14 @@ pub fn approval_modal(
 ) -> Option<ApprovalDecision> {
     let mut decision = None;
     let busy = p.submitted.is_some();
-    ui.set_width(DIALOG_WIDTH);
+    fix_width(ui, DIALOG_WIDTH);
     ui.spacing_mut().item_spacing.y = 0.0;
     title_strip(ui, &t!("sign.title"), pal);
 
     Frame::new()
         .inner_margin(Margin::symmetric(16, 14))
         .show(ui, |ui| {
-            ui.set_width(DIALOG_WIDTH - 32.0);
+            fix_width(ui, CONTENT_WIDTH);
             ui.spacing_mut().item_spacing.y = 12.0;
             origin_line(ui, &p.req.request.origin, &t!("sign.wants_you"), pal);
 
@@ -523,7 +579,8 @@ pub fn approval_modal(
             Grid::new(("sr-doc", p.id()))
                 .num_columns(2)
                 .min_col_width(LABEL_COLUMN)
-                .spacing([12.0, 3.0])
+                .max_col_width(VALUE_WIDTH)
+                .spacing([COLUMN_GAP, 3.0])
                 .show(ui, |ui| {
                     field(
                         ui,
@@ -557,23 +614,37 @@ pub fn approval_modal(
             Grid::new(("sr-sign", p.id()))
                 .num_columns(2)
                 .min_col_width(LABEL_COLUMN)
-                .spacing([12.0, 8.0])
+                .max_col_width(VALUE_WIDTH)
+                .spacing([COLUMN_GAP, 8.0])
                 .show(ui, |ui| {
                     let cert_label = ui.label(RichText::new(t!("sign.sign_with")).color(pal.weak));
                     let cert = &p.req.cert;
                     let cert_text = format!("{} — {}", cert.subject_cn, cert.issuer_cn);
-                    ui.add_enabled_ui(false, |ui| {
-                        ComboBox::from_id_salt(("sr-cert", p.id()))
-                            .width(ui.available_width())
-                            .selected_text(cert_text.clone())
-                            .show_ui(ui, |ui| {
-                                ui.label(cert_text);
-                            })
-                            .response
-                            .labelled_by(cert_label.id);
-                    })
-                    .response
-                    .on_disabled_hover_text(t!("sign.cert_fixed"));
+                    // Read-only in M1 (the site picks the certificate): a
+                    // one-line box drawn like the canvas's select, not a
+                    // combo box, which would size itself to a long name.
+                    Frame::new()
+                        .fill(pal.widget)
+                        .stroke(egui::Stroke::new(1.0, pal.stroke))
+                        .corner_radius(theme::RADIUS)
+                        .inner_margin(Margin::symmetric(6, 3))
+                        .show(ui, |ui| {
+                            // 1 px stroke and 6 px padding on each side.
+                            fix_width(ui, VALUE_WIDTH - 14.0);
+                            ui.set_min_height(18.0);
+                            let full = format!("{cert_text}\n{}", t!("sign.cert_fixed"));
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&cert_text)
+                                        .size(theme::CONTROL)
+                                        .color(pal.text),
+                                )
+                                .truncate()
+                                .show_tooltip_when_elided(false),
+                            )
+                            .labelled_by(cert_label.id)
+                            .on_hover_text(full);
+                        });
                     ui.end_row();
 
                     let pin_label = ui.label(RichText::new(t!("sign.pin")).color(pal.weak));
@@ -663,8 +734,8 @@ pub fn approval_modal(
             bottom: 14,
         })
         .show(ui, |ui| {
-            ui.set_width(DIALOG_WIDTH - 32.0);
-            let row = vec2(ui.available_width(), 28.0);
+            fix_width(ui, CONTENT_WIDTH);
+            let row = vec2(CONTENT_WIDTH, 28.0);
             ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let sign_text = if busy {
@@ -709,13 +780,13 @@ fn approve(p: &mut PendingApproval) -> ApprovalDecision {
 /// then Block and Allow. Returns `Some(true)` for Allow.
 pub fn connect_modal(ui: &mut Ui, origin: &str, pal: &Palette) -> Option<bool> {
     let mut answer = None;
-    ui.set_width(DIALOG_WIDTH);
+    fix_width(ui, DIALOG_WIDTH);
     ui.spacing_mut().item_spacing.y = 0.0;
     title_strip(ui, &t!("connect.title"), pal);
     Frame::new()
         .inner_margin(Margin::symmetric(16, 14))
         .show(ui, |ui| {
-            ui.set_width(DIALOG_WIDTH - 32.0);
+            fix_width(ui, CONTENT_WIDTH);
             ui.spacing_mut().item_spacing.y = 10.0;
             origin_line(ui, origin, &t!("connect.wants"), pal);
             if !origin.starts_with("https://") {
@@ -742,8 +813,8 @@ pub fn connect_modal(ui: &mut Ui, origin: &str, pal: &Palette) -> Option<bool> {
             bottom: 14,
         })
         .show(ui, |ui| {
-            ui.set_width(DIALOG_WIDTH - 32.0);
-            let row = vec2(ui.available_width(), 28.0);
+            fix_width(ui, CONTENT_WIDTH);
+            let row = vec2(CONTENT_WIDTH, 28.0);
             ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let allow = Button::new(RichText::new(t!("connect.allow")).size(theme::BODY))
@@ -1212,5 +1283,64 @@ pub mod tests {
             panic!()
         };
         assert_eq!(p.autofocus_at, Some(now + INPUT_GUARD));
+    }
+
+    /// Draws the approval prompt in the real `Modal` and records its width.
+    type Measured = (PendingApproval, f32);
+    fn measured_harness(p: PendingApproval) -> Harness<'static, Measured> {
+        type State = Measured;
+        let mut h = Harness::builder()
+            .with_size([1600.0, 700.0])
+            .build_ui_state(
+                {
+                    let mut fonts_ready = false;
+                    move |ui, (p, width): &mut State| {
+                        if !fonts_ready {
+                            crate::fonts::install_fonts(ui.ctx());
+                            theme::apply_theme(ui.ctx(), false);
+                            fonts_ready = true;
+                            return;
+                        }
+                        let pal = theme::palette(false);
+                        let r = egui::Modal::new(Id::unique("test-approval"))
+                            .frame(modal_frame(&pal))
+                            .show(ui.ctx(), |ui| approval_modal(ui, p, &pal));
+                        *width = r.response.rect.width();
+                    }
+                },
+                (p, 0.0),
+            );
+        h.run_steps(3);
+        h
+    }
+
+    #[test]
+    fn long_names_do_not_widen_the_dialog() {
+        let _l = crate::test_locale("vi");
+        let long = "CÔNG TY TNHH GIẢI PHÁP CÔNG NGHỆ ".repeat(7);
+        let long: String = long.chars().take(200).collect();
+        let mut p = pending(PinState::Ok, RememberPin::Never);
+        p.req.cert.subject_cn = long.clone();
+        p.req.cert.issuer_cn = long.clone();
+        p.req.request.document.name = long.clone();
+        p.req.request.document.summary = Some(long.clone());
+        p.req.request.origin = format!("https://{}.example.vn", "a".repeat(200));
+        let h = measured_harness(p);
+        let width = h.state().1;
+        // The frame adds a 1 px border on each side and no margin.
+        assert!(width >= DIALOG_WIDTH, "the dialog is {width} px wide");
+        assert!(
+            width <= DIALOG_WIDTH + 2.0,
+            "the dialog is {width} px wide, more than {DIALOG_WIDTH} + 2"
+        );
+        // A long origin loses its start, so the site's domain stays in view.
+        let origin_shown = h
+            .query_all_by(|n| {
+                n.role() == Role::Label
+                    && n.value()
+                        .is_some_and(|v| v.starts_with('…') && v.contains(".example.vn "))
+            })
+            .count();
+        assert_eq!(origin_shown, 1, "the end of the origin must stay visible");
     }
 }
