@@ -50,7 +50,20 @@ impl SessionPolicy {
         }
     }
 
+    /// Drops expired PINs and every grant recorded under them.
+    fn purge_expired(&mut self) {
+        let now = self.clock.now();
+        self.pins.retain(|_, p| p.expires.is_none_or(|at| now < at));
+        let pins = &self.pins;
+        self.grants
+            .retain(|_, g| pins.contains_key(&g.token_serial));
+    }
+
+    /// Replacing (or declining to keep) a PIN ends all grants made under the
+    /// previous one: a new PIN does not carry old silent-signing consent.
     pub fn remember_pin(&mut self, token_serial: &str, pin: Zeroizing<String>, mode: RememberPin) {
+        self.purge_expired();
+        self.grants.retain(|_, g| g.token_serial != token_serial);
         let expires = match mode {
             RememberPin::Never => {
                 self.pins.remove(token_serial);
@@ -72,6 +85,7 @@ impl SessionPolicy {
     }
 
     pub fn forget_token(&mut self, token_serial: &str) {
+        self.purge_expired();
         self.pins.remove(token_serial);
         self.grants.retain(|_, g| g.token_serial != token_serial);
     }
@@ -84,6 +98,7 @@ impl SessionPolicy {
     /// Grants silent signing for `(origin, cert)` for 10 minutes. Returns
     /// false (and does nothing) unless the cert's token has a remembered PIN.
     pub fn grant_silent(&mut self, origin: &str, cert: &CertId) -> bool {
+        self.purge_expired();
         let Some(serial) = cert.token_serial() else {
             return false;
         };
@@ -200,5 +215,32 @@ mod tests {
         // Re-remembering the PIN must not resurrect the dropped grant.
         p.remember_pin("S1", pin("1234"), RememberPin::UntilUnplug);
         assert!(!p.silent_allowed("https://a.vn", &c1, "S1"));
+    }
+
+    #[test]
+    fn grant_not_resurrected_after_pin_expiry_and_re_remember() {
+        let (mut p, t) = setup();
+        let c1 = CertId::new("S1", &[1]);
+        p.remember_pin("S1", pin("1234"), RememberPin::FiveMinutes);
+        assert!(p.grant_silent("https://a.vn", &c1));
+        advance(&t, Duration::seconds(5 * 60 + 1));
+        p.remember_pin("S1", pin("1234"), RememberPin::FiveMinutes);
+        assert!(!p.silent_allowed("https://a.vn", &c1, "S1"));
+    }
+
+    #[test]
+    fn forget_token_leaves_other_tokens_intact() {
+        let (mut p, _t) = setup();
+        let c1 = CertId::new("S1", &[1]);
+        let c2 = CertId::new("S2", &[1]);
+        p.remember_pin("S1", pin("1111"), RememberPin::UntilUnplug);
+        p.remember_pin("S2", pin("2222"), RememberPin::UntilUnplug);
+        assert!(p.grant_silent("https://a.vn", &c1));
+        assert!(p.grant_silent("https://a.vn", &c2));
+        p.forget_token("S1");
+        assert!(p.pin_for("S1").is_none());
+        assert!(!p.silent_allowed("https://a.vn", &c1, "S1"));
+        assert!(p.pin_for("S2").is_some());
+        assert!(p.silent_allowed("https://a.vn", &c2, "S2"));
     }
 }
