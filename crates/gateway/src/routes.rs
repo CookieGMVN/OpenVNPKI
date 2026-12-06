@@ -1,6 +1,6 @@
 //! The `/v1` endpoints and the approval-and-sign flow.
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
@@ -23,12 +23,16 @@ use tokio::sync::oneshot;
 use zeroize::Zeroizing;
 
 use crate::events::{ApprovalDecision, ApprovalRequest, GatewayEvent};
-use crate::origin::{self, Gate, RequestOrigin};
+use crate::origin::{self, Gate, RequestOrigin, ShowCounts};
 use crate::server::App;
 
 pub(crate) const PATHS: [&str; 3] = ["/v1/status", "/v1/certificates", "/v1/sign"];
 const BODY_LIMIT: usize = 64 * 1024;
 const DIGEST_LEN: usize = 32;
+
+/// Approval ids, unique for the life of the process: Pause and Resume build
+/// a new router on the same state, and the app tells dialogs apart by id.
+static NEXT_APPROVAL_ID: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) fn build(app: App) -> Router {
     let gate = |action| {
@@ -43,7 +47,7 @@ pub(crate) fn build(app: App) -> Router {
     Router::new()
         .route(
             "/v1/status",
-            get(status).route_layer(from_fn_with_state(app.clone(), origin::cors_if_allowed)),
+            get(status).route_layer(from_fn_with_state(app.clone(), origin::status_cors)),
         )
         .route(
             "/v1/certificates",
@@ -109,17 +113,28 @@ async fn tokens(app: &App) -> Result<Vec<TokenInfo>, ApiError> {
 #[derive(Serialize)]
 struct StatusJson {
     version: &'static str,
-    tokens: usize,
-    certificates: usize,
+    /// Counts are shown to allowed origins only (protocol §6.1, §12).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tokens: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    certificates: Option<usize>,
 }
 
-async fn status(State(app): State<App>) -> Result<Json<StatusJson>, ApiError> {
-    let tokens = tokens(&app).await?;
-    Ok(Json(StatusJson {
+async fn status(
+    State(app): State<App>,
+    Extension(ShowCounts(counts)): Extension<ShowCounts>,
+) -> Result<Json<StatusJson>, ApiError> {
+    let mut json = StatusJson {
         version: ovnp_core::VERSION,
-        tokens: tokens.len(),
-        certificates: tokens.iter().map(|t| t.certs.len()).sum(),
-    }))
+        tokens: None,
+        certificates: None,
+    };
+    if counts {
+        let tokens = tokens(&app).await?;
+        json.tokens = Some(tokens.len());
+        json.certificates = Some(tokens.iter().map(|t| t.certs.len()).sum());
+    }
+    Ok(Json(json))
 }
 
 // ---- GET /v1/certificates ----
@@ -445,7 +460,7 @@ async fn sign_flow(
     }
 
     // Dialog path. A wrong PIN re-asks under the same id.
-    let id = app.next_id.fetch_add(1, Ordering::Relaxed);
+    let id = NEXT_APPROVAL_ID.fetch_add(1, Ordering::Relaxed);
     let mut previous_error = None;
     loop {
         let (reply, rx) = oneshot::channel();

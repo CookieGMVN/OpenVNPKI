@@ -1,5 +1,6 @@
-//! Origin policy and hand-written CORS. Only allowlisted origins get CORS
-//! headers; an unknown origin is either asked about or blocked.
+//! Origin policy and hand-written CORS. Protected endpoints send CORS
+//! headers only to allowed origins; an unknown origin is either asked about
+//! or blocked. `/v1/status` is readable by any origin a preflight would pass.
 
 use std::sync::atomic::Ordering;
 
@@ -41,14 +42,6 @@ fn origin_of(headers: &HeaderMap) -> Option<(HeaderValue, String)> {
     Some((raw.clone(), norm))
 }
 
-fn is_allowed(app: &App, origin: &str) -> bool {
-    app.state
-        .sites
-        .read()
-        .expect("sites lock")
-        .is_allowed(origin)
-}
-
 enum SiteStatus {
     Allowed,
     Blocked,
@@ -64,6 +57,16 @@ fn site_status(app: &App, origin: &str) -> SiteStatus {
         SiteStatus::Blocked
     } else {
         SiteStatus::Unknown
+    }
+}
+
+/// Whether a preflight from an origin in `status` passes: allowed, or
+/// unknown while the helper may still ask the user. Blocked never passes.
+fn passes_preflight(app: &App, status: &SiteStatus) -> bool {
+    match status {
+        SiteStatus::Allowed => true,
+        SiteStatus::Blocked => false,
+        SiteStatus::Unknown => app.state.ask_unknown.load(Ordering::SeqCst),
     }
 }
 
@@ -114,13 +117,8 @@ pub(crate) async fn preflight(State(app): State<App>, req: Request, next: Next) 
         return ApiError::ORIGIN_NOT_ALLOWED.into_response();
     };
     // An unknown origin passes the preflight only when the real request may
-    // still ask the user; that request does the gating. Blocked never passes.
-    let pass = match site_status(&app, &norm) {
-        SiteStatus::Allowed => true,
-        SiteStatus::Blocked => false,
-        SiteStatus::Unknown => app.state.ask_unknown.load(Ordering::SeqCst),
-    };
-    if !pass {
+    // still ask the user; that request does the gating.
+    if !passes_preflight(&app, &site_status(&app, &norm)) {
         return ApiError::ORIGIN_NOT_ALLOWED.into_response();
     }
     let wants_private_network = req
@@ -145,12 +143,27 @@ pub(crate) async fn preflight(State(app): State<App>, req: Request, next: Next) 
     resp
 }
 
-/// For endpoints anyone may call: adds CORS headers only for allowed origins.
-pub(crate) async fn cors_if_allowed(State(app): State<App>, req: Request, next: Next) -> Response {
-    let allowed = origin_of(req.headers()).filter(|(_, norm)| is_allowed(&app, norm));
+/// Whether `/v1/status` may include the token and certificate counts: only
+/// for an allowed origin. Put into request extensions by [`status_cors`].
+#[derive(Clone, Copy)]
+pub(crate) struct ShowCounts(pub(crate) bool);
+
+/// For `/v1/status`, which pages call to discover the helper before the
+/// user has allowed them: CORS headers for every origin a preflight would
+/// pass, so discovery works for a site that is not allowed yet. Only allowed
+/// origins see the counts. Never prompts, blocks or logs.
+pub(crate) async fn status_cors(State(app): State<App>, mut req: Request, next: Next) -> Response {
+    let origin = origin_of(req.headers());
+    let status = origin.as_ref().map(|(_, norm)| site_status(&app, norm));
+    let cors = status.as_ref().is_some_and(|s| passes_preflight(&app, s));
+    let counts = matches!(status, Some(SiteStatus::Allowed));
+    req.extensions_mut().insert(ShowCounts(counts));
     let mut resp = next.run(req).await;
-    if let Some((raw, _)) = allowed {
-        add_cors(resp.headers_mut(), raw);
+    let headers = resp.headers_mut();
+    // The body and headers depend on the origin, whoever asks.
+    headers.insert(VARY, HeaderValue::from_static("origin"));
+    if let Some((raw, _)) = origin.filter(|_| cors) {
+        add_cors(headers, raw);
     }
     resp
 }

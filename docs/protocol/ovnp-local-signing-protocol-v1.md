@@ -97,7 +97,7 @@ The client computes the digest itself. The helper never receives the document, o
 ### 3.2 Ports and discovery
 
 1. The helper SHOULD listen on port `52080`. If that port is taken, it MUST try `52081` through `52089`, in order, and listen on the first free one.
-2. To find a helper, a client SHOULD send `GET /v1/status` to ports `52080` through `52089`, in order, and use the first port that returns a valid status response (see [Section 6.1](#61-get-v1status)).
+2. To find a helper, a client SHOULD send `GET /v1/status` to ports `52080` through `52089`, in order, and use the first port that returns a valid status response (see [Section 6.1](#61-get-v1status)). Discovery works before the user has allowed the client's origin: the helper sends CORS headers on `/v1/status` to every origin that is not refused ([Section 4.3](#43-cors)).
 3. A client MAY remember the port that worked and try it first next time.
 4. A client SHOULD use a short timeout per port (RECOMMENDED: 1 second) so that discovery finishes quickly when no helper is running.
 
@@ -114,7 +114,7 @@ The client computes the digest itself. The helper never receives the document, o
    - its value is `null`;
    - it cannot be normalized;
    - the origin is blocked, or the user declines it ([Section 4.2](#42-allowed-unknown-and-blocked-origins)).
-3. `GET /v1/status` MAY be answered for any caller, because it reveals nothing about the user beyond the presence of a helper. CORS headers are still sent only to allowed origins ([Section 4.3](#43-cors)).
+3. `GET /v1/status` MAY be answered for any caller, with or without an `Origin` header. It MUST NOT ask the user anything and MUST NOT add an origin to either list. Which origins get CORS headers on it is defined in [Section 4.3](#43-cors). Only allowed origins get the token and certificate counts ([Section 6.1](#61-get-v1status)).
 
 Desktop programs that cannot send an `Origin` header are out of scope for version 1. A pairing method for them is planned (see [Appendix B](#appendix-b-planned-for-later-versions)).
 
@@ -140,7 +140,9 @@ Access-Control-Allow-Origin: <the request's Origin value>
 Vary: Origin
 ```
 
-Responses to any other origin MUST NOT include `Access-Control-Allow-Origin`.
+**Responses to `GET /v1/status`** MUST include the same two headers for every origin whose preflight would pass (item 1 below): an allowed origin, or an unknown one while the helper is set to ask. This lets a page find the helper before the user has allowed it. Every successful `/v1/status` response MUST include `Vary: Origin`, whatever the origin, because its headers and body depend on it.
+
+Other responses to an origin that is not allowed MUST NOT include `Access-Control-Allow-Origin`.
 
 **Preflight requests** (`OPTIONS` with `Access-Control-Request-Method`) are handled as follows:
 
@@ -174,19 +176,27 @@ JSON member names use lowerCamelCase. Helpers MUST ignore unknown members in req
 
 ### 6.1 `GET /v1/status`
 
-Reports that a helper is running and how many tokens and certificates it can see.
+Reports that a helper is running and, to allowed origins, how many tokens and certificates it can see.
 
-**Response `200`:**
+**Response `200`** to an allowed origin:
 
 ```json
 { "version": "0.1.0", "tokens": 1, "certificates": 2 }
 ```
 
+To any other caller, including a request without an `Origin` header:
+
+```json
+{ "version": "0.1.0" }
+```
+
 | Member | Type | Meaning |
 |---|---|---|
-| `version` | string | Version of the helper software (not of this protocol). Informational. |
-| `tokens` | integer | Number of tokens currently present. |
-| `certificates` | integer | Number of certificates across those tokens. |
+| `version` | string | Version of the helper software (not of this protocol). Informational. Always present. |
+| `tokens` | integer | Number of tokens currently present. Present only for an allowed origin. |
+| `certificates` | integer | Number of certificates across those tokens. Present only for an allowed origin. |
+
+A valid status response is a `200` whose body has a string `version`. Clients MUST NOT depend on `tokens` or `certificates` to discover the helper, because an origin that is not yet allowed does not get them ([Section 12](#12-privacy-considerations)).
 
 ### 6.2 `GET /v1/certificates`
 
@@ -271,7 +281,7 @@ Asks the user to approve one signature over a SHA-256 digest. Requires an allowe
 | `certificate` | string | The signing certificate, base64 DER. |
 | `publicKey` | string | The certificate's `SubjectPublicKeyInfo`, base64 DER. |
 
-**Processing order.** The helper MUST validate the request (JSON shape, `digestAlg`, digest length, certificate ID) before it shows anything to the user. A malformed request never reaches the approval dialog.
+**Processing order.** The helper MUST validate the request (JSON shape, `digestAlg`, digest length, certificate ID) before it shows the approval dialog. A malformed request never reaches the approval dialog. The origin check of [Section 4.1](#41-origin-check) comes first, so for an unknown origin the helper MAY ask the user whether that origin may connect ([Section 4.2](#42-allowed-unknown-and-blocked-origins)) before it validates the body. That prompt is not the approval dialog: it asks about the origin and shows nothing from the request body.
 
 ## 7. Signature formats
 
@@ -286,7 +296,7 @@ Both forms verify directly with WebCrypto: `RSASSA-PKCS1-v1_5` with `hash: "SHA-
 
 ## 8. Errors
 
-Every error response, except `413`, has the body:
+Every error response listed below, except `413`, has the body:
 
 ```json
 { "error": "<code>" }
@@ -304,6 +314,8 @@ Every error response, except `413`, has the body:
 | 413 Content Too Large | (no body defined) | The request body exceeds 64 KiB. |
 | 423 Locked [RFC4918] | `pin_locked` | The token's user PIN is locked. The helper MUST refuse without attempting a login, so no try is used. |
 | 500 Internal Server Error | `internal` | Any other failure. The helper MUST NOT include a PIN or other secret in any response. |
+
+Responses to paths or methods that this specification does not define, such as `404 Not Found` for an unknown path or `405 Method Not Allowed`, are not defined by this specification and MAY have no body.
 
 A wrong PIN is never returned to the client. The helper tells the user and asks again within the same request ([Section 9.2](#92-pin-entry)).
 
@@ -350,6 +362,7 @@ Clients MUST treat any `error` value they do not recognize as a failure. Helpers
 - **Local attackers.** A program already running as the user can talk to the helper like any client, and can also read the screen and keyboard. This protocol does not defend against it. The approval dialog and the PIN prompt are the user's protection against unwanted remote requests, not against local malware.
 - **Origin checks and DNS rebinding.** Because the helper accepts requests only from allowed origins ([Section 4](#4-origins-consent-and-cors)), a page that rebinds its own host name to `127.0.0.1` still sends its own origin and is refused. Helpers MUST NOT trust the `Host` header or the request path in place of the `Origin` check. As a second layer, helpers SHOULD reject any request whose `Host` header is not `127.0.0.1:<port>` or `localhost:<port>` with `403 origin_not_allowed`.
 - **The `Origin` header is not authentication.** Browsers set `Origin` and pages cannot forge it, but any local program can. The origin check protects the user from websites, not from programs on the same computer. On a computer shared by several OS accounts, every account shares the loopback interface, so a program in another account can impersonate an allowed origin. For requests that need an approval this gains nothing, because the user still sees the dialog. A silent grant ([Section 9.3](#93-silent-grant)), however, could be used by such a program while it lasts. The notification would still appear. Helpers SHOULD offer silent grants only where this risk is acceptable. Checking which OS user owns the connecting process, and local HTTPS with pairing, are planned to close this gap.
+- **Port squatting.** Any local program, including one run by another OS account on a shared computer, can listen on `127.0.0.1:52080` before the helper starts and answer as if it were the helper. Clients try that port first ([Section 3.2](#32-ports-and-discovery)), so they would talk to the impostor. It would learn which sites the user signs on and the document descriptions and digests they send, and it could return false results. Version 1 gives clients no way to authenticate the helper, and clients and users need to be aware of this. Local HTTPS with pairing is planned to close this gap ([Appendix B](#appendix-b-planned-for-later-versions)).
 - **What you see is what you sign.** The helper sees only a digest and the description supplied by the client. A malicious but allowed origin could describe one document and send the digest of another. This is why a site should be allowed only if the user trusts it, and why built-in allowed origins should be few. Format-aware signing (XML, PDF), where the helper renders and hashes the document itself, is planned for later versions.
 - **Exactly 32 bytes.** Rejecting digests of any other length stops a client from using the RSA path to sign arbitrary `DigestInfo` structures or other data.
 - **Loopback only.** Listening on other interfaces would expose the token to the local network. Helpers MUST NOT do so, even as an option.
@@ -358,7 +371,7 @@ Clients MUST treat any `error` value they do not recognize as a failure. Helpers
 
 ## 12. Privacy considerations
 
-The certificate list includes the holder's name, organization, tax code and citizen ID. This is personal data. It is returned only to origins the user has allowed. `GET /v1/status` returns only counts and the helper version. Helpers SHOULD keep their request log on the local computer only, and SHOULD prune it. The reference implementation keeps 90 days.
+The certificate list includes the holder's name, organization, tax code and citizen ID. This is personal data. It is returned only to origins the user has allowed. `GET /v1/status` is readable by pages the user has not allowed ([Section 4.3](#43-cors)), so that they can find the helper. Those pages get only the helper version. The token and certificate counts go only to allowed origins, because they would tell any website whether the user has a token plugged in at that moment, and how many certificates are on it, which helps to fingerprint and target the user. The version alone still reveals that a helper is installed. That is the cost of discovery. Helpers SHOULD keep their request log on the local computer only, and SHOULD prune it. The reference implementation keeps 90 days.
 
 ## 13. IANA considerations
 

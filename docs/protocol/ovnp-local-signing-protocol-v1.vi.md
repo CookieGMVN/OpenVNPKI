@@ -107,7 +107,7 @@ Máy khách tự tính giá trị băm. Phần mềm hỗ trợ ký không bao g
 ### 3.2 Cổng và phát hiện
 
 1. Phần mềm hỗ trợ ký NÊN lắng nghe trên cổng `52080`. Nếu cổng này đã bị chiếm, phần mềm PHẢI lần lượt thử các cổng từ `52081` đến `52089` và lắng nghe trên cổng trống đầu tiên.
-2. Để tìm phần mềm hỗ trợ ký, máy khách NÊN gửi `GET /v1/status` lần lượt đến các cổng từ `52080` đến `52089` và dùng cổng đầu tiên trả về phản hồi trạng thái hợp lệ (xem [Mục 6.1](#61-get-v1status)).
+2. Để tìm phần mềm hỗ trợ ký, máy khách NÊN gửi `GET /v1/status` lần lượt đến các cổng từ `52080` đến `52089` và dùng cổng đầu tiên trả về phản hồi trạng thái hợp lệ (xem [Mục 6.1](#61-get-v1status)). Việc phát hiện vẫn hoạt động khi người dùng chưa cho phép nguồn gốc của máy khách: phần mềm hỗ trợ ký gửi header CORS trên `/v1/status` cho mọi nguồn gốc không bị từ chối ([Mục 4.3](#43-cors)).
 3. Máy khách CÓ THỂ ghi nhớ cổng đã dùng được và thử cổng đó trước ở lần sau.
 4. Máy khách NÊN đặt thời gian chờ ngắn cho mỗi cổng (KHUYẾN NGHỊ: 1 giây) để quá trình phát hiện kết thúc nhanh khi không có phần mềm hỗ trợ ký nào đang chạy.
 
@@ -124,7 +124,7 @@ Máy khách tự tính giá trị băm. Phần mềm hỗ trợ ký không bao g
    - giá trị của header là `null`;
    - không chuẩn hóa được giá trị;
    - nguồn gốc bị chặn, hoặc người dùng từ chối nguồn gốc đó ([Mục 4.2](#42-nguồn-gốc-được-phép-chưa-biết-và-bị-chặn)).
-3. `GET /v1/status` CÓ THỂ được trả lời cho mọi bên gọi, vì endpoint này không tiết lộ gì về người dùng ngoài sự hiện diện của một phần mềm hỗ trợ ký. Header CORS vẫn chỉ được gửi cho các nguồn gốc được phép ([Mục 4.3](#43-cors)).
+3. `GET /v1/status` CÓ THỂ được trả lời cho mọi bên gọi, dù có hay không có header `Origin`. Endpoint này KHÔNG ĐƯỢC hỏi người dùng bất cứ điều gì và KHÔNG ĐƯỢC thêm nguồn gốc vào danh sách nào. Những nguồn gốc nào nhận header CORS trên endpoint này được quy định tại [Mục 4.3](#43-cors). Chỉ các nguồn gốc được phép mới nhận số lượng token và chứng thư số ([Mục 6.1](#61-get-v1status)).
 
 Các chương trình máy tính để bàn không gửi được header `Origin` nằm ngoài phạm vi của phiên bản 1. Một phương thức ghép cặp (pairing) cho các chương trình này đã được dự kiến (xem [Phụ lục B](#phụ-lục-b-dự-kiến-cho-các-phiên-bản-sau)).
 
@@ -150,7 +150,9 @@ Access-Control-Allow-Origin: <the request's Origin value>
 Vary: Origin
 ```
 
-Phản hồi cho mọi nguồn gốc khác KHÔNG ĐƯỢC có `Access-Control-Allow-Origin`.
+**Phản hồi cho `GET /v1/status`** PHẢI có hai header trên cho mọi nguồn gốc mà yêu cầu kiểm tra trước sẽ được chấp nhận (mục 1 bên dưới): nguồn gốc được phép, hoặc nguồn gốc chưa biết khi phần mềm hỗ trợ ký được cấu hình ở chế độ hỏi. Nhờ vậy, một trang web có thể tìm thấy phần mềm hỗ trợ ký trước khi người dùng cho phép trang đó. Mọi phản hồi thành công của `/v1/status` PHẢI có `Vary: Origin`, bất kể nguồn gốc nào, vì header và thân phản hồi của endpoint này phụ thuộc vào nguồn gốc.
+
+Các phản hồi khác cho nguồn gốc không được phép KHÔNG ĐƯỢC có `Access-Control-Allow-Origin`.
 
 **Yêu cầu kiểm tra trước (preflight)** (`OPTIONS` có `Access-Control-Request-Method`) được xử lý như sau:
 
@@ -184,19 +186,27 @@ Tên trường JSON dùng kiểu lowerCamelCase. Phần mềm hỗ trợ ký PH�
 
 ### 6.1 `GET /v1/status`
 
-Cho biết có một phần mềm hỗ trợ ký đang chạy, và phần mềm đó nhìn thấy bao nhiêu token và chứng thư số.
+Cho biết có một phần mềm hỗ trợ ký đang chạy và, với các nguồn gốc được phép, phần mềm đó nhìn thấy bao nhiêu token và chứng thư số.
 
-**Phản hồi `200`:**
+**Phản hồi `200`** cho nguồn gốc được phép:
 
 ```json
 { "version": "0.1.0", "tokens": 1, "certificates": 2 }
 ```
 
+Cho mọi bên gọi khác, kể cả yêu cầu không có header `Origin`:
+
+```json
+{ "version": "0.1.0" }
+```
+
 | Trường | Kiểu | Ý nghĩa |
 |---|---|---|
-| `version` | string | Phiên bản của phần mềm hỗ trợ ký (không phải của giao thức này). Chỉ mang tính thông tin. |
-| `tokens` | integer | Số token hiện đang có mặt. |
-| `certificates` | integer | Tổng số chứng thư số trên các token đó. |
+| `version` | string | Phiên bản của phần mềm hỗ trợ ký (không phải của giao thức này). Chỉ mang tính thông tin. Luôn có mặt. |
+| `tokens` | integer | Số token hiện đang có mặt. Chỉ có khi nguồn gốc được phép. |
+| `certificates` | integer | Tổng số chứng thư số trên các token đó. Chỉ có khi nguồn gốc được phép. |
+
+Phản hồi trạng thái hợp lệ là phản hồi `200` có thân chứa trường `version` kiểu chuỗi. Máy khách KHÔNG ĐƯỢC dựa vào `tokens` hoặc `certificates` để phát hiện phần mềm hỗ trợ ký, vì nguồn gốc chưa được phép sẽ không nhận được hai trường này ([Mục 12](#12-cân-nhắc-về-quyền-riêng-tư)).
 
 ### 6.2 `GET /v1/certificates`
 
@@ -281,7 +291,7 @@ Yêu cầu người dùng phê duyệt một chữ ký số trên một giá tr�
 | `certificate` | string | Chứng thư số dùng để ký, dạng DER mã hóa base64. |
 | `publicKey` | string | `SubjectPublicKeyInfo` của chứng thư số, dạng DER mã hóa base64. |
 
-**Thứ tự xử lý.** Phần mềm hỗ trợ ký PHẢI kiểm tra tính hợp lệ của yêu cầu (cấu trúc JSON, `digestAlg`, độ dài giá trị băm, mã định danh chứng thư số) trước khi hiển thị bất cứ thứ gì cho người dùng. Yêu cầu sai định dạng không bao giờ đến được hộp thoại phê duyệt.
+**Thứ tự xử lý.** Phần mềm hỗ trợ ký PHẢI kiểm tra tính hợp lệ của yêu cầu (cấu trúc JSON, `digestAlg`, độ dài giá trị băm, mã định danh chứng thư số) trước khi hiển thị hộp thoại phê duyệt. Yêu cầu sai định dạng không bao giờ đến được hộp thoại phê duyệt. Việc kiểm tra nguồn gốc tại [Mục 4.1](#41-kiểm-tra-nguồn-gốc) diễn ra trước, nên với nguồn gốc chưa biết, phần mềm hỗ trợ ký CÓ THỂ hỏi người dùng xem nguồn gốc đó có được phép kết nối không ([Mục 4.2](#42-nguồn-gốc-được-phép-chưa-biết-và-bị-chặn)) trước khi kiểm tra thân yêu cầu. Lời hỏi đó không phải là hộp thoại phê duyệt: nó chỉ hỏi về nguồn gốc và không hiển thị gì từ thân yêu cầu.
 
 ## 7. Định dạng chữ ký số
 
@@ -296,7 +306,7 @@ Cả hai dạng đều xác minh trực tiếp được bằng WebCrypto: `RSASS
 
 ## 8. Lỗi
 
-Mọi phản hồi lỗi, trừ `413`, đều có thân:
+Mọi phản hồi lỗi được liệt kê dưới đây, trừ `413`, đều có thân:
 
 ```json
 { "error": "<code>" }
@@ -314,6 +324,8 @@ Mọi phản hồi lỗi, trừ `413`, đều có thân:
 | 413 Content Too Large | (không định nghĩa thân) | Thân yêu cầu vượt quá 64 KiB. |
 | 423 Locked [RFC4918] | `pin_locked` | Mã PIN người dùng (user PIN) của token đã bị khóa. Phần mềm hỗ trợ ký PHẢI từ chối mà không thử đăng nhập, nhờ đó không tốn lượt thử nào. |
 | 500 Internal Server Error | `internal` | Mọi lỗi khác. Phần mềm hỗ trợ ký KHÔNG ĐƯỢC đưa mã PIN hoặc bất kỳ bí mật nào khác vào bất kỳ phản hồi nào. |
+
+Phản hồi cho các đường dẫn hoặc phương thức mà đặc tả này không định nghĩa, chẳng hạn `404 Not Found` cho đường dẫn không tồn tại hoặc `405 Method Not Allowed`, không thuộc phạm vi định nghĩa của đặc tả này và CÓ THỂ không có thân.
 
 Lỗi sai mã PIN không bao giờ được trả về cho máy khách. Phần mềm hỗ trợ ký báo cho người dùng và hỏi lại ngay trong cùng yêu cầu đó ([Mục 9.2](#92-nhập-mã-pin)).
 
@@ -360,6 +372,7 @@ Máy khách PHẢI coi mọi giá trị `error` mà mình không nhận ra là t
 - **Kẻ tấn công cục bộ.** Một chương trình đã chạy dưới quyền người dùng có thể giao tiếp với phần mềm hỗ trợ ký như mọi máy khách khác, và còn có thể đọc màn hình và bàn phím. Giao thức này không phòng vệ trước chương trình như vậy. Hộp thoại phê duyệt và lời nhắc nhập mã PIN bảo vệ người dùng trước các yêu cầu từ xa không mong muốn, chứ không bảo vệ trước phần mềm độc hại cục bộ.
 - **Kiểm tra nguồn gốc và tấn công DNS rebinding.** Vì phần mềm hỗ trợ ký chỉ chấp nhận yêu cầu từ các nguồn gốc được phép ([Mục 4](#4-nguồn-gốc-sự-đồng-ý-và-cors)), một trang web trỏ lại (rebind) tên máy chủ của chính nó về `127.0.0.1` vẫn gửi nguồn gốc của chính nó và bị từ chối. Phần mềm hỗ trợ ký KHÔNG ĐƯỢC dựa vào header `Host` hoặc đường dẫn yêu cầu để thay cho việc kiểm tra `Origin`. Như một lớp bảo vệ thứ hai, phần mềm hỗ trợ ký NÊN từ chối bằng `403 origin_not_allowed` mọi yêu cầu có header `Host` không phải là `127.0.0.1:<port>` hoặc `localhost:<port>`.
 - **Header `Origin` không phải là cơ chế xác thực.** Trình duyệt đặt giá trị `Origin` và trang web không giả mạo được, nhưng bất kỳ chương trình cục bộ nào cũng giả mạo được. Việc kiểm tra nguồn gốc bảo vệ người dùng trước các website, chứ không bảo vệ trước các chương trình trên cùng máy tính. Trên một máy tính dùng chung bởi nhiều tài khoản hệ điều hành, mọi tài khoản đều dùng chung giao diện loopback, nên một chương trình trong tài khoản khác có thể mạo danh một nguồn gốc được phép. Với các yêu cầu cần phê duyệt, việc này không đem lại lợi ích gì, vì người dùng vẫn thấy hộp thoại. Tuy nhiên, chương trình đó có thể lợi dụng một cấp quyền ký không hỏi ([Mục 9.3](#93-cấp-quyền-ký-không-hỏi)) trong thời gian quyền này còn hiệu lực. Thông báo vẫn sẽ hiện ra. Phần mềm hỗ trợ ký NÊN chỉ cung cấp cấp quyền ký không hỏi ở những nơi rủi ro này là chấp nhận được. Việc kiểm tra tài khoản hệ điều hành nào sở hữu tiến trình đang kết nối, cùng với HTTPS cục bộ có ghép cặp, đã được dự kiến để khắc phục lỗ hổng này.
+- **Chiếm cổng trước (port squatting).** Bất kỳ chương trình cục bộ nào, kể cả chương trình chạy dưới một tài khoản hệ điều hành khác trên máy tính dùng chung, đều có thể lắng nghe trên `127.0.0.1:52080` trước khi phần mềm hỗ trợ ký khởi động và trả lời như thể chính nó là phần mềm hỗ trợ ký. Máy khách thử cổng này trước tiên ([Mục 3.2](#32-cổng-và-phát-hiện)), nên sẽ giao tiếp với kẻ mạo danh. Kẻ mạo danh sẽ biết người dùng ký trên những trang nào, xem được phần mô tả tài liệu và giá trị băm mà máy khách gửi, và có thể trả về kết quả sai. Phiên bản 1 không cho máy khách cách nào để xác thực phần mềm hỗ trợ ký, và máy khách cũng như người dùng cần biết điều này. HTTPS cục bộ có ghép cặp đã được dự kiến để khắc phục lỗ hổng này ([Phụ lục B](#phụ-lục-b-dự-kiến-cho-các-phiên-bản-sau)).
 - **Thấy gì ký nấy (what you see is what you sign).** Phần mềm hỗ trợ ký chỉ thấy giá trị băm và phần mô tả do máy khách cung cấp. Một nguồn gốc độc hại nhưng đã được phép có thể mô tả một tài liệu nhưng lại gửi giá trị băm của một tài liệu khác. Đây là lý do chỉ nên cho phép một trang web khi người dùng tin tưởng trang đó, và lý do các nguồn gốc được phép cài sẵn nên ít. Ký có nhận biết định dạng (XML, PDF), trong đó phần mềm hỗ trợ ký tự hiển thị và tự băm tài liệu, được dự kiến cho các phiên bản sau.
 - **Đúng 32 byte.** Việc từ chối giá trị băm có bất kỳ độ dài nào khác ngăn máy khách lợi dụng nhánh xử lý RSA để ký các cấu trúc `DigestInfo` tùy ý hoặc dữ liệu khác.
 - **Chỉ loopback.** Lắng nghe trên các giao diện khác sẽ làm lộ token ra mạng cục bộ. Phần mềm hỗ trợ ký KHÔNG ĐƯỢC làm vậy, kể cả dưới dạng một tùy chọn cấu hình.
@@ -368,7 +381,7 @@ Máy khách PHẢI coi mọi giá trị `error` mà mình không nhận ra là t
 
 ## 12. Cân nhắc về quyền riêng tư
 
-Danh sách chứng thư số chứa tên, tổ chức, mã số thuế và số CCCD/CMND của người sở hữu chứng thư số. Đây là dữ liệu cá nhân. Dữ liệu này chỉ được trả về cho các nguồn gốc mà người dùng đã cho phép. `GET /v1/status` chỉ trả về các con số đếm và phiên bản của phần mềm hỗ trợ ký. Phần mềm hỗ trợ ký NÊN chỉ lưu nhật ký yêu cầu trên máy tính cục bộ, và NÊN xóa bớt nhật ký cũ. Bản triển khai tham chiếu lưu giữ 90 ngày.
+Danh sách chứng thư số chứa tên, tổ chức, mã số thuế và số CCCD/CMND của người sở hữu chứng thư số. Đây là dữ liệu cá nhân. Dữ liệu này chỉ được trả về cho các nguồn gốc mà người dùng đã cho phép. Các trang web chưa được người dùng cho phép vẫn đọc được `GET /v1/status` ([Mục 4.3](#43-cors)) để tìm phần mềm hỗ trợ ký. Những trang đó chỉ nhận được phiên bản của phần mềm hỗ trợ ký. Số lượng token và chứng thư số chỉ được gửi cho các nguồn gốc được phép, vì các con số này cho bất kỳ website nào biết người dùng có đang cắm token hay không và token đó có bao nhiêu chứng thư số, giúp nhận dạng (fingerprint) và nhắm vào người dùng. Riêng phiên bản cũng đã cho biết máy có cài phần mềm hỗ trợ ký. Đó là cái giá của việc phát hiện. Phần mềm hỗ trợ ký NÊN chỉ lưu nhật ký yêu cầu trên máy tính cục bộ, và NÊN xóa bớt nhật ký cũ. Bản triển khai tham chiếu lưu giữ 90 ngày.
 
 ## 13. Cân nhắc về IANA
 

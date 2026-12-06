@@ -21,9 +21,26 @@ paths:
     get:
       operationId: getStatus
       summary: Report that a helper is running.
+      description: |
+        Any caller may ask, with or without an Origin header. It never prompts the user
+        and never changes the site lists. CORS headers are sent to every origin whose
+        preflight would pass (allowed, or unknown while the helper is set to ask), so
+        pages can discover the helper before they are allowed. Token and certificate
+        counts are included for allowed origins only.
+      parameters:
+        - name: Origin
+          in: header
+          required: false
+          description: Web origin of the client (RFC 6454), if any.
+          schema: { type: string }
       responses:
         "200":
           description: Helper status.
+          headers:
+            Access-Control-Allow-Origin:
+              description: The request's Origin, echoed, for an origin that is allowed, or unknown while the helper is set to ask. Never `*`.
+              schema: { type: string }
+            Vary: { $ref: "#/components/headers/Vary" }
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Status" }
@@ -166,11 +183,12 @@ components:
       description: RFC 4648 Section 4, standard alphabet, with padding, no line breaks.
     Status:
       type: object
-      required: [version, tokens, certificates]
+      description: Clients discover the helper by `version` alone. The counts are sent to allowed origins only (protocol Section 12).
+      required: [version]
       properties:
         version: { type: string, description: Helper software version (informational). }
-        tokens: { type: integer, minimum: 0 }
-        certificates: { type: integer, minimum: 0 }
+        tokens: { type: integer, minimum: 0, description: Tokens present. Allowed origins only. }
+        certificates: { type: integer, minimum: 0, description: Certificates on those tokens. Allowed origins only. }
     Certificate:
       type: object
       required: [id, subjectCn, issuerCn, serialHex, notBefore, notAfter, key, pinState, certificate]

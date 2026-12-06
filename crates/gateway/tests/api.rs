@@ -277,14 +277,78 @@ fn header<'a>(h: &'a HeaderMap, name: &str) -> Option<&'a str> {
 }
 
 #[tokio::test]
-async fn status_reports_counts() {
+async fn status_reports_counts_to_allowed_origin() {
     let h = harness(FakeBackend::new());
-    let (status, headers, body) = call(h.app.clone(), get("/v1/status", None)).await;
+    let (status, headers, body) = call(h.app.clone(), get("/v1/status", Some(ALLOWED))).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["version"], "0.1.0");
     assert_eq!(body["tokens"], 1);
     assert_eq!(body["certificates"], 1);
+    assert_eq!(
+        header(&headers, "access-control-allow-origin"),
+        Some(ALLOWED)
+    );
+    assert_eq!(header(&headers, "vary"), Some("origin"));
+}
+
+/// Discovery must work before the user has allowed a site: an unknown
+/// origin that may still be asked about can read the version, but not the
+/// counts. Status never prompts, blocks or logs.
+#[tokio::test]
+async fn status_unknown_origin_gets_cors_and_version_only() {
+    let mut h = harness(FakeBackend::new());
+    let origin = "https://new.example";
+    let (status, headers, body) = call(h.app.clone(), get("/v1/status", Some(origin))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        header(&headers, "access-control-allow-origin"),
+        Some(origin)
+    );
+    assert_eq!(header(&headers, "vary"), Some("origin"));
+    assert_eq!(body, json!({ "version": "0.1.0" }));
+    assert!(h.drain().is_empty(), "no prompt, no log event");
+    assert!(h.log().is_empty());
+    let sites = h.state.sites.read().unwrap();
+    assert!(sites.blocked.is_empty());
+    assert!(!sites.is_allowed(origin));
+}
+
+#[tokio::test]
+async fn status_refused_origins_get_no_cors() {
+    let h = harness(FakeBackend::new());
+    h.state.sites.write().unwrap().block(
+        "https://evil.example",
+        None,
+        time::OffsetDateTime::UNIX_EPOCH,
+    );
+    let (status, headers, body) = call(
+        h.app.clone(),
+        get("/v1/status", Some("https://evil.example")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
     assert!(headers.get("access-control-allow-origin").is_none());
+    assert_eq!(header(&headers, "vary"), Some("origin"));
+    assert_eq!(body, json!({ "version": "0.1.0" }));
+
+    // Unknown while the helper is set to refuse: no CORS either, and status
+    // does not add the origin to the blocked list.
+    h.state.ask_unknown.store(false, Ordering::SeqCst);
+    let (_, headers, body) = call(
+        h.app.clone(),
+        get("/v1/status", Some("https://new.example")),
+    )
+    .await;
+    assert!(headers.get("access-control-allow-origin").is_none());
+    assert_eq!(body, json!({ "version": "0.1.0" }));
+    assert_eq!(h.state.sites.read().unwrap().blocked.len(), 1);
+
+    // No Origin at all (not a browser): no CORS, no counts.
+    let (status, headers, body) = call(h.app.clone(), get("/v1/status", None)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(headers.get("access-control-allow-origin").is_none());
+    assert_eq!(header(&headers, "vary"), Some("origin"));
+    assert_eq!(body, json!({ "version": "0.1.0" }));
 }
 
 #[tokio::test]
@@ -909,6 +973,38 @@ async fn serve_with_shutdown_stops_accepting() {
         .unwrap();
     let refused = tokio::net::TcpStream::connect(addr).await;
     assert!(refused.is_err(), "still accepting after shutdown");
+}
+
+/// The app tells dialogs apart by id, so ids never repeat within the
+/// process, even after Pause and Resume serve the same state again.
+#[tokio::test]
+async fn approval_ids_stay_unique_across_restarts() {
+    let mut h = harness(FakeBackend::new());
+    let mut ids = HashSet::new();
+    for _ in 0..2 {
+        let (stop, stop_rx) = oneshot::channel();
+        let (addr, server) = serve_with_shutdown(h.state.clone(), 0, stop_rx)
+            .await
+            .unwrap();
+        let body = serde_json::to_string(&sign_body(&[7u8; 32])).unwrap();
+        let post = format!(
+            "POST /v1/sign HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nOrigin: {ALLOWED}\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            addr.port(),
+            body.len()
+        );
+        let client = tokio::spawn(raw_http(addr, post));
+        let a = h.next_approval().await;
+        assert!(ids.insert(a.id), "approval id {} repeated", a.id);
+        a.reply.send(ApprovalDecision::Deny).ok().unwrap();
+        let text = timeout(HANG, client).await.expect("client hung").unwrap();
+        assert!(text.starts_with("HTTP/1.1 403"), "{text}");
+        stop.send(()).unwrap();
+        timeout(HANG, server)
+            .await
+            .expect("server did not stop")
+            .unwrap();
+    }
 }
 
 #[tokio::test]

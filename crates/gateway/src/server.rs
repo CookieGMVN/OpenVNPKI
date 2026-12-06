@@ -1,7 +1,7 @@
 //! Gateway state, router assembly and the loopback listener.
 
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, RwLock};
 
 use axum::Router;
@@ -36,7 +36,6 @@ pub(crate) struct App {
     /// Held around the whole approval-and-sign sequence of one request, so
     /// only one dialog is open and one sign runs at a time.
     pub(crate) sign_lock: Arc<tokio::sync::Mutex<()>>,
-    pub(crate) next_id: Arc<AtomicU64>,
     /// Held while a Connect prompt is open, so at most one is shown at a time.
     pub(crate) connect_lock: Arc<tokio::sync::Mutex<()>>,
     /// The listening port when known (set by [`serve`]); checked against the
@@ -96,7 +95,6 @@ fn build(state: GatewayState, bound_port: Option<u16>, stopping: watch::Receiver
     let app = App {
         state,
         sign_lock: Arc::new(tokio::sync::Mutex::new(())),
-        next_id: Arc::new(AtomicU64::new(1)),
         connect_lock: Arc::new(tokio::sync::Mutex::new(())),
         bound_port,
         stopping,
