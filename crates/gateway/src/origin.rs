@@ -2,7 +2,9 @@
 //! headers only to allowed origins; an unknown origin is either asked about
 //! or blocked. `/v1/status` is readable by any origin a preflight would pass.
 
+use std::collections::HashMap;
 use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
 use axum::extract::{Request, State};
 use axum::http::header::{
@@ -32,6 +34,30 @@ pub(crate) struct RequestOrigin(pub(crate) String);
 pub(crate) struct Gate {
     pub(crate) app: App,
     pub(crate) action: Action,
+}
+
+/// A blocked origin is logged at most once per this window.
+const BLOCKED_LOG_WINDOW: Duration = Duration::from_secs(60);
+
+/// Coalesces Blocked log entries: a blocked site that keeps calling leaves
+/// one entry a minute, not one per request.
+#[derive(Default)]
+pub(crate) struct BlockedLog {
+    /// Origins logged within the window, and when.
+    last: HashMap<String, Instant>,
+}
+
+impl BlockedLog {
+    /// True if a refusal of `origin` at `now` should be logged; records it.
+    fn should_log(&mut self, origin: &str, now: Instant) -> bool {
+        self.last
+            .retain(|_, at| now.saturating_duration_since(*at) < BLOCKED_LOG_WINDOW);
+        if self.last.contains_key(origin) {
+            return false;
+        }
+        self.last.insert(origin.to_owned(), now);
+        true
+    }
 }
 
 /// The raw `Origin` header (echoed back in ACAO, as the browser compares it
@@ -176,6 +202,7 @@ pub(crate) async fn gate(State(gate): State<Gate>, mut req: Request, next: Next)
         return ApiError::ORIGIN_NOT_ALLOWED.into_response();
     };
     if !admit(app, &norm).await {
+        // Refreshes the attempt time on every request, logged or not.
         app.state.sites.write().expect("sites lock").block(
             &norm,
             None,
@@ -186,7 +213,14 @@ pub(crate) async fn gate(State(gate): State<Gate>, mut req: Request, next: Next)
             .lock()
             .expect("policy lock")
             .revoke_origin(&norm);
-        app.record(&norm, gate.action, None, None, Outcome::Blocked);
+        let log = app
+            .blocked_log
+            .lock()
+            .expect("blocked log lock")
+            .should_log(&norm, Instant::now());
+        if log {
+            app.record(&norm, gate.action, None, None, Outcome::Blocked);
+        }
         return ApiError::ORIGIN_NOT_ALLOWED.into_response();
     }
     req.extensions_mut().insert(RequestOrigin(norm));
@@ -253,4 +287,25 @@ async fn ask_user(app: &App, origin: &str) -> bool {
         }))
         .await;
     sent.is_ok() && rx.await.unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    #[test]
+    fn blocked_log_coalesces_per_origin_per_minute() {
+        let mut log = BlockedLog::default();
+        let t0 = Instant::now();
+        assert!(log.should_log("https://a.example", t0));
+        assert!(!log.should_log("https://a.example", t0 + Duration::from_secs(30)));
+        assert!(log.should_log("https://b.example", t0 + Duration::from_secs(30)));
+        assert!(!log.should_log("https://a.example", t0 + Duration::from_secs(59)));
+        assert!(log.should_log("https://a.example", t0 + Duration::from_secs(61)));
+        // Old origins are forgotten, so the map does not grow without bound.
+        assert!(log.should_log("https://c.example", t0 + Duration::from_secs(200)));
+        assert_eq!(log.last.len(), 1);
+    }
 }

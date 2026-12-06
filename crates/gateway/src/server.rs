@@ -14,7 +14,24 @@ use tokio::task::JoinHandle;
 
 use crate::backend::TokenBackend;
 use crate::events::GatewayEvent;
+use crate::origin::BlockedLog;
 use crate::policy::SessionPolicy;
+
+/// Site-written text kept in a log entry (document name, certificate label)
+/// is cut to this many characters.
+pub(crate) const LOG_TEXT_CHARS: usize = 256;
+
+/// `text` cut to [`LOG_TEXT_CHARS`] characters, ending in "…" if it was cut.
+fn cap_log_text(text: Option<String>) -> Option<String> {
+    text.map(|t| match t.char_indices().nth(LOG_TEXT_CHARS) {
+        None => t,
+        Some(_) => {
+            let mut cut: String = t.chars().take(LOG_TEXT_CHARS - 1).collect();
+            cut.push('…');
+            cut
+        }
+    })
+}
 
 /// Everything the gateway shares with the app. The std locks are never held
 /// across an `.await`, so the UI thread can take them synchronously.
@@ -43,12 +60,30 @@ pub(crate) struct App {
     pub(crate) bound_port: Option<u16>,
     /// Turns true when the server is shutting down (see [`serve_with_shutdown`]).
     pub(crate) stopping: watch::Receiver<bool>,
+    /// When each blocked origin was last logged (see [`BlockedLog`]).
+    pub(crate) blocked_log: Arc<Mutex<BlockedLog>>,
 }
 
 impl App {
+    pub(crate) fn new(
+        state: GatewayState,
+        bound_port: Option<u16>,
+        stopping: watch::Receiver<bool>,
+    ) -> App {
+        App {
+            state,
+            sign_lock: Arc::new(tokio::sync::Mutex::new(())),
+            connect_lock: Arc::new(tokio::sync::Mutex::new(())),
+            bound_port,
+            stopping,
+            blocked_log: Arc::new(Mutex::new(BlockedLog::default())),
+        }
+    }
+
     /// Appends to the request log and tells the app. Synchronous (the event is
     /// sent with `try_send`) so it can run from a drop guard; a full channel
-    /// only loses the UI refresh, the log file still has the entry.
+    /// only loses the UI refresh, the log file still has the entry. The
+    /// site-written `document` and `cert_label` are capped first.
     pub(crate) fn record(
         &self,
         origin: &str,
@@ -61,8 +96,8 @@ impl App {
             at: OffsetDateTime::now_utc(),
             origin: origin.to_string(),
             action,
-            document,
-            cert_label,
+            document: cap_log_text(document),
+            cert_label: cap_log_text(cert_label),
             outcome,
         };
         // A failed write must not fail the request; the event still goes out.
@@ -92,14 +127,7 @@ pub fn router(state: GatewayState) -> Router {
 }
 
 fn build(state: GatewayState, bound_port: Option<u16>, stopping: watch::Receiver<bool>) -> Router {
-    let app = App {
-        state,
-        sign_lock: Arc::new(tokio::sync::Mutex::new(())),
-        connect_lock: Arc::new(tokio::sync::Mutex::new(())),
-        bound_port,
-        stopping,
-    };
-    crate::routes::build(app)
+    crate::routes::build(App::new(state, bound_port, stopping))
 }
 
 /// How many ports after `first_port` to try.
@@ -161,4 +189,71 @@ async fn serve_until(
         }
     }
     Err(last_err.unwrap_or_else(|| std::io::Error::other("no port available")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cap_log_text_keeps_short_text_and_cuts_long_on_char_boundary() {
+        assert_eq!(cap_log_text(Some("hd.xml".into())), Some("hd.xml".into()));
+        assert_eq!(cap_log_text(None), None);
+        let exact = "ạ".repeat(LOG_TEXT_CHARS);
+        assert_eq!(cap_log_text(Some(exact.clone())), Some(exact));
+        let long = cap_log_text(Some("ạ".repeat(LOG_TEXT_CHARS + 1))).unwrap();
+        assert_eq!(long.chars().count(), LOG_TEXT_CHARS);
+        assert!(long.ends_with('…'));
+    }
+
+    #[test]
+    fn record_caps_document_and_cert_label() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, _rx) = mpsc::channel(4);
+        let state = GatewayState {
+            backend: Arc::new(NoTokens),
+            sites: Arc::new(RwLock::new(Sites::default())),
+            ask_unknown: Arc::new(AtomicBool::new(true)),
+            remember_mode: Arc::new(RwLock::new(RememberPin::Never)),
+            policy: Arc::new(Mutex::new(crate::policy::SessionPolicy::new(Arc::new(
+                crate::policy::SystemClock,
+            )))),
+            events: tx,
+            log: Arc::new(Mutex::new(
+                RequestLog::open(&dir.path().join("requests.jsonl")).unwrap(),
+            )),
+        };
+        let (_, stopping) = watch::channel(false);
+        let app = App::new(state.clone(), None, stopping);
+        let long = "x".repeat(10_000);
+        app.record(
+            "https://a.vn",
+            Action::Sign,
+            Some(long.clone()),
+            Some(long),
+            Outcome::Denied,
+        );
+        let e = &state.log.lock().unwrap().recent(1)[0];
+        assert_eq!(e.document.as_ref().unwrap().chars().count(), LOG_TEXT_CHARS);
+        assert_eq!(
+            e.cert_label.as_ref().unwrap().chars().count(),
+            LOG_TEXT_CHARS
+        );
+    }
+
+    struct NoTokens;
+    impl TokenBackend for NoTokens {
+        fn tokens(&self) -> Vec<ovnp_core::TokenInfo> {
+            Vec::new()
+        }
+        fn sign(
+            &self,
+            _: &ovnp_core::CertId,
+            _: ovnp_core::DigestAlg,
+            _: &[u8],
+            _: &str,
+        ) -> Result<ovnp_core::SignResult, ovnp_core::OvnpError> {
+            Err(ovnp_core::OvnpError::NoSuchCert)
+        }
+    }
 }

@@ -405,6 +405,44 @@ async fn unknown_origin_blocked_when_ask_off() {
     assert!(matches!(&events[0], GatewayEvent::Logged(e) if e.outcome == Outcome::Blocked));
 }
 
+/// A blocked site that keeps calling leaves at most one log line a minute,
+/// not one per request; the attempt time still follows every request.
+#[tokio::test]
+async fn blocked_attempts_are_logged_once_per_minute() {
+    let mut h = harness(FakeBackend::new());
+    let evil = "https://evil.example";
+    let epoch = time::OffsetDateTime::UNIX_EPOCH;
+    h.state.sites.write().unwrap().block(evil, None, epoch);
+    for _ in 0..5 {
+        let (status, _, _) = call(h.app.clone(), get("/v1/certificates", Some(evil))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+    h.state.sites.write().unwrap().blocked[0].last_attempt = epoch;
+    let (status, _, _) = call(h.app.clone(), sign_req(evil, &sign_body(&[7; 32]))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(
+        h.state.sites.read().unwrap().blocked[0].last_attempt > epoch,
+        "a coalesced attempt still refreshes the attempt time"
+    );
+    assert_eq!(h.outcomes(), vec![Outcome::Blocked]);
+    let logged = h
+        .drain()
+        .into_iter()
+        .filter(|e| matches!(e, GatewayEvent::Logged(_)))
+        .count();
+    assert_eq!(logged, 1);
+
+    // Another origin gets its own line.
+    h.state.ask_unknown.store(false, Ordering::SeqCst);
+    let (status, _, _) = call(
+        h.app.clone(),
+        get("/v1/certificates", Some("https://other.example")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(h.outcomes(), vec![Outcome::Blocked, Outcome::Blocked]);
+}
+
 #[tokio::test]
 async fn missing_or_null_origin_is_rejected() {
     let h = harness(FakeBackend::new());
@@ -551,7 +589,8 @@ async fn concurrent_unknown_origin_requests_share_a_refusal() {
             .iter()
             .any(|e| matches!(e, GatewayEvent::Connect(_)))
     );
-    assert_eq!(h.outcomes(), vec![Outcome::Blocked, Outcome::Blocked]);
+    // Both refusals fall in one minute: logged once.
+    assert_eq!(h.outcomes(), vec![Outcome::Blocked]);
 }
 
 #[tokio::test]
@@ -698,6 +737,25 @@ async fn sign_rejects_bad_digest() {
 
     assert!(h.drain().is_empty(), "approver must never be called");
     assert_eq!(h.backend.signs.load(Ordering::SeqCst), 0);
+}
+
+/// Site-written text in the log is capped, so an allowed site cannot fill
+/// the log (and the in-app list) with 64 KiB document names.
+#[tokio::test]
+async fn log_caps_site_written_document_name() {
+    let h = harness(FakeBackend::new());
+    let mut body = sign_body(&[7; 32]);
+    body["certId"] = json!("no-such-cert");
+    body["document"]["name"] = json!("ạ".repeat(1000));
+    let (status, _, resp) = call(h.app.clone(), sign_req(ALLOWED, &body)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(resp["error"], "no_such_certificate");
+    let log = h.log();
+    assert_eq!(log.len(), 1);
+    let doc = log[0].document.as_deref().unwrap();
+    assert_eq!(doc.chars().count(), 256, "{doc}");
+    assert!(doc.ends_with('…'), "{doc}");
+    assert!(doc.starts_with("ạạạ"));
 }
 
 #[tokio::test]

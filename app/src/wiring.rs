@@ -20,6 +20,8 @@ use crate::notify::{self, Notifier};
 pub const EVENTS_CAPACITY: usize = 32;
 /// Request-log retention.
 const LOG_KEEP_DAYS: i64 = 90;
+/// How often the running app prunes the request log.
+const LOG_PRUNE_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 /// How often the token worker looks for plugged and unplugged tokens.
 const TOKEN_POLL: Duration = Duration::from_secs(2);
 /// How long Resume waits for the paused server to let go of its port.
@@ -235,11 +237,11 @@ pub fn start_runtime(store: &Store, egui_ctx: egui::Context) -> Runtime {
 
     let (ui_tx, events) = mpsc::channel(EVENTS_CAPACITY);
     let log = match RequestLog::open(&store.dir().join("requests.jsonl")) {
-        Ok(mut log) => {
-            if let Err(e) = log.prune(OffsetDateTime::now_utc(), LOG_KEEP_DAYS) {
-                eprintln!("ovnp: could not prune the request log: {e}");
-            }
-            Some(Arc::new(Mutex::new(log)))
+        Ok(log) => {
+            let log = Arc::new(Mutex::new(log));
+            prune_log(&log);
+            spawn_log_pruner(&log, LOG_PRUNE_EVERY);
+            Some(log)
         }
         Err(e) => {
             eprintln!("ovnp: cannot open the request log, gateway not started: {e}");
@@ -287,6 +289,32 @@ pub fn start_runtime(store: &Store, egui_ctx: egui::Context) -> Runtime {
         notifier: notify::system_notifier(),
         launch_agents: crate::login_item::launch_agents_dir(),
         _lock_watch: lock_watch,
+    }
+}
+
+/// Drops request-log entries older than [`LOG_KEEP_DAYS`].
+fn prune_log(log: &Mutex<RequestLog>) {
+    let mut log = log.lock().unwrap_or_else(|e| e.into_inner());
+    if let Err(e) = log.prune(OffsetDateTime::now_utc(), LOG_KEEP_DAYS) {
+        eprintln!("ovnp: could not prune the request log: {e}");
+    }
+}
+
+/// Prunes `log` every `every` for as long as it exists, so old entries go
+/// even when the app runs for weeks without a restart.
+fn spawn_log_pruner(log: &Arc<Mutex<RequestLog>>, every: Duration) {
+    let log = Arc::downgrade(log);
+    let spawned = std::thread::Builder::new()
+        .name("ovnp-log-prune".into())
+        .spawn(move || {
+            loop {
+                std::thread::sleep(every);
+                let Some(log) = log.upgrade() else { break };
+                prune_log(&log);
+            }
+        });
+    if let Err(e) = spawned {
+        eprintln!("ovnp: cannot prune the request log while running: {e}");
     }
 }
 
@@ -546,5 +574,43 @@ mod tests {
         drop(observer);
         other.post_workspace_sleep();
         assert_eq!(calls.load(Ordering::SeqCst), 2, "removed on drop");
+    }
+}
+
+#[cfg(test)]
+mod prune_tests {
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use ovnp_core::{Action, LogEntry, Outcome};
+    use ovnp_store::RequestLog;
+    use time::OffsetDateTime;
+
+    use super::spawn_log_pruner;
+
+    #[test]
+    fn running_app_prunes_old_log_entries_periodically() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = Arc::new(Mutex::new(
+            RequestLog::open(&dir.path().join("requests.jsonl")).unwrap(),
+        ));
+        spawn_log_pruner(&log, Duration::from_millis(20));
+        // Appended after the pruner started, as if it aged while running.
+        let old = LogEntry {
+            at: OffsetDateTime::now_utc() - time::Duration::days(91),
+            origin: "https://a.vn".into(),
+            action: Action::Sign,
+            document: None,
+            cert_label: None,
+            outcome: Outcome::Denied,
+        };
+        log.lock().unwrap().append(&old).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !log.lock().unwrap().recent(10).is_empty() {
+            assert!(Instant::now() < deadline, "old entry never pruned");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let reopened = RequestLog::open(&dir.path().join("requests.jsonl")).unwrap();
+        assert!(reopened.recent(10).is_empty());
     }
 }

@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -7,26 +8,39 @@ use time::{Duration, OffsetDateTime};
 
 use crate::{StoreError, atomic_write};
 
-/// JSON-Lines request log. Entries are kept in memory in file order.
+/// How many of the newest entries are kept in memory for the app's lists.
+/// The file keeps every entry until it is pruned.
+pub const MEMORY_ENTRIES: usize = 5000;
+
+/// JSON-Lines request log. The newest [`MEMORY_ENTRIES`] entries are kept
+/// in memory, in file order.
 pub struct RequestLog {
     path: PathBuf,
-    entries: Vec<LogEntry>,
+    entries: VecDeque<LogEntry>,
+    memory_entries: usize,
+}
+
+/// Every entry in the file at `path` that parses; none if it is missing.
+fn read_entries(path: &Path) -> Result<Vec<LogEntry>, StoreError> {
+    match fs::read(path) {
+        // Bytes, not a String: a torn write may leave invalid UTF-8.
+        Ok(bytes) => Ok(bytes
+            .split(|&b| b == b'\n')
+            .filter_map(|l| serde_json::from_slice::<LogEntry>(l).ok())
+            .collect()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e.into()),
+    }
 }
 
 impl RequestLog {
     pub fn open(path: &Path) -> Result<RequestLog, StoreError> {
-        let entries = match fs::read(path) {
-            // Bytes, not a String: a torn write may leave invalid UTF-8.
-            Ok(bytes) => bytes
-                .split(|&b| b == b'\n')
-                .filter_map(|l| serde_json::from_slice::<LogEntry>(l).ok())
-                .collect(),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(e) => return Err(e.into()),
-        };
+        let all = read_entries(path)?;
+        let skip = all.len().saturating_sub(MEMORY_ENTRIES);
         Ok(RequestLog {
             path: path.to_path_buf(),
-            entries,
+            entries: all.into_iter().skip(skip).collect(),
+            memory_entries: MEMORY_ENTRIES,
         })
     }
 
@@ -41,7 +55,10 @@ impl RequestLog {
             .append(true)
             .open(&self.path)?;
         f.write_all(&line)?;
-        self.entries.push(e.clone());
+        self.entries.push_back(e.clone());
+        while self.entries.len() > self.memory_entries {
+            self.entries.pop_front();
+        }
         Ok(())
     }
 
@@ -50,11 +67,16 @@ impl RequestLog {
         self.entries.iter().rev().take(limit).cloned().collect()
     }
 
-    /// Drops entries older than `keep_days`; returns how many were removed.
+    /// Drops entries older than `keep_days` from the file and from memory;
+    /// returns how many were removed from the file. Reads the whole file,
+    /// since older entries may no longer be in memory.
     pub fn prune(&mut self, now: OffsetDateTime, keep_days: i64) -> Result<usize, StoreError> {
         let cutoff = now - Duration::days(keep_days);
-        let kept: Vec<&LogEntry> = self.entries.iter().filter(|e| e.at >= cutoff).collect();
-        let removed = self.entries.len() - kept.len();
+        self.entries.retain(|e| e.at >= cutoff);
+        let all = read_entries(&self.path)?;
+        let total = all.len();
+        let kept: Vec<LogEntry> = all.into_iter().filter(|e| e.at >= cutoff).collect();
+        let removed = total - kept.len();
         if removed == 0 {
             return Ok(0);
         }
@@ -64,7 +86,6 @@ impl RequestLog {
             bytes.push(b'\n');
         }
         atomic_write(&self.path, &bytes)?;
-        self.entries.retain(|e| e.at >= cutoff);
         Ok(removed)
     }
 }
@@ -97,6 +118,54 @@ mod tests {
         assert_eq!(log.recent(10).len(), 1);
         let reopened = RequestLog::open(&p).unwrap();
         assert_eq!(reopened.recent(10).len(), 1);
+    }
+
+    /// Only the newest entries stay in memory; the file keeps them all.
+    #[test]
+    fn log_keeps_newest_entries_in_memory() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("requests.jsonl");
+        let t = OffsetDateTime::UNIX_EPOCH + Duration::days(20000);
+        let mut log = RequestLog::open(&p).unwrap();
+        let total = MEMORY_ENTRIES + 3;
+        for i in 0..total {
+            log.append(&entry(t + Duration::seconds(i as i64))).unwrap();
+        }
+        let recent = log.recent(usize::MAX);
+        assert_eq!(recent.len(), MEMORY_ENTRIES);
+        assert_eq!(recent[0].at, t + Duration::seconds(total as i64 - 1));
+        assert_eq!(
+            recent.last().unwrap().at,
+            t + Duration::seconds(3),
+            "the oldest three left memory"
+        );
+        let reopened = RequestLog::open(&p).unwrap();
+        assert_eq!(reopened.recent(usize::MAX).len(), MEMORY_ENTRIES);
+        let lines = fs::read(&p)
+            .unwrap()
+            .split(|&b| b == b'\n')
+            .filter(|l| !l.is_empty())
+            .count();
+        assert_eq!(lines, total);
+    }
+
+    /// Pruning works on the file, not on the in-memory window: entries that
+    /// left memory but are younger than the cut-off stay on disk.
+    #[test]
+    fn prune_keeps_recent_entries_that_left_memory() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("requests.jsonl");
+        let now = OffsetDateTime::UNIX_EPOCH + Duration::days(20000);
+        let mut log = RequestLog::open(&p).unwrap();
+        log.memory_entries = 2;
+        for days in [91, 10, 1, 0] {
+            log.append(&entry(now - Duration::days(days))).unwrap();
+        }
+        assert_eq!(log.recent(10).len(), 2);
+        assert_eq!(log.prune(now, 90).unwrap(), 1);
+        assert_eq!(log.recent(10).len(), 2);
+        let reopened = RequestLog::open(&p).unwrap();
+        assert_eq!(reopened.recent(10).len(), 3);
     }
 
     #[test]
