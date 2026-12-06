@@ -9,7 +9,7 @@ use ovnp_core::{Action, LogEntry, Outcome};
 use ovnp_store::{RememberPin, RequestLog, Sites};
 use time::OffsetDateTime;
 use tokio::net::TcpListener;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::backend::TokenBackend;
@@ -42,6 +42,8 @@ pub(crate) struct App {
     /// The listening port when known (set by [`serve`]); checked against the
     /// `Host` header. `None` accepts any port on a loopback host name.
     pub(crate) bound_port: Option<u16>,
+    /// Turns true when the server is shutting down (see [`serve_with_shutdown`]).
+    pub(crate) stopping: watch::Receiver<bool>,
 }
 
 impl App {
@@ -73,19 +75,31 @@ impl App {
     pub(crate) fn notify(&self, event: GatewayEvent) {
         let _ = self.state.events.try_send(event);
     }
+
+    /// Resolves once the server starts shutting down; never, for a router
+    /// that is not being served with a shutdown signal.
+    pub(crate) async fn stopped(&self) {
+        let mut rx = self.stopping.clone();
+        if rx.wait_for(|stopping| *stopping).await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
 }
 
 pub fn router(state: GatewayState) -> Router {
-    build(state, None)
+    // The sender is dropped at once: such a router never stops by itself.
+    let (_, stopping) = watch::channel(false);
+    build(state, None, stopping)
 }
 
-fn build(state: GatewayState, bound_port: Option<u16>) -> Router {
+fn build(state: GatewayState, bound_port: Option<u16>, stopping: watch::Receiver<bool>) -> Router {
     let app = App {
         state,
         sign_lock: Arc::new(tokio::sync::Mutex::new(())),
         next_id: Arc::new(AtomicU64::new(1)),
         connect_lock: Arc::new(tokio::sync::Mutex::new(())),
         bound_port,
+        stopping,
     };
     crate::routes::build(app)
 }
@@ -99,6 +113,30 @@ pub async fn serve(
     state: GatewayState,
     first_port: u16,
 ) -> std::io::Result<(SocketAddr, JoinHandle<()>)> {
+    serve_until(state, first_port, std::future::pending()).await
+}
+
+/// Like [`serve`], but stops when `shutdown` fires (or its sender is
+/// dropped). The listener closes at once; requests still in flight end as
+/// `cancelled` (a waiting dialog is withdrawn, an unanswered Connect prompt
+/// blocks nothing), and the returned task finishes when the last connection
+/// has closed.
+pub async fn serve_with_shutdown(
+    state: GatewayState,
+    first_port: u16,
+    shutdown: oneshot::Receiver<()>,
+) -> std::io::Result<(SocketAddr, JoinHandle<()>)> {
+    serve_until(state, first_port, async {
+        let _ = shutdown.await;
+    })
+    .await
+}
+
+async fn serve_until(
+    state: GatewayState,
+    first_port: u16,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> std::io::Result<(SocketAddr, JoinHandle<()>)> {
     let mut last_err = None;
     for offset in 0..PORT_ATTEMPTS {
         let Some(port) = first_port.checked_add(offset) else {
@@ -107,10 +145,17 @@ pub async fn serve(
         match TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await {
             Ok(listener) => {
                 let addr = listener.local_addr()?;
-                let app = build(state, Some(addr.port()));
+                let (stop_tx, stopping) = watch::channel(false);
+                let app = build(state, Some(addr.port()), stopping);
+                let signal = async move {
+                    shutdown.await;
+                    let _ = stop_tx.send(true);
+                };
                 let handle = tokio::spawn(async move {
-                    // `serve` only returns on a listener error; nothing to do then.
-                    let _ = axum::serve(listener, app).await;
+                    // Only returns on a listener error or after shutdown.
+                    let _ = axum::serve(listener, app)
+                        .with_graceful_shutdown(signal)
+                        .await;
                 });
                 return Ok((addr, handle));
             }

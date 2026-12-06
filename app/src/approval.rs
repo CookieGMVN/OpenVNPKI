@@ -42,10 +42,10 @@ const SUBMIT_TIMEOUT: Duration = Duration::from_secs(90);
 /// app must not land in the PIN field (or press Enter on it).
 pub const INPUT_GUARD: Duration = Duration::from_millis(750);
 
-/// Silent grants stay off until every silent signature raises a system
-/// notification (protocol §9.3.3).
-// TODO(Task 9): re-enable once notify_silent exists.
-const SILENT_GRANTS_ENABLED: bool = false;
+/// Silent grants are offered: every silent signature raises a system
+/// notification (protocol §9.3.3, `notify::notify_silent`), with a toast and
+/// a raised window when the notification cannot be shown.
+const SILENT_GRANTS_ENABLED: bool = true;
 
 fn empty_pin() -> Zeroizing<String> {
     Zeroizing::new(String::with_capacity(PIN_CAPACITY))
@@ -62,6 +62,8 @@ pub struct PendingApproval {
     pub remember: bool,
     /// "Don't ask again for this site for 10 minutes".
     pub silent: bool,
+    /// The site is set to "Ask every time" (Allowed sites): no silent grant.
+    pub site_asks_every_time: bool,
     /// The gateway's error code from the previous try (`"pin_incorrect"`).
     pub error: Option<String>,
     pub arrived: Instant,
@@ -81,6 +83,7 @@ impl fmt::Debug for PendingApproval {
             .field("cert_choice", &self.cert_choice)
             .field("remember", &self.remember)
             .field("silent", &self.silent)
+            .field("site_asks_every_time", &self.site_asks_every_time)
             .field("error", &self.error)
             .field("submitted", &self.submitted.is_some())
             .finish()
@@ -96,6 +99,7 @@ impl PendingApproval {
             pin: empty_pin(),
             remember: remember_mode != RememberPin::Never,
             silent: false,
+            site_asks_every_time: false,
             arrived: Instant::now(),
             submitted: None,
             autofocus_at: None,
@@ -455,9 +459,9 @@ pub fn modal_frame(pal: &Palette) -> Frame {
 }
 
 /// The dialog's width, from the canvas (`SignRequest.dc.html`: 440 px).
-const DIALOG_WIDTH: f32 = 440.0;
+pub(crate) const DIALOG_WIDTH: f32 = 440.0;
 /// The width inside the 16 px side padding of the body and footer.
-const CONTENT_WIDTH: f32 = DIALOG_WIDTH - 32.0;
+pub(crate) const CONTENT_WIDTH: f32 = DIALOG_WIDTH - 32.0;
 const LABEL_COLUMN: f32 = 96.0;
 const COLUMN_GAP: f32 = 12.0;
 /// The width of the value column next to the labels.
@@ -465,7 +469,7 @@ const VALUE_WIDTH: f32 = CONTENT_WIDTH - LABEL_COLUMN - COLUMN_GAP;
 
 /// Pins `ui` to exactly `width`. `Ui::set_width` only sets a minimum, so
 /// long text would otherwise widen the dialog.
-fn fix_width(ui: &mut Ui, width: f32) {
+pub(crate) fn fix_width(ui: &mut Ui, width: f32) {
     ui.set_min_width(width);
     ui.set_max_width(width);
 }
@@ -502,7 +506,7 @@ fn elide_start(ui: &Ui, text: &str, font: &egui::FontId, max_width: f32) -> Stri
 }
 
 /// The dialog's title strip: 8 × 14 padding and a rule under it.
-fn title_strip(ui: &mut Ui, title: &str, pal: &Palette) {
+pub(crate) fn title_strip(ui: &mut Ui, title: &str, pal: &Palette) {
     Frame::new()
         .inner_margin(Margin::symmetric(14, 8))
         .show(ui, |ui| {
@@ -776,7 +780,8 @@ pub fn approval_modal(
                         });
                     }
 
-                    let silent_possible = SILENT_GRANTS_ENABLED && p.remember;
+                    let silent_possible =
+                        SILENT_GRANTS_ENABLED && p.remember && !p.site_asks_every_time;
                     ui.add_enabled_ui(silent_possible && !busy, |ui| {
                         let mut silent = p.silent && silent_possible;
                         let r = ui.checkbox(
@@ -786,10 +791,10 @@ pub fn approval_modal(
                         if r.changed() {
                             p.silent = silent;
                         }
-                        if !SILENT_GRANTS_ENABLED {
-                            r.on_disabled_hover_text(t!("common.coming_later"));
-                        } else if !p.remember {
+                        if !p.remember {
                             r.on_disabled_hover_text(t!("sign.silent_needs_remember"));
+                        } else if p.site_asks_every_time {
+                            r.on_disabled_hover_text(t!("sign.silent_site_asks"));
                         }
                     });
 
@@ -846,7 +851,7 @@ fn approve(p: &mut PendingApproval) -> ApprovalDecision {
     ApprovalDecision::Approve {
         pin: std::mem::replace(&mut p.pin, empty_pin()),
         remember: p.remember,
-        silent_10min: SILENT_GRANTS_ENABLED && p.silent && p.remember,
+        silent_10min: SILENT_GRANTS_ENABLED && p.silent && p.remember && !p.site_asks_every_time,
     }
 }
 
@@ -1085,28 +1090,62 @@ pub mod tests {
         assert!(cb.accesskit_node().is_disabled());
     }
 
-    /// Silent grants stay off until Task 9 adds the notification for every
-    /// silent signature.
+    /// With Remember PIN on, the user may opt in to a 10-minute silent
+    /// grant; every silent signature is announced (see `app` tests).
     #[test]
-    fn silent_checkbox_disabled_in_this_build() {
+    fn silent_checkbox_enabled_with_remember_and_sent() {
         let _l = crate::test_locale("en");
         let dont_ask = t!("sign.dont_ask").into_owned();
         for mode in [RememberPin::FiveMinutes, RememberPin::UntilUnplug] {
-            let mut p = pending(PinState::Ok, mode);
-            p.silent = true; // even if it were set somehow
-            let mut h = harness(p);
+            let mut h = harness(pending(PinState::Ok, mode));
             let cb = h.get_by_role_and_label(Role::CheckBox, &dont_ask);
-            assert!(cb.accesskit_node().is_disabled(), "{mode:?}");
+            assert!(!cb.accesskit_node().is_disabled(), "{mode:?}");
+            cb.click();
+            h.run_steps(2);
+            assert!(h.state().silent, "{mode:?}");
             h.state_mut().pin.push('1');
             match approve(h.state_mut()) {
                 ApprovalDecision::Approve {
                     remember,
                     silent_10min,
                     ..
-                } => assert!(remember && !silent_10min, "{mode:?}"),
+                } => assert!(remember && silent_10min, "{mode:?}"),
                 ApprovalDecision::Deny => panic!("expected Approve"),
             }
         }
+    }
+
+    #[test]
+    fn silent_never_sent_when_remember_off_or_site_asks_every_time() {
+        let _l = crate::test_locale("en");
+        let dont_ask = t!("sign.dont_ask").into_owned();
+        let mut p = pending(PinState::Ok, RememberPin::Never);
+        p.silent = true; // even if it were set somehow
+        p.pin.push('1');
+        assert!(matches!(
+            approve(&mut p),
+            ApprovalDecision::Approve {
+                remember: false,
+                silent_10min: false,
+                ..
+            }
+        ));
+
+        let mut p = pending(PinState::Ok, RememberPin::FiveMinutes);
+        p.site_asks_every_time = true;
+        p.silent = true;
+        let mut h = harness(p);
+        let cb = h.get_by_role_and_label(Role::CheckBox, &dont_ask);
+        assert!(cb.accesskit_node().is_disabled());
+        h.state_mut().pin.push('1');
+        assert!(matches!(
+            approve(h.state_mut()),
+            ApprovalDecision::Approve {
+                remember: true,
+                silent_10min: false,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -1213,8 +1252,7 @@ pub mod tests {
                 silent_10min,
             }) => {
                 assert_eq!(pin.as_str(), "1111");
-                // Silent grants are off in this build.
-                assert!(remember && !silent_10min);
+                assert!(remember && silent_10min);
             }
             other => panic!("expected Approve, got {other:?}"),
         }

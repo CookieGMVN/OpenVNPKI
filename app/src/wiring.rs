@@ -1,16 +1,20 @@
-//! Startup: the token worker, the gateway on its own tokio thread, and the
+//! Startup: the token worker, the gateway on its own tokio runtime, and the
 //! forwarders that wake the UI when something happens.
 
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use ovnp_gateway::{GatewayEvent, GatewayState, SessionPolicy, SystemClock};
-use ovnp_pkcs11::{TokenEvent, TokenHandle};
+use ovnp_pkcs11::{ModuleInfo, TokenEvent, TokenHandle};
 use ovnp_store::{RememberPin, RequestLog, Sites, Store};
 use time::OffsetDateTime;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
+
+use crate::notify::{self, Notifier};
 
 /// Capacity of the gateway → UI event channel.
 pub const EVENTS_CAPACITY: usize = 32;
@@ -18,12 +22,17 @@ pub const EVENTS_CAPACITY: usize = 32;
 const LOG_KEEP_DAYS: i64 = 90;
 /// How often the token worker looks for plugged and unplugged tokens.
 const TOKEN_POLL: Duration = Duration::from_secs(2);
+/// How long Resume waits for the paused server to let go of its port.
+const STOP_WAIT: Duration = Duration::from_secs(3);
+
+/// Hands a new module list to the token worker (a recorder in tests).
+pub type ModuleSink = Arc<dyn Fn(Vec<ModuleInfo>) + Send + Sync>;
 
 /// Everything the UI shares with the worker and the gateway.
 pub struct Runtime {
     pub tokens: TokenHandle,
-    /// Where the gateway listens; `None` if it could not start.
-    pub addr: Option<SocketAddr>,
+    /// The gateway; `None` if it could not be set up at all.
+    pub gateway: Option<Gateway>,
     pub events: mpsc::Receiver<GatewayEvent>,
     pub policy: Arc<Mutex<SessionPolicy>>,
     /// The gateway's live site lists. The UI saves them to the Store.
@@ -32,28 +41,179 @@ pub struct Runtime {
     pub ask_unknown: Arc<AtomicBool>,
     /// The request log, for the recent list and today's count.
     pub log: Option<Arc<Mutex<RequestLog>>>,
+    pub set_modules: ModuleSink,
+    pub notifier: Notifier,
+    /// Where the start-at-login LaunchAgent goes; `None` where unsupported.
+    pub launch_agents: Option<PathBuf>,
     /// Keeps the macOS sleep and lock observers registered.
     pub _lock_watch: LockWatch,
 }
 
+fn token_sink(tokens: &TokenHandle) -> ModuleSink {
+    let tokens = tokens.clone();
+    Arc::new(move |modules| tokens.set_modules(modules))
+}
+
 impl Runtime {
     /// A runtime with no gateway, for tests: the returned sender plays the
-    /// gateway's part.
+    /// gateway's part. Nothing here touches the real LaunchAgents folder or
+    /// shows a system notification.
     #[cfg(test)]
     pub fn detached(tokens: TokenHandle, sites: Sites) -> (Runtime, mpsc::Sender<GatewayEvent>) {
         let (tx, events) = mpsc::channel(EVENTS_CAPACITY);
         let rt = Runtime {
+            set_modules: token_sink(&tokens),
             tokens,
-            addr: None,
+            gateway: None,
             events,
             policy: Arc::new(Mutex::new(SessionPolicy::new(Arc::new(SystemClock)))),
             sites: Arc::new(RwLock::new(sites)),
             remember_mode: Arc::new(RwLock::new(RememberPin::Never)),
             ask_unknown: Arc::new(AtomicBool::new(true)),
             log: None,
+            notifier: Arc::new(|_, _| Ok(())),
+            launch_agents: None,
             _lock_watch: LockWatch::none(),
         };
         (rt, tx)
+    }
+
+    /// Like [`Runtime::detached`], but with a real gateway serving on a free
+    /// port, its log in `dir`.
+    #[cfg(test)]
+    pub fn with_gateway(tokens: TokenHandle, sites: Sites, dir: &std::path::Path) -> Runtime {
+        let (mut rt, _) = Runtime::detached(tokens, sites);
+        let log = Arc::new(Mutex::new(
+            RequestLog::open(&dir.join("requests.jsonl")).unwrap(),
+        ));
+        let (ui_tx, events) = mpsc::channel(EVENTS_CAPACITY);
+        let (gw_tx, gw_rx) = mpsc::channel(EVENTS_CAPACITY);
+        let state = GatewayState {
+            backend: Arc::new(rt.tokens.clone()),
+            sites: Arc::clone(&rt.sites),
+            ask_unknown: Arc::clone(&rt.ask_unknown),
+            remember_mode: Arc::clone(&rt.remember_mode),
+            policy: Arc::clone(&rt.policy),
+            events: gw_tx,
+            log: Arc::clone(&log),
+        };
+        let mut gw = Gateway::new(state, gw_rx, ui_tx, egui::Context::default()).unwrap();
+        gw.start(0).unwrap();
+        rt.gateway = Some(gw);
+        rt.events = events;
+        rt.log = Some(log);
+        rt
+    }
+}
+
+/// Whether the gateway is serving, paused by the user, or down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GatewayStatus {
+    Listening(SocketAddr),
+    Paused,
+    NotRunning,
+}
+
+struct Serving {
+    addr: SocketAddr,
+    stop: oneshot::Sender<()>,
+    task: JoinHandle<()>,
+}
+
+/// The loopback server on its own tokio runtime. It can be paused (the
+/// server stops, requests in flight end as cancelled) and resumed.
+pub struct Gateway {
+    /// Always `Some` until dropped.
+    rt: Option<tokio::runtime::Runtime>,
+    state: GatewayState,
+    serving: Option<Serving>,
+    /// A paused server that may still be closing its last connections.
+    stopping: Option<JoinHandle<()>>,
+    paused: bool,
+}
+
+impl Gateway {
+    /// Builds the runtime and the event forwarder, which wakes the UI after
+    /// each event, even while the window is hidden. Does not listen yet.
+    pub fn new(
+        state: GatewayState,
+        mut gw_rx: mpsc::Receiver<GatewayEvent>,
+        ui_tx: mpsc::Sender<GatewayEvent>,
+        ctx: egui::Context,
+    ) -> std::io::Result<Gateway> {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("ovnp-gateway")
+            .enable_all()
+            .build()?;
+        rt.spawn(async move {
+            while let Some(event) = gw_rx.recv().await {
+                if ui_tx.send(event).await.is_err() {
+                    break; // the UI is gone
+                }
+                ctx.request_repaint();
+            }
+        });
+        Ok(Gateway {
+            rt: Some(rt),
+            state,
+            serving: None,
+            stopping: None,
+            paused: false,
+        })
+    }
+
+    fn rt(&self) -> &tokio::runtime::Runtime {
+        self.rt.as_ref().expect("gateway runtime")
+    }
+
+    pub fn status(&self) -> GatewayStatus {
+        match (&self.serving, self.paused) {
+            (Some(s), _) => GatewayStatus::Listening(s.addr),
+            (None, true) => GatewayStatus::Paused,
+            (None, false) => GatewayStatus::NotRunning,
+        }
+    }
+
+    /// Listens on the first free port from `port` (see `ovnp_gateway::serve`).
+    /// Waits briefly for a paused server to release its port first.
+    pub fn start(&mut self, port: u16) -> std::io::Result<SocketAddr> {
+        if let Some(s) = &self.serving {
+            return Ok(s.addr);
+        }
+        if let Some(task) = self.stopping.take() {
+            let _ = self
+                .rt()
+                .block_on(async { tokio::time::timeout(STOP_WAIT, task).await });
+        }
+        let (stop, stop_rx) = oneshot::channel();
+        let state = self.state.clone();
+        let (addr, task) = self
+            .rt()
+            .block_on(ovnp_gateway::serve_with_shutdown(state, port, stop_rx))?;
+        self.serving = Some(Serving { addr, stop, task });
+        self.paused = false;
+        Ok(addr)
+    }
+
+    /// Stops listening. Requests in flight, including those waiting in a
+    /// dialog, end as cancelled; nothing waits on the UI.
+    pub fn pause(&mut self) {
+        if let Some(s) = self.serving.take() {
+            let _ = s.stop.send(());
+            self.stopping = Some(s.task);
+        }
+        self.paused = true;
+    }
+}
+
+impl Drop for Gateway {
+    /// Does not wait for a sign stuck in a token driver: quitting must not
+    /// hang on it.
+    fn drop(&mut self) {
+        if let Some(rt) = self.rt.take() {
+            rt.shutdown_background();
+        }
     }
 }
 
@@ -87,7 +247,7 @@ pub fn start_runtime(store: &Store, egui_ctx: egui::Context) -> Runtime {
         }
     };
 
-    let addr = log.as_ref().and_then(|log| {
+    let gateway = log.as_ref().and_then(|log| {
         let (gw_tx, gw_rx) = mpsc::channel(EVENTS_CAPACITY);
         let state = GatewayState {
             backend: Arc::new(tokens.clone()),
@@ -98,74 +258,36 @@ pub fn start_runtime(store: &Store, egui_ctx: egui::Context) -> Runtime {
             events: gw_tx,
             log: Arc::clone(log),
         };
-        spawn_gateway(state, settings.port, gw_rx, ui_tx, egui_ctx)
+        let mut gw = match Gateway::new(state, gw_rx, ui_tx, egui_ctx) {
+            Ok(gw) => gw,
+            Err(e) => {
+                eprintln!("ovnp: cannot start the gateway runtime: {e}");
+                return None;
+            }
+        };
+        if let Err(e) = gw.start(settings.port) {
+            eprintln!(
+                "ovnp: gateway could not listen on ports {}+: {e}",
+                settings.port
+            );
+        }
+        Some(gw)
     });
 
     Runtime {
+        set_modules: token_sink(&tokens),
         tokens,
-        addr,
+        gateway,
         events,
         policy,
         sites,
         remember_mode,
         ask_unknown,
         log,
+        notifier: notify::system_notifier(),
+        launch_agents: crate::login_item::launch_agents_dir(),
         _lock_watch: lock_watch,
     }
-}
-
-/// Runs the gateway on the `ovnp-gateway` thread and waits until it is
-/// listening (or has failed). Events pass through a forwarder that wakes
-/// the UI after each one, even while the window is hidden.
-fn spawn_gateway(
-    state: GatewayState,
-    port: u16,
-    mut gw_rx: mpsc::Receiver<GatewayEvent>,
-    ui_tx: mpsc::Sender<GatewayEvent>,
-    ctx: egui::Context,
-) -> Option<SocketAddr> {
-    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
-    let spawned = std::thread::Builder::new()
-        .name("ovnp-gateway".into())
-        .spawn(move || {
-            let rt = match tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
-                .enable_all()
-                .build()
-            {
-                Ok(rt) => rt,
-                Err(e) => {
-                    eprintln!("ovnp: cannot start the gateway runtime: {e}");
-                    let _ = ready_tx.send(None);
-                    return;
-                }
-            };
-            rt.block_on(async move {
-                tokio::spawn(async move {
-                    while let Some(event) = gw_rx.recv().await {
-                        if ui_tx.send(event).await.is_err() {
-                            break; // the UI is gone
-                        }
-                        ctx.request_repaint();
-                    }
-                });
-                match ovnp_gateway::serve(state, port).await {
-                    Ok((addr, server)) => {
-                        let _ = ready_tx.send(Some(addr));
-                        let _ = server.await;
-                    }
-                    Err(e) => {
-                        eprintln!("ovnp: gateway could not listen on ports {port}+: {e}");
-                        let _ = ready_tx.send(None);
-                    }
-                }
-            });
-        });
-    if let Err(e) = spawned {
-        eprintln!("ovnp: cannot spawn the gateway thread: {e}");
-        return None;
-    }
-    ready_rx.recv().ok().flatten()
 }
 
 /// Repaints on every token change, and forgets a token's remembered PIN

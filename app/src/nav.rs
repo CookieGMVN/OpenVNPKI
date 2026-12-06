@@ -287,7 +287,7 @@ mod tests {
         let (rt, _gateway) = crate::wiring::Runtime::detached(tokens, store.sites().clone());
         let mut harness = Harness::builder()
             .with_size([860.0, 560.0])
-            .build_eframe(|cc| OvnpApp::new(&cc.egui_ctx, store, rt));
+            .build_eframe(|cc| OvnpApp::new(&cc.egui_ctx, store, rt, None));
         harness.run();
 
         for label in ["Tokens", "Requests", "Allowed sites", "Settings"] {

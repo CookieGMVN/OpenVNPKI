@@ -24,6 +24,8 @@ tokio.workspace = true
 zeroize.workspace = true
 time.workspace = true
 rfd.workspace = true
+tray-icon.workspace = true
+notify-rust.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true

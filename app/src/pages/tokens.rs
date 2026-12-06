@@ -394,9 +394,9 @@ fn cert_grid(
     action
 }
 
-/// Asks where to save `cert` and writes its DER there. `Err` only for a
-/// failed write; a cancelled dialog is `Ok`.
-pub fn export_certificate(cert: &CertInfo) -> std::io::Result<()> {
+/// The suggested file name for exporting `cert`: its common name with
+/// anything unusual in a file name replaced.
+pub fn certificate_file_name(cert: &CertInfo) -> String {
     let name: String = cert
         .subject_cn
         .chars()
@@ -408,14 +408,7 @@ pub fn export_certificate(cert: &CertInfo) -> std::io::Result<()> {
             }
         })
         .collect();
-    let Some(path) = rfd::FileDialog::new()
-        .set_file_name(format!("{}.cer", name.trim()))
-        .add_filter(t!("tokens.export_filter"), &["cer", "der"])
-        .save_file()
-    else {
-        return Ok(());
-    };
-    std::fs::write(path, &cert.der)
+    format!("{}.cer", name.trim())
 }
 
 #[cfg(test)]

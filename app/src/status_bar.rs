@@ -1,25 +1,26 @@
 //! The 28 px status bar along the bottom of the window: gateway state on the
 //! left, today's signature count on the right.
 
-use std::net::SocketAddr;
-
 use egui::{Align, Layout, RichText, Sense, Ui, vec2};
 use rust_i18n::t;
 
+use crate::wiring::GatewayStatus;
 use crate::{fonts, theme};
 
-/// `gateway` is the address the gateway listens on, or `None` while it is not
-/// running. Task 8 passes the live values.
-pub fn show(ui: &mut Ui, gateway: Option<SocketAddr>, signed_today: Option<usize>) {
+pub fn show(ui: &mut Ui, gateway: GatewayStatus, signed_today: Option<usize>) {
     let pal = theme::current(ui);
     let small = |s: String| RichText::new(s).size(theme::SMALL).color(pal.weak);
     ui.horizontal_centered(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         let (dot, _) = ui.allocate_exact_size(vec2(7.0, 7.0), Sense::hover());
-        let color = if gateway.is_some() { pal.ok } else { pal.weak };
+        let color = match gateway {
+            GatewayStatus::Listening(_) => pal.ok,
+            GatewayStatus::Paused => pal.warn,
+            GatewayStatus::NotRunning => pal.weak,
+        };
         ui.painter().circle_filled(dot.center(), 3.5, color);
         match gateway {
-            Some(addr) => {
+            GatewayStatus::Listening(addr) => {
                 ui.label(small(t!("status.listening").into_owned()));
                 ui.label(
                     RichText::new(addr.to_string())
@@ -27,7 +28,10 @@ pub fn show(ui: &mut Ui, gateway: Option<SocketAddr>, signed_today: Option<usize
                         .color(pal.weak),
                 );
             }
-            None => {
+            GatewayStatus::Paused => {
+                ui.label(small(t!("status.paused").into_owned()));
+            }
+            GatewayStatus::NotRunning => {
                 ui.label(small(t!("status.not_running").into_owned()));
             }
         }

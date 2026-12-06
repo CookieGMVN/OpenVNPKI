@@ -1,32 +1,131 @@
 //! Settings page (`Settings.dc.html`): General, Drivers and Gateway.
-//! Task 9 lists the drivers, wires Add vendor library and applies the port.
 //! The HTTPS certificate row of the canvas is left out: local HTTPS is M2.
 
+use std::path::{Path, PathBuf};
+
 use egui::{ComboBox, Grid, RichText, TextEdit, Ui};
+use ovnp_core::TokenInfo;
+use ovnp_pkcs11::{ModuleInfo, ModuleSource};
 use ovnp_store::{Language, RememberPin, Settings, ThemePref};
 use rust_i18n::t;
 
-use super::{divider, section, weak};
+use super::{divider, note, section, weak};
 use crate::{fonts, theme};
+
+/// The lowest port the gateway may use: below it needs root on Unix.
+pub const MIN_PORT: u16 = 1024;
 
 /// Page state that is not a setting yet: the port being typed.
 pub struct SettingsPage {
     port: String,
+    port_error: Option<String>,
 }
 
 impl SettingsPage {
     pub fn new(settings: &Settings) -> Self {
         SettingsPage {
             port: settings.port.to_string(),
+            port_error: None,
         }
     }
+
+    /// For tests: replaces the text in the port field.
+    #[cfg(test)]
+    pub fn set_port_text(&mut self, text: &str) {
+        self.port = text.to_owned();
+    }
+}
+
+/// The port typed into the field, or the error to show beside it.
+pub fn parse_port(text: &str) -> Result<u16, String> {
+    match text.trim().parse::<u32>() {
+        Ok(p) if (u32::from(MIN_PORT)..=u32::from(u16::MAX)).contains(&p) => Ok(p as u16),
+        _ => Err(t!("settings.port_invalid").into_owned()),
+    }
+}
+
+/// One row of the Drivers list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Driver {
+    pub path: PathBuf,
+    pub custom: bool,
+    /// The file is there (a custom library may have been deleted).
+    pub found: bool,
+    /// Labels of the plugged-in tokens it serves.
+    pub tokens: Vec<String>,
+}
+
+/// The Drivers list: modules found on disk, then custom libraries that are
+/// missing.
+pub fn drivers(found: &[ModuleInfo], custom: &[PathBuf], tokens: &[TokenInfo]) -> Vec<Driver> {
+    let serves = |p: &Path| {
+        tokens
+            .iter()
+            .filter(|t| t.module == p)
+            .map(|t| t.label.clone())
+            .collect()
+    };
+    let mut out: Vec<Driver> = found
+        .iter()
+        .map(|m| Driver {
+            path: m.path.clone(),
+            custom: m.source == ModuleSource::Custom,
+            found: true,
+            tokens: serves(&m.path),
+        })
+        .collect();
+    for p in custom {
+        if !out.iter().any(|d| &d.path == p) {
+            out.push(Driver {
+                path: p.clone(),
+                custom: true,
+                found: false,
+                tokens: Vec::new(),
+            });
+        }
+    }
+    out
+}
+
+/// A readable name for a PKCS#11 library file.
+fn driver_name(path: &Path) -> String {
+    let file = path
+        .file_name()
+        .map(|f| f.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let lower = file.to_lowercase();
+    if lower.contains("opensc") {
+        "OpenSC".into()
+    } else if lower.contains("etpkcs11") {
+        "SafeNet eToken".into()
+    } else if lower.contains("softhsm") {
+        "SoftHSM".into()
+    } else {
+        file
+    }
+}
+
+pub enum SettingsAction {
+    Save(Settings),
+    AddLibrary,
+    RemoveLibrary(PathBuf),
 }
 
 const LABEL_COLUMN: f32 = 170.0;
 
-/// Returns the new settings when the user changed one.
-pub fn show(ui: &mut Ui, page: &mut SettingsPage, current: &Settings) -> Option<Settings> {
+/// `port_restart` says the saved port differs from the one the gateway was
+/// started on.
+pub fn show(
+    ui: &mut Ui,
+    page: &mut SettingsPage,
+    current: &Settings,
+    drivers: &[Driver],
+    port_restart: bool,
+    picking: bool,
+) -> Option<SettingsAction> {
+    let pal = theme::current(ui);
     let mut s = current.clone();
+    let mut action = None;
 
     section(ui, t!("settings.general"));
     Grid::new("st-general")
@@ -90,10 +189,65 @@ pub fn show(ui: &mut Ui, page: &mut SettingsPage, current: &Settings) -> Option<
 
     divider(ui);
     section(ui, t!("settings.drivers"));
-    // Task 9: one row per driver: name and version, the tokens it serves, status.
+    if drivers.is_empty() {
+        ui.label(note(ui, t!("settings.no_drivers")));
+    }
+    Grid::new("st-drivers")
+        .num_columns(3)
+        .min_col_width(0.0)
+        .spacing([18.0, 6.0])
+        .show(ui, |ui| {
+            for d in drivers {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.set_min_width(200.0);
+                    ui.label(driver_name(&d.path));
+                    if let Some(file) = d.path.file_name() {
+                        ui.label(
+                            RichText::new(file.to_string_lossy())
+                                .font(fonts::mono(theme::SMALL))
+                                .color(pal.weak),
+                        );
+                    }
+                })
+                .response
+                .on_hover_text(d.path.display().to_string());
+                if d.tokens.is_empty() {
+                    ui.label(weak(ui, t!("settings.driver_no_token")));
+                } else {
+                    ui.label(weak(ui, d.tokens.join(", ")));
+                }
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let in_use = !d.tokens.is_empty();
+                    let (key, color) = match (d.found, d.custom, in_use) {
+                        (false, _, _) => ("settings.driver_missing", pal.warn),
+                        (true, false, true) => ("settings.driver_found_in_use", pal.ok),
+                        (true, false, false) => ("settings.driver_found", pal.weak),
+                        (true, true, true) => ("settings.driver_added_in_use", pal.ok),
+                        (true, true, false) => ("settings.driver_added", pal.weak),
+                    };
+                    ui.label(RichText::new(t!(key)).color(color));
+                    if d.custom {
+                        let remove = egui::Button::new(
+                            RichText::new(t!("settings.driver_remove")).size(theme::NOTE),
+                        )
+                        .min_size(egui::vec2(0.0, 24.0));
+                        if ui.add(remove).clicked() {
+                            action = Some(SettingsAction::RemoveLibrary(d.path.clone()));
+                        }
+                    }
+                });
+                ui.end_row();
+            }
+        });
     ui.add_space(10.0 - ui.spacing().item_spacing.y);
-    // Task 9: pick a PKCS#11 library and rescan.
-    let _ = ui.button(t!("settings.add_library"));
+    if ui
+        .add_enabled(!picking, egui::Button::new(t!("settings.add_library")))
+        .clicked()
+    {
+        action = Some(SettingsAction::AddLibrary);
+    }
 
     divider(ui);
     section(ui, t!("settings.gateway"));
@@ -103,18 +257,78 @@ pub fn show(ui: &mut Ui, page: &mut SettingsPage, current: &Settings) -> Option<
         .spacing([14.0, 7.0])
         .show(ui, |ui| {
             ui.label(weak(ui, t!("settings.port")));
-            // Task 9: validate and apply the port (the gateway restarts on it).
-            ui.add(
-                TextEdit::singleline(&mut page.port)
-                    .font(fonts::mono(theme::NOTE))
-                    .desired_width(80.0),
-            );
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                let r = ui.add(
+                    TextEdit::singleline(&mut page.port)
+                        .font(fonts::mono(theme::NOTE))
+                        .desired_width(80.0),
+                );
+                if r.changed() {
+                    page.port_error = None;
+                }
+                if r.lost_focus() {
+                    match parse_port(&page.port) {
+                        Ok(port) => {
+                            page.port_error = None;
+                            page.port = port.to_string();
+                            s.port = port;
+                        }
+                        Err(e) => page.port_error = Some(e),
+                    }
+                }
+                if let Some(err) = &page.port_error {
+                    ui.label(RichText::new(err).size(theme::NOTE).color(pal.risk));
+                } else if port_restart {
+                    ui.label(note(ui, t!("settings.port_restart")));
+                }
+            });
             ui.end_row();
 
             ui.label("");
-            ui.checkbox(&mut s.log_raw, RichText::new(t!("settings.log_raw")));
+            // Nothing records raw requests yet.
+            ui.add_enabled(
+                false,
+                egui::Checkbox::new(&mut s.log_raw, t!("settings.log_raw")),
+            )
+            .on_disabled_hover_text(t!("common.coming_later"));
             ui.end_row();
         });
 
-    (s != *current).then_some(s)
+    if action.is_none() && s != *current {
+        action = Some(SettingsAction::Save(s));
+    }
+    action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn port_validation() {
+        let _l = crate::test_locale("en");
+        assert_eq!(parse_port("52080"), Ok(52080));
+        assert_eq!(parse_port(" 1024 "), Ok(1024));
+        assert_eq!(parse_port("65535"), Ok(65535));
+        let err = Err(t!("settings.port_invalid").into_owned());
+        for bad in ["", "80", "1023", "65536", "99999999999", "-1", "52o80"] {
+            assert_eq!(parse_port(bad), err, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn drivers_list_found_then_missing_custom() {
+        let found = vec![ModuleInfo {
+            path: "/opt/homebrew/lib/opensc-pkcs11.so".into(),
+            source: ModuleSource::System,
+        }];
+        let custom = vec![PathBuf::from("/gone/libvendor.dylib")];
+        let rows = drivers(&found, &custom, &[]);
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].found && !rows[0].custom);
+        assert!(!rows[1].found && rows[1].custom);
+        assert_eq!(driver_name(&rows[0].path), "OpenSC");
+        assert_eq!(driver_name(&rows[1].path), "libvendor.dylib");
+    }
 }

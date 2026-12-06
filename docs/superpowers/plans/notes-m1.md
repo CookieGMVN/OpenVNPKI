@@ -66,9 +66,13 @@ eframe calls `App::on_exit` there, which forgets every remembered PIN.
   callback for a posted workspace notification and for the lock selector,
   and removal on drop. The real lock was not exercised: an unattended run
   cannot lock the screen without locking the developer's session.
-  Remembered PINs are only used by silent signing, which is off until
-  Task 9, so the effect is not visible in the dialog yet; the observer
-  prints one stderr line per notification instead. Check by hand:
+  Remembered PINs are only used by silent signing: the gateway reads a
+  stored PIN (`SessionPolicy::pin_for`) only on the silent path, when a live
+  grant exists for that origin and certificate; the dialog always asks for
+  the PIN. Checked against `crates/gateway/src/routes.rs` in Task 9, which
+  turned silent signing on. Clearing a PIN also ends its grants, so after a
+  lock the next request from the site shows the dialog. The observer prints
+  one stderr line per notification as well. Check by hand:
   1. Run `cargo run -p ovnp` from Terminal.
   2. Click another app (the browser), so OVNP is not the active app.
   3. Lock the screen (Ctrl+Cmd+Q), wait 5 s, unlock. Terminal must show
@@ -78,9 +82,11 @@ eframe calls `App::on_exit` there, which forgets every remembered PIN.
      `ovnp: NSWorkspaceSessionDidResignActiveNotification: remembered PINs cleared`.
   5. Sleep (Apple menu > Sleep, then wake). Terminal must show
      `ovnp: NSWorkspaceWillSleepNotification: remembered PINs cleared`.
-  6. Once Task 9 re-enables silent signing: sign with Remember PIN set to
-     5 minutes and "Don't ask again" ticked, lock and unlock as in step 3,
-     then sign again from the same site: the dialog must appear and ask
-     for the PIN.
-- Until the tray arrives (Task 9), a hidden window only comes back when a
-  site sends a request.
+  6. Sign with Remember PIN set to 5 minutes and "Don't ask again" ticked,
+     sign once more from the same site (no dialog, a system notification
+     "Signed without asking"), lock and unlock as in step 3, then sign again
+     from the same site: the dialog must appear and ask for the PIN.
+- A hidden window comes back from the tray menu (Open OpenVNPKI, or
+  Review request… while a sign request waits) or when a site sends a
+  request (Task 9). Closing the window quits only when there is no tray
+  icon and the gateway is not listening.

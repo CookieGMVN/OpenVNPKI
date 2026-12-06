@@ -36,6 +36,8 @@ sys-locale = "0.3"
 serde_yaml_ng = "0.10"
 image = { version = "0.25", default-features = false, features = ["png"] }
 rfd = "0.15"
+tray-icon = "0.28"
+notify-rust = "4.19"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false }
 objc2-app-kit = { version = "0.3", default-features = false }

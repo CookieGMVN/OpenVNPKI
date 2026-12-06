@@ -5,6 +5,7 @@ app:
 
 common:
   coming_later: "Sẽ có trong phiên bản sau"
+  cancel: "Huỷ"
 
 nav:
   tokens: "Token"
@@ -21,6 +22,7 @@ status:
   listening: "Cổng kết nối đang chạy tại"
   not_running: "Cổng kết nối chưa chạy"
   signed_today: "Hôm nay đã ký %{count} tài liệu"
+  paused: "Cổng kết nối đang tạm dừng"
 
 banner:
   wants_to_sign: "muốn ký"
@@ -70,6 +72,11 @@ requests:
   desktop_app: "(ứng dụng máy tính)"
   raw_hash: "mã băm thô (SHA-256)"
   footer: "Hôm nay · %{shown} trên %{total} yêu cầu. Lịch sử được lưu trong 90 ngày."
+  result_signed_silently: "Đã ký, không hỏi"
+  result_cancelled: "Đã huỷ"
+  result_token_removed: "Token bị rút ra"
+  result_error: "Lỗi"
+  csv_filter: "Tệp CSV"
 
 sites:
   title: "Trang web được phép"
@@ -91,6 +98,17 @@ sites:
   allow: "Cho phép…"
   ask_unknown: "Hỏi tôi khi có trang web lạ muốn kết nối"
   ask_unknown_off: "Nếu tắt, trang web lạ sẽ bị chặn mà không hỏi."
+  remove_site: "Gỡ %{site}"
+  allow_site: "Cho phép %{site}"
+  builtin_tip: "Không gỡ được trang web có sẵn."
+  none_blocked: "Chưa chặn trang web nào."
+  tried_connect: "đã thử kết nối lúc %{time} hôm nay"
+  tried_on: "lần thử gần nhất %{date}"
+  add_title: "Thêm trang web"
+  add_label: "Địa chỉ trang web"
+  add_button: "Thêm"
+  add_invalid: "Nhập địa chỉ trang web, ví dụ https://example.vn."
+  add_exists: "Trang web này đã được phép."
 
 settings:
   general: "Chung"
@@ -122,6 +140,15 @@ settings:
   https_trusted: "Được máy tính này tin cậy, gia hạn năm %{year}"
   reinstall: "Cài lại…"
   log_raw: "Ghi log yêu cầu thô (cho lập trình viên)"
+  driver_found: "Đã tìm thấy"
+  driver_added: "Do bạn thêm"
+  driver_added_in_use: "Do bạn thêm, đang dùng"
+  driver_no_token: "Chưa cắm token"
+  driver_remove: "Gỡ"
+  no_drivers: "Chưa tìm thấy trình điều khiển PKCS#11. Hãy cài trình điều khiển của token, hoặc thêm thư viện bên dưới."
+  library_filter: "Thư viện PKCS#11"
+  port_invalid: "Chọn cổng từ 1024 đến 65535."
+  port_restart: "Có hiệu lực sau khi cổng kết nối khởi động lại."
 
 sign:
   title: "Yêu cầu ký số"
@@ -141,6 +168,7 @@ sign:
   dont_ask: "Không hỏi lại trang này trong 10 phút"
   deny: "Từ chối"
   sign: "Ký"
+  silent_site_asks: "Trang web này được đặt hỏi mỗi lần (Trang web được phép)."
 
 pin:
   ok: "Bình thường"
@@ -163,6 +191,12 @@ toast:
   pin_locked: "PIN đã bị khóa. Chưa có gì được ký."
   failed: "Ký không thành công. Chưa có gì được ký."
   export_failed: "Không lưu được chứng thư số."
+  settings_save_failed: "Không lưu được cài đặt. Thay đổi chỉ giữ đến khi thoát."
+  sites_save_failed: "Không lưu được danh sách trang web. Thay đổi chỉ giữ đến khi thoát."
+  csv_failed: "Không lưu được tệp CSV."
+  login_failed: "Không đổi được chế độ mở khi đăng nhập."
+  gateway_failed: "Cổng kết nối không khởi động được trên cổng %{port}."
+  silent_signed: "Đã ký %{document} cho %{origin} mà không hỏi. Không hiện được thông báo hệ thống."
 
 tray:
   menu_label: "Menu OpenVNPKI"
@@ -171,8 +205,13 @@ tray:
   open: "Mở OpenVNPKI"
   pause: "Tạm dừng cổng kết nối"
   quit: "Thoát"
+  status_paused: "Cổng kết nối đang tạm dừng"
+  status_off: "Cổng kết nối không chạy"
+  resume: "Tiếp tục cổng kết nối"
 
 notify:
   now: "vừa xong"
   expires_title: "Chứng thư số hết hạn sau %{count} ngày"
   expires_body: "%{name}. Liên hệ nhà cung cấp để gia hạn trước %{date}."
+  silent_title: "Đã ký mà không hỏi"
+  silent_body: "%{origin} đã nhận chữ ký cho %{document} bằng PIN bạn đã ghi nhớ."

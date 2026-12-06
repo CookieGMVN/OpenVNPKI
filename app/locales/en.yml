@@ -5,6 +5,7 @@ app:
 
 common:
   coming_later: "Coming in a later version"
+  cancel: "Cancel"
 
 nav:
   tokens: "Tokens"
@@ -21,6 +22,7 @@ status:
   listening: "Gateway listening on"
   not_running: "Gateway not running"
   signed_today: "%{count} signed today"
+  paused: "Gateway paused"
 
 banner:
   wants_to_sign: "wants to sign"
@@ -70,6 +72,11 @@ requests:
   desktop_app: "(desktop app)"
   raw_hash: "raw hash (SHA-256)"
   footer: "Showing today · %{shown} of %{total} requests. Older entries are kept for 90 days."
+  result_signed_silently: "Signed, not asked"
+  result_cancelled: "Cancelled"
+  result_token_removed: "Token unplugged"
+  result_error: "Failed"
+  csv_filter: "CSV file"
 
 sites:
   title: "Allowed sites"
@@ -91,6 +98,17 @@ sites:
   allow: "Allow…"
   ask_unknown: "Ask me when an unknown site tries to connect"
   ask_unknown_off: "If this is off, unknown sites are blocked without asking."
+  remove_site: "Remove %{site}"
+  allow_site: "Allow %{site}"
+  builtin_tip: "Built-in sites cannot be removed."
+  none_blocked: "No sites are blocked."
+  tried_connect: "tried to connect today at %{time}"
+  tried_on: "last tried %{date}"
+  add_title: "Add site"
+  add_label: "Web address"
+  add_button: "Add"
+  add_invalid: "Enter a web address, such as https://example.vn."
+  add_exists: "This site is already allowed."
 
 settings:
   general: "General"
@@ -122,6 +140,15 @@ settings:
   https_trusted: "Trusted by this computer, renews %{year}"
   reinstall: "Reinstall…"
   log_raw: "Log raw requests (for developers)"
+  driver_found: "Found"
+  driver_added: "Added by you"
+  driver_added_in_use: "Added by you, in use"
+  driver_no_token: "No token plugged in"
+  driver_remove: "Remove"
+  no_drivers: "No PKCS#11 driver found. Install your token’s driver, or add its library below."
+  library_filter: "PKCS#11 library"
+  port_invalid: "Use a port from 1024 to 65535."
+  port_restart: "Applies after the gateway restarts."
 
 sign:
   title: "Signature request"
@@ -141,6 +168,7 @@ sign:
   dont_ask: "Don’t ask again for this site for 10 minutes"
   deny: "Deny"
   sign: "Sign"
+  silent_site_asks: "This site is set to ask every time (Allowed sites)."
 
 pin:
   ok: "OK"
@@ -163,6 +191,12 @@ toast:
   pin_locked: "The PIN is locked. Nothing was signed."
   failed: "Signing failed. Nothing was signed."
   export_failed: "Could not save the certificate."
+  settings_save_failed: "Could not save settings. The change lasts until you quit."
+  sites_save_failed: "Could not save the site list. Changes last until you quit."
+  csv_failed: "Could not save the CSV file."
+  login_failed: "Could not change starting at login."
+  gateway_failed: "The gateway could not start on port %{port}."
+  silent_signed: "Signed %{document} for %{origin} without asking. The system notification could not be shown."
 
 tray:
   menu_label: "OpenVNPKI tray menu"
@@ -171,8 +205,13 @@ tray:
   open: "Open OpenVNPKI"
   pause: "Pause gateway"
   quit: "Quit"
+  status_paused: "Gateway paused"
+  status_off: "Gateway not running"
+  resume: "Resume gateway"
 
 notify:
   now: "now"
   expires_title: "Certificate expires in %{count} days"
   expires_body: "%{name}. Contact your CA to renew before %{date}."
+  silent_title: "Signed without asking"
+  silent_body: "%{origin} got a signature for %{document} with your remembered PIN."

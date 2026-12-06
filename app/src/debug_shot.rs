@@ -7,6 +7,8 @@
 //! - `OVNP_SHOT_PROMPT=approval|wrong_pin|connect|banner` stages a fake
 //!   prompt (its reply goes nowhere; nothing can be signed through it);
 //!   `OVNP_SHOT_SUMMARY=text` replaces its document summary;
+//! - `OVNP_SHOT_PAUSED=1` pauses the gateway (the status bar says so);
+//! - `OVNP_SHOT_ADD_SITE=text` opens the Add site dialog with `text`;
 //! - `OVNP_SHOT_HIDE=1` closes the window (which hides it) after 10 frames;
 //! - `OVNP_SHOT_ON_PROMPT=1` waits for a real prompt to be on screen for 20
 //!   frames before saving (the hidden-window spike).
@@ -41,6 +43,8 @@ pub struct Shot {
     theme: Option<Theme>,
     lang: Option<String>,
     pub waiting: Option<usize>,
+    pub paused: bool,
+    pub add_site: Option<String>,
     prompt: Option<String>,
     hide: bool,
     on_prompt: bool,
@@ -83,6 +87,8 @@ impl Shot {
             }),
             lang: var("OVNP_SHOT_LANG"),
             waiting: var("OVNP_SHOT_WAITING").and_then(|n| n.parse().ok()),
+            paused: var("OVNP_SHOT_PAUSED").is_some(),
+            add_site: var("OVNP_SHOT_ADD_SITE"),
             prompt: var("OVNP_SHOT_PROMPT"),
             hide: var("OVNP_SHOT_HIDE").is_some(),
             on_prompt: var("OVNP_SHOT_ON_PROMPT").is_some(),

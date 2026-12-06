@@ -4,11 +4,15 @@ mod app;
 mod approval;
 #[cfg(debug_assertions)]
 mod debug_shot;
+mod dialogs;
 mod fonts;
+mod login_item;
 mod nav;
+mod notify;
 mod pages;
 mod status_bar;
 mod theme;
+mod tray;
 mod wiring;
 
 rust_i18n::i18n!("locales", fallback = "en");
@@ -36,11 +40,23 @@ fn main() -> eframe::Result {
         }
     };
 
+    // Release builds keep the LaunchAgent in step with the setting, so it
+    // follows the app when it moves. Debug runs leave it alone.
+    #[cfg(not(debug_assertions))]
+    if let (Some(dir), Ok(exe)) = (login_item::launch_agents_dir(), std::env::current_exe())
+        && let Err(e) = login_item::apply(&dir, store.settings().start_at_login, &exe)
+    {
+        eprintln!("ovnp: could not update start at login: {e}");
+    }
+    // Started at login: stay in the tray until the user opens the window.
+    let background = std::env::args().any(|a| a == login_item::BACKGROUND_ARG);
+
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("OpenVNPKI")
         .with_inner_size([860.0, 560.0])
         .with_resizable(false)
-        .with_maximize_button(false);
+        .with_maximize_button(false)
+        .with_visible(!background);
     match eframe::icon_data::from_png_bytes(ICON_PNG) {
         Ok(icon) => viewport = viewport.with_icon(icon),
         Err(e) => eprintln!("ovnp: bad embedded icon: {e}"),
@@ -54,7 +70,19 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             let runtime = wiring::start_runtime(&store, cc.egui_ctx.clone());
-            Ok(Box::new(app::OvnpApp::new(&cc.egui_ctx, store, runtime)))
+            let tray = match tray::build_tray(cc.egui_ctx.clone()) {
+                Ok(tray) => Some(tray),
+                Err(e) => {
+                    eprintln!("ovnp: no tray icon: {e}");
+                    None
+                }
+            };
+            Ok(Box::new(app::OvnpApp::new(
+                &cc.egui_ctx,
+                store,
+                runtime,
+                tray,
+            )))
         }),
     )
 }

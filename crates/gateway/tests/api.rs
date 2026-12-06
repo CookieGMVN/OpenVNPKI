@@ -18,11 +18,11 @@ use ovnp_core::{
 };
 use ovnp_gateway::{
     ApprovalDecision, ApprovalRequest, GatewayEvent, GatewayState, SessionPolicy, SystemClock,
-    TokenBackend, router, serve,
+    TokenBackend, router, serve, serve_with_shutdown,
 };
 use ovnp_store::{RememberPin, RequestLog, SiteKind, Sites};
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 use tower::ServiceExt;
 use zeroize::Zeroizing;
@@ -873,6 +873,105 @@ async fn serve_binds_loopback_and_falls_back() {
     assert!(text.starts_with("HTTP/1.1 403"), "{text}");
     assert!(text.contains("origin_not_allowed"), "{text}");
     server.abort();
+}
+
+/// Sends one raw HTTP/1.1 request and reads the whole response.
+async fn raw_http(addr: std::net::SocketAddr, req: String) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+    s.write_all(req.as_bytes()).await.unwrap();
+    let mut buf = Vec::new();
+    timeout(HANG, s.read_to_end(&mut buf))
+        .await
+        .expect("response timed out")
+        .unwrap();
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+#[tokio::test]
+async fn serve_with_shutdown_stops_accepting() {
+    let h = harness(FakeBackend::new());
+    let (stop, stop_rx) = oneshot::channel();
+    let (addr, server) = serve_with_shutdown(h.state.clone(), 0, stop_rx)
+        .await
+        .unwrap();
+    let get = format!(
+        "GET /v1/status HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
+        addr.port()
+    );
+    let text = raw_http(addr, get).await;
+    assert!(text.starts_with("HTTP/1.1 200"), "{text}");
+
+    stop.send(()).unwrap();
+    timeout(HANG, server)
+        .await
+        .expect("server did not stop")
+        .unwrap();
+    let refused = tokio::net::TcpStream::connect(addr).await;
+    assert!(refused.is_err(), "still accepting after shutdown");
+}
+
+#[tokio::test]
+async fn shutdown_cancels_sign_waiting_for_approval() {
+    let mut h = harness(FakeBackend::new());
+    let (stop, stop_rx) = oneshot::channel();
+    let (addr, server) = serve_with_shutdown(h.state.clone(), 0, stop_rx)
+        .await
+        .unwrap();
+    let body = serde_json::to_string(&sign_body(&[7u8; 32])).unwrap();
+    let post = format!(
+        "POST /v1/sign HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nOrigin: {ALLOWED}\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        addr.port(),
+        body.len()
+    );
+    let client = tokio::spawn(raw_http(addr, post));
+    // The dialog is "open": hold its reply and never answer.
+    let _held = h.next_approval().await;
+
+    stop.send(()).unwrap();
+    let text = timeout(HANG, client).await.expect("client hung").unwrap();
+    assert!(text.starts_with("HTTP/1.1 403"), "{text}");
+    assert!(text.contains("cancelled"), "{text}");
+    timeout(HANG, server)
+        .await
+        .expect("server did not stop")
+        .unwrap();
+    assert_eq!(h.outcomes(), vec![Outcome::Cancelled]);
+    assert_eq!(h.backend.signs.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn shutdown_during_connect_prompt_does_not_block_origin() {
+    let mut h = harness(FakeBackend::new());
+    let (stop, stop_rx) = oneshot::channel();
+    let (addr, server) = serve_with_shutdown(h.state.clone(), 0, stop_rx)
+        .await
+        .unwrap();
+    let origin = "https://new.example.vn";
+    let get = format!(
+        "GET /v1/certificates HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nOrigin: {origin}\r\n\
+         Connection: close\r\n\r\n",
+        addr.port()
+    );
+    let client = tokio::spawn(raw_http(addr, get));
+    let _held = match timeout(HANG, h.events.recv()).await.unwrap() {
+        Some(GatewayEvent::Connect(c)) => c,
+        other => panic!("expected Connect, got {other:?}"),
+    };
+    stop.send(()).unwrap();
+    let text = timeout(HANG, client).await.expect("client hung").unwrap();
+    assert!(text.contains("cancelled"), "{text}");
+    timeout(HANG, server)
+        .await
+        .expect("server did not stop")
+        .unwrap();
+    let sites = h.state.sites.read().unwrap();
+    assert!(
+        !sites.blocked.iter().any(|b| b.origin == origin),
+        "pausing is not the user's answer"
+    );
+    assert!(!sites.is_allowed(origin));
 }
 
 /// A policy holding `pin` for the token and a silent grant for ALLOWED.

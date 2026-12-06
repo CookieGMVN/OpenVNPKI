@@ -54,7 +54,24 @@ pub(crate) fn build(app: App) -> Router {
         // Outermost: refuse non-loopback Host headers (DNS rebinding).
         .layer(from_fn_with_state(app.clone(), origin::host_check))
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
+        // Outermost of all: a shutdown ends every request still in flight.
+        .layer(from_fn_with_state(app.clone(), cancel_on_shutdown))
         .with_state(app)
+}
+
+/// Answers `cancelled` once the server starts shutting down. Dropping the
+/// inner future drops any open dialog's reply (the app sees the request
+/// withdrawn), logs Cancelled through the sign flow's outcome guard, and
+/// abandons an unanswered Connect prompt without blocking the origin.
+async fn cancel_on_shutdown(
+    State(app): State<App>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    tokio::select! {
+        resp = next.run(req) => resp,
+        () = app.stopped() => ApiError::CANCELLED.into_response(),
+    }
 }
 
 /// `{"error": code}` with its status.

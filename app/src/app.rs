@@ -1,10 +1,11 @@
 //! `OvnpApp`: owns the store, the runtime handles and the prompt queue, and
 //! lays out the window: status bar, side navigation, the page, then at most
-//! one modal prompt on top.
+//! one modal on top (a prompt, or the Add site dialog).
 
 use std::collections::VecDeque;
-use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
@@ -15,17 +16,23 @@ use egui::{
 use ovnp_core::{LogEntry, Outcome, TokenInfo};
 use ovnp_gateway::{ApprovalDecision, GatewayEvent, SessionPolicy};
 use ovnp_pkcs11::TokenHandle;
-use ovnp_store::{Language, RememberPin, Settings, SiteKind, Sites, Store, ThemePref};
+use ovnp_store::{Language, RememberPin, RequestLog, Settings, SiteKind, Sites, Store, ThemePref};
 use rust_i18n::t;
 use time::{OffsetDateTime, UtcOffset};
 use tokio::sync::mpsc;
 
 use crate::approval::{self, Gone, INPUT_GUARD, Prompt, Prompts, display_origin};
+use crate::dialogs::{DialogResult, Dialogs, SaveKind};
 use crate::nav::{NavAction, NavCounts};
+use crate::notify::Notifier;
+use crate::pages::requests::RequestsAction;
+use crate::pages::settings::SettingsAction;
+use crate::pages::sites::{AddSite, AddSiteResult, SitesAction};
 use crate::pages::{requests, settings, sites, tokens};
 use crate::theme::Palette;
-use crate::wiring::{self, LockWatch, Runtime};
-use crate::{fonts, nav, status_bar, theme};
+use crate::tray::{Tray, TrayAction, TrayView};
+use crate::wiring::{self, Gateway, GatewayStatus, LockWatch, ModuleSink, Runtime};
+use crate::{fonts, login_item, nav, status_bar, theme};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
@@ -39,9 +46,11 @@ pub enum Page {
 const RECENT_LIMIT: usize = 1000;
 /// How long a toast stays up.
 const TOAST_TIME: Duration = Duration::from_secs(6);
-/// The shortest gap between two saves of the site lists caused by blocked
-/// attempts.
+/// The shortest gap between two saves of the site lists caused by gateway
+/// activity (blocked attempts, last-request times).
 const SITES_SAVE_INTERVAL: Duration = Duration::from_secs(1);
+/// The exported request log's file name.
+const CSV_FILE_NAME: &str = "ovnp-requests.csv";
 
 /// The UI language for a setting and the system locale: `"vi"` or `"en"`.
 pub fn ui_language(setting: Language, system_locale: Option<&str>) -> &'static str {
@@ -92,6 +101,13 @@ pub struct Toast {
     until: Instant,
 }
 
+/// A silent signature whose system notification could not be shown.
+struct NotifyFailure {
+    origin: String,
+    document: String,
+    error: String,
+}
+
 pub struct OvnpApp {
     pub page: Page,
     pub store: Store,
@@ -101,16 +117,28 @@ pub struct OvnpApp {
     requests: requests::RequestsPage,
     settings_page: settings::SettingsPage,
 
-    gateway: Option<SocketAddr>,
+    gateway: Option<Gateway>,
+    /// The port setting the gateway was last started with.
+    started_port: Option<u16>,
     events: mpsc::Receiver<GatewayEvent>,
     policy: Arc<Mutex<SessionPolicy>>,
     sites: Arc<RwLock<Sites>>,
     remember_mode: Arc<RwLock<RememberPin>>,
     ask_unknown: Arc<AtomicBool>,
+    log: Option<Arc<Mutex<RequestLog>>>,
+    set_modules: ModuleSink,
+    notifier: Notifier,
+    launch_agents: Option<PathBuf>,
     _lock_watch: LockWatch,
+    tray: Option<Tray>,
+    dialogs: Dialogs,
+    notify_failed_tx: std_mpsc::Sender<NotifyFailure>,
+    notify_failed: std_mpsc::Receiver<NotifyFailure>,
 
     prompts: Prompts,
-    /// Request-log entries, newest first. Task 9 renders the Requests page.
+    /// The Add site dialog, while open.
+    add_site: Option<AddSite>,
+    /// Request-log entries, newest first.
     pub recent: VecDeque<LogEntry>,
     /// Keyboard input to the dialogs is dropped until then: the window was
     /// just raised, or a new prompt came to the front. A user typing in
@@ -120,15 +148,16 @@ pub struct OvnpApp {
     /// The live site lists changed and are not saved yet.
     sites_dirty: bool,
     last_sites_save: Option<Instant>,
-    /// Closing the window hides it while the gateway runs, so sign requests
-    /// can still bring it back. When this is set, closing quits instead.
-    allow_close: bool,
+    /// The last save of the site lists failed (toast once, not every retry).
+    sites_save_failed: bool,
+    /// Quit was chosen: closing the window really quits.
+    quitting: bool,
     #[cfg(debug_assertions)]
     shot: Option<crate::debug_shot::Shot>,
 }
 
 impl OvnpApp {
-    pub fn new(ctx: &egui::Context, store: Store, rt: Runtime) -> Self {
+    pub fn new(ctx: &egui::Context, store: Store, rt: Runtime, tray: Option<Tray>) -> Self {
         fonts::install_fonts(ctx);
         theme::apply_theme(ctx, false);
         theme::apply_theme(ctx, true);
@@ -141,6 +170,16 @@ impl OvnpApp {
                 log.recent(RECENT_LIMIT).into()
             })
             .unwrap_or_default();
+        let started_port = rt
+            .gateway
+            .as_ref()
+            .filter(|g| matches!(g.status(), GatewayStatus::Listening(_)))
+            .map(|_| store.settings().port);
+        if tray.is_none() {
+            // Started in the background, but nothing could bring it back.
+            ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+        }
+        let (notify_failed_tx, notify_failed) = std_mpsc::channel();
         let app = OvnpApp {
             page: Page::Tokens,
             store,
@@ -149,21 +188,31 @@ impl OvnpApp {
             system_locale: sys_locale::get_locale(),
             requests: requests::RequestsPage::default(),
             settings_page,
-            // With no gateway nothing can bring a hidden window back.
-            allow_close: rt.addr.is_none(),
-            gateway: rt.addr,
+            gateway: rt.gateway,
+            started_port,
             events: rt.events,
             policy: rt.policy,
             sites: rt.sites,
             remember_mode: rt.remember_mode,
             ask_unknown: rt.ask_unknown,
+            log: rt.log,
+            set_modules: rt.set_modules,
+            notifier: rt.notifier,
+            launch_agents: rt.launch_agents,
             _lock_watch: rt._lock_watch,
+            tray,
+            dialogs: Dialogs::new(ctx.clone()),
+            notify_failed_tx,
+            notify_failed,
             prompts: Prompts::default(),
+            add_site: None,
             recent,
             guard_until: None,
             toasts: Vec::new(),
             sites_dirty: false,
             last_sites_save: None,
+            sites_save_failed: false,
+            quitting: false,
             #[cfg(debug_assertions)]
             shot: crate::debug_shot::Shot::from_env(),
         };
@@ -175,6 +224,14 @@ impl OvnpApp {
                 shot.apply(ctx, &mut app.page);
                 if let Some(staged) = shot.staged_prompt(&app.tokens.tokens()) {
                     app.stage(staged);
+                }
+                if shot.paused {
+                    app.toggle_pause();
+                }
+                if let Some(text) = shot.add_site.clone() {
+                    let sites = app.live_sites();
+                    let error = sites::parse_site(&text, &sites).err();
+                    app.add_site = Some(AddSite { text, error });
                 }
                 app.shot = Some(shot);
             }
@@ -190,10 +247,14 @@ impl OvnpApp {
         self.ctx.set_theme(theme_preference(s.theme));
     }
 
+    /// Saves `new` and applies it at once: the gateway's Remember PIN mode
+    /// and unknown-site setting, the theme and language, start at login.
+    /// A failed save still applies the change for this session.
     fn save_settings(&mut self, new: Settings) {
         let old = self.store.settings().clone();
         if let Err(e) = self.store.save_settings(new.clone()) {
             eprintln!("ovnp: could not save settings: {e}");
+            self.toast(t!("toast.settings_save_failed").into_owned(), true);
         }
         *self
             .remember_mode
@@ -205,14 +266,41 @@ impl OvnpApp {
             // The user stopped remembering PINs: drop the ones held now.
             wiring::forget_all(&self.policy);
         }
+        if new.start_at_login != old.start_at_login {
+            self.apply_start_at_login(new.start_at_login);
+        }
         self.apply_settings();
+    }
+
+    /// Writes or removes the LaunchAgent (macOS; nothing elsewhere yet).
+    fn apply_start_at_login(&mut self, enabled: bool) {
+        let Some(dir) = self.launch_agents.clone() else {
+            return;
+        };
+        let result = std::env::current_exe().and_then(|exe| login_item::apply(&dir, enabled, &exe));
+        if let Err(e) = result {
+            eprintln!("ovnp: could not change start at login: {e}");
+            self.toast(t!("toast.login_failed").into_owned(), true);
+        }
+    }
+
+    /// A copy of the gateway's live site lists.
+    fn live_sites(&self) -> Sites {
+        self.sites.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Writes the gateway's live site lists to the Store.
     fn persist_sites(&mut self) {
-        let sites = self.sites.read().unwrap_or_else(|e| e.into_inner()).clone();
-        if let Err(e) = self.store.save_sites(sites) {
-            eprintln!("ovnp: could not save sites: {e}");
+        let sites = self.live_sites();
+        match self.store.save_sites(sites) {
+            Ok(()) => self.sites_save_failed = false,
+            Err(e) => {
+                eprintln!("ovnp: could not save sites: {e}");
+                if !self.sites_save_failed {
+                    self.toast(t!("toast.sites_save_failed").into_owned(), true);
+                }
+                self.sites_save_failed = true;
+            }
         }
         self.sites_dirty = false;
         self.last_sites_save = Some(Instant::now());
@@ -252,6 +340,12 @@ impl OvnpApp {
             .count()
     }
 
+    pub fn gateway_status(&self) -> GatewayStatus {
+        self.gateway
+            .as_ref()
+            .map_or(GatewayStatus::NotRunning, Gateway::status)
+    }
+
     fn toast(&mut self, text: String, error: bool) {
         self.toasts.push(Toast {
             text,
@@ -262,6 +356,8 @@ impl OvnpApp {
 
     fn toast_gone(&mut self, gone: Gone) {
         match gone {
+            // Pausing the gateway withdrew it; the user did that themselves.
+            Gone::Withdrawn { .. } if self.gateway_status() == GatewayStatus::Paused => {}
             Gone::Withdrawn { origin } => {
                 let text = t!("toast.cancelled", origin = display_origin(&origin)).into_owned();
                 self.toast(text, false);
@@ -279,9 +375,68 @@ impl OvnpApp {
         }
     }
 
+    /// Brings the window forward and arms the input guard, so keys meant for
+    /// another app do not land in a dialog.
+    fn raise(&mut self, ctx: &egui::Context) {
+        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(ViewportCommand::Focus);
+        self.guard_until = Some(Instant::now() + INPUT_GUARD);
+    }
+
+    /// Announces a silent signature with a system notification, off the UI
+    /// thread. A failure comes back to `notify_failed`.
+    fn notify_silent(&self, origin: String, document: String) {
+        let notifier = Arc::clone(&self.notifier);
+        let tx = self.notify_failed_tx.clone();
+        let ctx = self.ctx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("ovnp-notify".into())
+            .spawn({
+                let (origin, document) = (origin.clone(), document.clone());
+                move || {
+                    if let Err(error) = notifier(&origin, &document) {
+                        let _ = tx.send(NotifyFailure {
+                            origin,
+                            document,
+                            error,
+                        });
+                        ctx.request_repaint();
+                    }
+                }
+            });
+        if let Err(e) = spawned {
+            let _ = self.notify_failed_tx.send(NotifyFailure {
+                origin,
+                document,
+                error: e.to_string(),
+            });
+        }
+    }
+
+    /// A silent signature must never go unseen: when the system would not
+    /// show its notification, say it in the app and bring the window up.
+    fn on_notify_failed(&mut self, ctx: &egui::Context) {
+        let failures: Vec<_> = self.notify_failed.try_iter().collect();
+        for f in failures {
+            eprintln!(
+                "ovnp: the system notification for a silent signature failed: {}",
+                f.error
+            );
+            let text = t!(
+                "toast.silent_signed",
+                origin = display_origin(&f.origin),
+                document = f.document
+            )
+            .into_owned();
+            self.toast(text, true);
+            self.raise(ctx);
+        }
+    }
+
     /// Takes everything the gateway sent since the last frame. Returns true
-    /// if the window was raised.
-    fn drain_events(&mut self, ctx: &egui::Context) -> bool {
+    /// if the window should come forward.
+    fn drain_events(&mut self) -> bool {
         let mut raise = false;
         while let Ok(event) = self.events.try_recv() {
             match event {
@@ -294,18 +449,10 @@ impl OvnpApp {
                     raise = true;
                 }
                 GatewayEvent::Logged(entry) => self.on_logged(entry),
-                GatewayEvent::SilentSigned { .. } => {
-                    // TODO(Task 9): notify_silent(&origin, &document): every
-                    // silent signature must raise a system notification.
-                    // Silent grants are off in this build (see
-                    // `approval::SILENT_GRANTS_ENABLED`), so none arrive.
+                GatewayEvent::SilentSigned { origin, document } => {
+                    self.notify_silent(origin, document);
                 }
             }
-        }
-        if raise {
-            ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(ViewportCommand::Focus);
         }
         raise
     }
@@ -314,6 +461,12 @@ impl OvnpApp {
         if entry.outcome == Outcome::Blocked {
             // The gateway has already added the origin to its blocked list.
             self.sites_dirty = true;
+        } else {
+            let mut sites = self.sites.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(site) = sites.allowed.iter_mut().find(|a| a.origin == entry.origin) {
+                site.last_request = Some(entry.at);
+                self.sites_dirty = true;
+            }
         }
         if let Some(gone) = self.prompts.on_logged(&entry) {
             self.toast_gone(gone);
@@ -342,14 +495,146 @@ impl OvnpApp {
         self.prompts.answer_connect(allow);
     }
 
+    /// Stops the gateway, or starts it again on the saved port. Requests in
+    /// flight when it stops end as cancelled in the gateway; their dialogs
+    /// close without the "withdrew its request" toast.
+    fn toggle_pause(&mut self) {
+        let port = self.store.settings().port;
+        let Some(gw) = self.gateway.as_mut() else {
+            return;
+        };
+        match gw.status() {
+            GatewayStatus::Listening(_) => gw.pause(),
+            GatewayStatus::Paused | GatewayStatus::NotRunning => match gw.start(port) {
+                Ok(_) => self.started_port = Some(port),
+                Err(e) => {
+                    eprintln!("ovnp: gateway could not listen on ports {port}+: {e}");
+                    self.toast(t!("toast.gateway_failed", port = port).into_owned(), true);
+                }
+            },
+        }
+    }
+
+    /// Handles a tray menu click.
+    pub fn on_tray(&mut self, action: TrayAction) {
+        let ctx = self.ctx.clone();
+        match action {
+            TrayAction::Review => {
+                self.prompts.review();
+                self.raise(&ctx);
+            }
+            TrayAction::Open => self.raise(&ctx),
+            TrayAction::TogglePause => self.toggle_pause(),
+            TrayAction::Quit => {
+                wiring::forget_all(&self.policy);
+                self.quitting = true;
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+        }
+    }
+
+    /// What the tray menu should say now.
+    pub fn tray_view(&self) -> TrayView {
+        let status = match self.gateway_status() {
+            GatewayStatus::Listening(_) => {
+                t!("tray.status", count = self.tokens.tokens().len())
+            }
+            GatewayStatus::Paused => t!("tray.status_paused"),
+            GatewayStatus::NotRunning => t!("tray.status_off"),
+        };
+        let pause = match self.gateway_status() {
+            GatewayStatus::Listening(_) => t!("tray.pause"),
+            _ => t!("tray.resume"),
+        };
+        TrayView {
+            status: status.into_owned(),
+            review: self.prompts.first_approval().map(|p| {
+                t!(
+                    "tray.review",
+                    origin = display_origin(&p.req.request.origin)
+                )
+                .into_owned()
+            }),
+            open: t!("tray.open").into_owned(),
+            pause: pause.into_owned(),
+            quit: t!("tray.quit").into_owned(),
+        }
+    }
+
+    /// A PKCS#11 library the user picked: keep it and rescan.
+    fn add_library(&mut self, path: PathBuf) {
+        let mut new = self.store.settings().clone();
+        if !new.custom_modules.contains(&path) {
+            new.custom_modules.push(path);
+            self.save_settings(new);
+        }
+        self.rescan_modules();
+    }
+
+    fn remove_library(&mut self, path: &PathBuf) {
+        let mut new = self.store.settings().clone();
+        new.custom_modules.retain(|p| p != path);
+        self.save_settings(new);
+        self.rescan_modules();
+    }
+
+    fn rescan_modules(&self) {
+        let custom = &self.store.settings().custom_modules;
+        (self.set_modules)(ovnp_pkcs11::discover_modules(custom));
+    }
+
+    fn on_dialog(&mut self, result: DialogResult) {
+        match result {
+            DialogResult::Saved { what, result } => {
+                if let Err(e) = result {
+                    eprintln!("ovnp: could not save the file: {e}");
+                    let text = match what {
+                        SaveKind::Certificate => t!("toast.export_failed"),
+                        SaveKind::Csv => t!("toast.csv_failed"),
+                    };
+                    self.toast(text.into_owned(), true);
+                }
+            }
+            DialogResult::Library(path) => self.add_library(path),
+            DialogResult::Cancelled => {}
+        }
+    }
+
+    /// Every kept entry matching the Requests filter, as CSV.
+    fn export_csv(&mut self) {
+        let all: Vec<LogEntry> = match &self.log {
+            Some(log) => log
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .recent(usize::MAX),
+            None => self.recent.iter().cloned().collect(),
+        };
+        let rows = self.requests.filter(&all);
+        let csv = requests::to_csv(&rows, local_offset());
+        let filter = (t!("requests.csv_filter").into_owned(), &["csv"][..]);
+        self.dialogs.save(
+            SaveKind::Csv,
+            CSV_FILE_NAME.into(),
+            filter,
+            csv.into_bytes(),
+        );
+    }
+
+    /// For tests: types into the port field's buffer.
+    #[cfg(test)]
+    fn settings_page_port(&mut self, text: &str) {
+        self.settings_page.set_port_text(text);
+    }
+
     /// Runs every frame, also while the window is hidden.
     fn tick(&mut self, ctx: &egui::Context) {
         let now = Instant::now();
         // Read before any raise below takes effect.
         let focused = window_focused(ctx);
-        if self.drain_events(ctx) {
-            self.guard_until = Some(now + INPUT_GUARD);
+        if self.drain_events() {
+            self.raise(ctx);
         }
+        self.on_notify_failed(ctx);
         for gone in self.prompts.tick(now) {
             self.toast_gone(gone);
         }
@@ -360,6 +645,19 @@ impl OvnpApp {
         for id in self.prompts.take_widget_resets() {
             approval::forget_pin_widget(ctx, id);
         }
+        for result in self.dialogs.take_results() {
+            self.on_dialog(result);
+        }
+        let actions = self.tray.as_ref().map(Tray::actions).unwrap_or_default();
+        for action in actions {
+            self.on_tray(action);
+        }
+        if self.tray.is_some() {
+            let view = self.tray_view();
+            if let Some(tray) = &mut self.tray {
+                tray.update(view);
+            }
+        }
         self.persist_sites_soon(ctx);
         if !self.prompts.is_empty() {
             // Notice a site that goes away while its dialog is open.
@@ -369,7 +667,14 @@ impl OvnpApp {
         let shot_allows_close = self.shot.as_ref().is_some_and(|s| s.allows_close());
         #[cfg(not(debug_assertions))]
         let shot_allows_close = false;
-        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && !shot_allows_close
+        // Closing hides the window while something can bring it back: the
+        // tray, or a sign request reaching the running gateway.
+        let can_come_back =
+            self.tray.is_some() || matches!(self.gateway_status(), GatewayStatus::Listening(_));
+        if ctx.input(|i| i.viewport().close_requested())
+            && can_come_back
+            && !self.quitting
+            && !shot_allows_close
         {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
@@ -412,7 +717,7 @@ impl OvnpApp {
 
         // The status bar goes first so it spans the full width.
         let signed = self.signed_today();
-        let gateway = self.gateway;
+        let gateway = self.gateway_status();
         Panel::bottom("status")
             .exact_size(28.0)
             .resizable(false)
@@ -425,7 +730,12 @@ impl OvnpApp {
 
         let counts = NavCounts {
             tokens: tokens.len(),
-            sites: self.store.sites().allowed.len(),
+            sites: self
+                .sites
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .allowed
+                .len(),
             waiting: self.waiting_requests(),
         };
         let nav_action = Panel::left("nav")
@@ -461,6 +771,7 @@ impl OvnpApp {
             });
 
         let ctx = ui.ctx().clone();
+        self.add_site_ui(&ctx, &pal);
         self.prompt_ui(&ctx, &pal);
         self.toasts_ui(&ctx, &pal);
     }
@@ -487,27 +798,130 @@ impl OvnpApp {
                         Some(tokens::TokensAction::Review) => self.prompts.review(),
                         Some(tokens::TokensAction::Deny) => self.prompts.deny_first(),
                         Some(tokens::TokensAction::Export(cert)) => {
-                            if let Err(e) = tokens::export_certificate(&cert) {
-                                eprintln!("ovnp: could not export the certificate: {e}");
-                                self.toast(t!("toast.export_failed").into_owned(), true);
-                            }
+                            let filter =
+                                (t!("tokens.export_filter").into_owned(), &["cer", "der"][..]);
+                            self.dialogs.save(
+                                SaveKind::Certificate,
+                                tokens::certificate_file_name(&cert),
+                                filter,
+                                cert.der.clone(),
+                            );
                         }
                         None => {}
                     }
                 }
-                Page::Requests => requests::show(ui, &mut self.requests),
+                Page::Requests => {
+                    let recent: Vec<&LogEntry> = self.recent.iter().collect();
+                    let exporting = self.dialogs.is_open();
+                    let action =
+                        requests::show(ui, &mut self.requests, &recent, local_offset(), exporting);
+                    if let Some(RequestsAction::ExportCsv) = action {
+                        self.export_csv();
+                    }
+                }
                 Page::Sites => {
-                    if let Some(new) = sites::show(ui, self.store.sites(), self.store.settings()) {
-                        self.save_settings(new);
+                    let live = self.live_sites();
+                    let ask = self.store.settings().ask_unknown_sites;
+                    if let Some(action) = sites::show(ui, &live, ask, local_offset()) {
+                        self.on_sites_action(action);
                     }
                 }
                 Page::Settings => {
                     let current = self.store.settings().clone();
-                    if let Some(new) = settings::show(ui, &mut self.settings_page, &current) {
-                        self.save_settings(new);
+                    let found = ovnp_pkcs11::discover_modules(&current.custom_modules);
+                    let drivers = settings::drivers(&found, &current.custom_modules, tokens);
+                    // Also when the gateway is not running: it starts on the
+                    // saved port when resumed.
+                    let port_restart = self.started_port != Some(current.port);
+                    let picking = self.dialogs.is_open();
+                    let action = settings::show(
+                        ui,
+                        &mut self.settings_page,
+                        &current,
+                        &drivers,
+                        port_restart,
+                        picking,
+                    );
+                    match action {
+                        Some(SettingsAction::Save(new)) => self.save_settings(new),
+                        Some(SettingsAction::AddLibrary) => self
+                            .dialogs
+                            .pick_library(t!("settings.library_filter").into_owned()),
+                        Some(SettingsAction::RemoveLibrary(path)) => self.remove_library(&path),
+                        None => {}
                     }
                 }
             });
+    }
+
+    fn on_sites_action(&mut self, action: SitesAction) {
+        match action {
+            SitesAction::Add(prefill) => {
+                self.add_site = Some(AddSite {
+                    text: prefill,
+                    error: None,
+                });
+            }
+            SitesAction::Remove(origin) => {
+                let removed = self
+                    .sites
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&origin);
+                if removed.is_ok() {
+                    self.persist_sites();
+                }
+            }
+            SitesAction::AskEveryTime(origin, ask) => {
+                {
+                    let mut sites = self.sites.write().unwrap_or_else(|e| e.into_inner());
+                    if let Some(s) = sites.allowed.iter_mut().find(|a| a.origin == origin) {
+                        s.ask_every_time = ask;
+                    }
+                }
+                self.persist_sites();
+            }
+            SitesAction::AskUnknown(ask) => {
+                let new = Settings {
+                    ask_unknown_sites: ask,
+                    ..self.store.settings().clone()
+                };
+                self.save_settings(new);
+            }
+        }
+    }
+
+    /// The Add site dialog. Hidden (not closed) while a prompt is on screen.
+    fn add_site_ui(&mut self, ctx: &egui::Context, pal: &Palette) {
+        if !(self.prompts.is_empty() || self.prompts.is_set_aside()) {
+            return;
+        }
+        let live = self.live_sites();
+        let Some(state) = self.add_site.as_mut() else {
+            return;
+        };
+        let r = Modal::new(Id::unique("ovnp-add-site"))
+            .frame(approval::modal_frame(pal))
+            .show(ctx, |ui| sites::add_site_modal(ui, state, &live, pal));
+        match r.inner {
+            Some(AddSiteResult::Add(origin)) => {
+                let added = self
+                    .sites
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .allow(&origin, SiteKind::Website);
+                match added {
+                    Ok(()) => {
+                        self.persist_sites();
+                        self.add_site = None;
+                    }
+                    Err(_) => state.error = Some(t!("sites.add_invalid").into_owned()),
+                }
+            }
+            Some(AddSiteResult::Cancel) => self.add_site = None,
+            None if r.should_close() => self.add_site = None,
+            None => {}
+        }
     }
 
     /// The front prompt as a modal, unless the user set it aside.
@@ -520,8 +934,15 @@ impl OvnpApp {
         if self.prompts.is_set_aside() {
             return;
         }
+        let sites = Arc::clone(&self.sites);
         let act = match self.prompts.front_mut() {
             Some(Prompt::Approval(p)) => {
+                p.site_asks_every_time = sites
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .allowed
+                    .iter()
+                    .any(|a| a.origin == p.req.request.origin && a.ask_every_time);
                 let busy = p.submitted.is_some();
                 let r = Modal::new(Id::unique(("ovnp-approval", p.id())))
                     .frame(approval::modal_frame(pal))
@@ -630,6 +1051,8 @@ impl Drop for OvnpApp {
 mod tests {
     use std::time::Duration;
 
+    use std::path::PathBuf;
+
     use egui_kittest::{
         Harness,
         kittest::{NodeT, Queryable},
@@ -652,31 +1075,109 @@ mod tests {
         harness: Harness<'static, OvnpApp>,
         gateway: mpsc::Sender<GatewayEvent>,
         sites: Arc<RwLock<Sites>>,
+        remember_mode: Arc<RwLock<RememberPin>>,
+        policy: Arc<Mutex<SessionPolicy>>,
+        /// Every module list handed to the token worker.
+        modules: Arc<Mutex<Vec<Vec<ovnp_pkcs11::ModuleInfo>>>>,
+        /// Every (origin, document) the notifier was asked to show.
+        notified: Arc<Mutex<Vec<(String, String)>>>,
+        launch_agents: PathBuf,
         dir: tempfile::TempDir,
+        _home: tempfile::TempDir,
+    }
+
+    #[derive(Default)]
+    struct Options {
+        /// Serve a real gateway (on a free port) instead of a test sender.
+        real_gateway: bool,
+        notify_fails: bool,
+        extra_sites: Vec<&'static str>,
+        settings: Option<Settings>,
     }
 
     fn app() -> Fixture {
+        app_with(Options::default())
+    }
+
+    fn app_with(opts: Options) -> Fixture {
         let dir = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
         let mut store = Store::open(dir.path()).unwrap();
-        store
-            .save_settings(Settings {
-                language: Language::En,
-                theme: ThemePref::Light,
-                ..Settings::default()
-            })
-            .unwrap();
+        let settings = opts.settings.unwrap_or(Settings {
+            language: Language::En,
+            theme: ThemePref::Light,
+            ..Settings::default()
+        });
+        store.save_settings(settings).unwrap();
+        let mut sites = store.sites().clone();
+        for origin in &opts.extra_sites {
+            sites.allow(origin, SiteKind::Website).unwrap();
+        }
+        store.save_sites(sites.clone()).unwrap();
         let tokens = ovnp_pkcs11::spawn_worker(Vec::new(), Duration::from_secs(60));
-        let (rt, gateway) = Runtime::detached(tokens, store.sites().clone());
+        let (mut rt, gateway) = if opts.real_gateway {
+            let rt = Runtime::with_gateway(tokens, sites, dir.path());
+            (rt, mpsc::channel(1).0)
+        } else {
+            Runtime::detached(tokens, sites)
+        };
+        let modules = Arc::new(Mutex::new(Vec::new()));
+        let m = Arc::clone(&modules);
+        rt.set_modules = Arc::new(move |list| m.lock().unwrap().push(list));
+        let notified = Arc::new(Mutex::new(Vec::new()));
+        let n = Arc::clone(&notified);
+        let fails = opts.notify_fails;
+        rt.notifier = Arc::new(move |origin: &str, document: &str| {
+            n.lock()
+                .unwrap()
+                .push((origin.to_owned(), document.to_owned()));
+            if fails {
+                Err("notifications are off".into())
+            } else {
+                Ok(())
+            }
+        });
+        let launch_agents = home.path().join("Library/LaunchAgents");
+        rt.launch_agents = Some(launch_agents.clone());
         let sites = Arc::clone(&rt.sites);
+        let remember_mode = Arc::clone(&rt.remember_mode);
+        let policy = Arc::clone(&rt.policy);
         let harness = Harness::builder()
             .with_size([860.0, 560.0])
-            .build_eframe(move |cc| OvnpApp::new(&cc.egui_ctx, store, rt));
+            .build_eframe(move |cc| OvnpApp::new(&cc.egui_ctx, store, rt, None));
         Fixture {
             harness,
             gateway,
             sites,
+            remember_mode,
+            policy,
+            modules,
+            notified,
+            launch_agents,
             dir,
+            _home: home,
         }
+    }
+
+    fn goto(f: &mut Fixture, page: Page) {
+        f.harness.state_mut().page = page;
+        f.harness.run_steps(3);
+    }
+
+    fn button<'h>(h: &'h Harness<'_, OvnpApp>, label: &'h str) -> egui_kittest::Node<'h> {
+        h.get_by_role_and_label(egui::accesskit::Role::Button, label)
+    }
+
+    /// Runs frames until `done` holds (helper threads deliver results).
+    fn run_until(f: &mut Fixture, mut done: impl FnMut(&OvnpApp) -> bool) {
+        for _ in 0..100 {
+            f.harness.run_steps(1);
+            if done(f.harness.state()) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("condition not reached");
     }
 
     /// Waits out the input guard of a prompt that just arrived.
@@ -973,5 +1474,343 @@ mod tests {
                 "withdraw={withdraw}: the Connect prompt must be visible"
             );
         }
+    }
+
+    #[test]
+    fn remove_builtin_button_disabled() {
+        let _l = crate::test_locale("en");
+        let mut f = app_with(Options {
+            extra_sites: vec!["https://einvoice.example.vn"],
+            ..Options::default()
+        });
+        goto(&mut f, Page::Sites);
+        let builtin = t!("sites.remove_site", site = "thuedientu.gdt.gov.vn").into_owned();
+        let own = t!("sites.remove_site", site = "einvoice.example.vn").into_owned();
+        assert!(button(&f.harness, &builtin).accesskit_node().is_disabled());
+        assert!(!button(&f.harness, &own).accesskit_node().is_disabled());
+        assert!(
+            f.harness
+                .query_by_label(&t!("sites.count", count = 3))
+                .is_some()
+        );
+
+        button(&f.harness, &own).click();
+        f.harness.run_steps(3);
+        assert!(
+            !f.sites
+                .read()
+                .unwrap()
+                .is_allowed("https://einvoice.example.vn")
+        );
+        let reopened = Store::open(f.dir.path()).unwrap();
+        assert!(!reopened.sites().is_allowed("https://einvoice.example.vn"));
+        // The header count follows the rows.
+        assert!(
+            f.harness
+                .query_by_label(&t!("sites.count", count = 2))
+                .is_some()
+        );
+        assert!(f.harness.query_by_label(&own).is_none());
+    }
+
+    #[test]
+    fn add_site_modal_validates_and_adds() {
+        let _l = crate::test_locale("en");
+        let mut f = app();
+        goto(&mut f, Page::Sites);
+        button(&f.harness, &t!("sites.add")).click();
+        f.harness.run_steps(3);
+        let field = f.harness.get_by_role(egui::accesskit::Role::TextInput);
+        field.focus();
+        f.harness.run_steps(1);
+        f.harness
+            .get_by_role(egui::accesskit::Role::TextInput)
+            .type_text("ftp://files.example.vn");
+        f.harness.run_steps(2);
+        button(&f.harness, &t!("sites.add_button")).click();
+        f.harness.run_steps(3);
+        assert!(f.harness.query_by_label(&t!("sites.add_invalid")).is_some());
+        assert_eq!(f.sites.read().unwrap().allowed.len(), 2);
+
+        f.harness.state_mut().add_site.as_mut().unwrap().text = "HoaDon.example.vn".into();
+        f.harness.run_steps(2);
+        button(&f.harness, &t!("sites.add_button")).click();
+        f.harness.run_steps(3);
+        assert!(f.harness.state().add_site.is_none(), "dialog closes");
+        assert!(
+            f.sites
+                .read()
+                .unwrap()
+                .is_allowed("https://hoadon.example.vn")
+        );
+        let reopened = Store::open(f.dir.path()).unwrap();
+        let added = reopened
+            .sites()
+            .allowed
+            .iter()
+            .find(|a| a.origin == "https://hoadon.example.vn")
+            .expect("saved");
+        assert_eq!(added.kind, SiteKind::Website);
+        assert!(
+            f.harness
+                .query_by_label(&t!("sites.count", count = 3))
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn settings_change_persists_and_applies() {
+        let _l = crate::test_locale("en");
+        let mut f = app();
+        goto(&mut f, Page::Settings);
+        f.harness.get_by_value(&t!("settings.pin_never")).click();
+        f.harness.run_steps(3);
+        f.harness
+            .get_by_label(&t!("settings.pin_five_minutes"))
+            .click();
+        f.harness.run_steps(3);
+        let reopened = Store::open(f.dir.path()).unwrap();
+        assert_eq!(reopened.settings().remember_pin, RememberPin::FiveMinutes);
+        assert_eq!(*f.remember_mode.read().unwrap(), RememberPin::FiveMinutes);
+
+        // "Ask about unknown sites" reaches the gateway at once too.
+        goto(&mut f, Page::Sites);
+        f.harness.get_by_label(&t!("sites.ask_unknown")).click();
+        f.harness.run_steps(3);
+        assert!(!f.harness.state().ask_unknown.load(Ordering::SeqCst));
+        assert!(
+            !Store::open(f.dir.path())
+                .unwrap()
+                .settings()
+                .ask_unknown_sites
+        );
+    }
+
+    #[test]
+    fn custom_module_added_triggers_rescan() {
+        let _l = crate::test_locale("en");
+        let mut f = app();
+        let lib = tempfile::Builder::new().suffix(".so").tempfile().unwrap();
+        let tx = f.harness.state().dialogs.sender();
+        tx.send(DialogResult::Library(lib.path().to_path_buf()))
+            .unwrap();
+        f.harness.run_steps(3);
+        let calls = f.modules.lock().unwrap().clone();
+        let last = calls.last().expect("set_modules was called");
+        assert!(last.iter().any(|m| m.path == lib.path()), "{last:?}");
+        let reopened = Store::open(f.dir.path()).unwrap();
+        assert_eq!(
+            reopened.settings().custom_modules,
+            vec![lib.path().to_path_buf()]
+        );
+        // Adding the same library again does not list it twice.
+        tx.send(DialogResult::Library(lib.path().to_path_buf()))
+            .unwrap();
+        f.harness.run_steps(3);
+        let reopened = Store::open(f.dir.path()).unwrap();
+        assert_eq!(reopened.settings().custom_modules.len(), 1);
+    }
+
+    #[test]
+    fn port_field_validates_saves_and_says_when_it_applies() {
+        let _l = crate::test_locale("en");
+        let mut f = app();
+        goto(&mut f, Page::Settings);
+        let set_port = |f: &mut Fixture, text: &str| {
+            f.harness.state_mut().settings_page_port(text);
+            f.harness.run_steps(1);
+            f.harness
+                .get_by_role(egui::accesskit::Role::TextInput)
+                .focus();
+            f.harness.run_steps(1);
+            f.harness.key_press(egui::Key::Enter);
+            f.harness.run_steps(3);
+        };
+        set_port(&mut f, "80");
+        assert!(
+            f.harness
+                .query_by_label(&t!("settings.port_invalid"))
+                .is_some()
+        );
+        assert_eq!(Store::open(f.dir.path()).unwrap().settings().port, 52080);
+
+        set_port(&mut f, "53000");
+        assert!(
+            f.harness
+                .query_by_label(&t!("settings.port_invalid"))
+                .is_none()
+        );
+        assert_eq!(Store::open(f.dir.path()).unwrap().settings().port, 53000);
+        assert!(
+            f.harness
+                .query_by_label(&t!("settings.port_restart"))
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn silent_signature_raises_notification() {
+        let _l = crate::test_locale("en");
+        let mut f = app();
+        f.gateway
+            .try_send(GatewayEvent::SilentSigned {
+                origin: "https://einvoice.example.vn".into(),
+                document: "Hóa đơn #000185".into(),
+            })
+            .unwrap();
+        let notified = Arc::clone(&f.notified);
+        run_until(&mut f, |_| !notified.lock().unwrap().is_empty());
+        assert_eq!(
+            *f.notified.lock().unwrap(),
+            vec![(
+                "https://einvoice.example.vn".to_string(),
+                "Hóa đơn #000185".to_string()
+            )]
+        );
+        f.harness.run_steps(3);
+        assert!(f.harness.state().toasts.is_empty(), "no fallback needed");
+    }
+
+    #[test]
+    fn notification_failure_shows_toast_and_raises_window() {
+        let _l = crate::test_locale("en");
+        let mut f = app_with(Options {
+            notify_fails: true,
+            ..Options::default()
+        });
+        f.harness.run_steps(2);
+        assert!(f.harness.state().guard_until.is_none());
+        f.gateway
+            .try_send(GatewayEvent::SilentSigned {
+                origin: "https://einvoice.example.vn".into(),
+                document: "Hóa đơn #000185".into(),
+            })
+            .unwrap();
+        run_until(&mut f, |app| !app.toasts.is_empty());
+        let expected = t!(
+            "toast.silent_signed",
+            origin = "einvoice.example.vn",
+            document = "Hóa đơn #000185"
+        )
+        .into_owned();
+        let app = f.harness.state();
+        assert!(
+            app.toasts.iter().any(|t| t.text == expected),
+            "missing toast {expected:?}"
+        );
+        assert!(app.guard_until.is_some(), "the window was raised");
+    }
+
+    #[test]
+    fn settings_save_failure_shows_toast() {
+        use std::os::unix::fs::PermissionsExt;
+        let _l = crate::test_locale("en");
+        let mut f = app();
+        f.harness.run_steps(2);
+        let dir = f.dir.path().to_path_buf();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let new = Settings {
+            theme: ThemePref::Dark,
+            ..f.harness.state().store.settings().clone()
+        };
+        f.harness.state_mut().save_settings(new);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let expected = t!("toast.settings_save_failed").into_owned();
+        assert!(
+            f.harness.state().toasts.iter().any(|t| t.text == expected),
+            "missing toast"
+        );
+    }
+
+    #[test]
+    fn start_at_login_writes_launch_agent_in_given_dir() {
+        let _l = crate::test_locale("en");
+        let mut f = app();
+        let plist = crate::login_item::plist_path(&f.launch_agents);
+        goto(&mut f, Page::Settings);
+        // On by default; switching it off removes the agent, on writes it.
+        let label = t!("settings.start_at_login").into_owned();
+        f.harness.get_by_label(&label).click();
+        f.harness.run_steps(3);
+        assert!(!plist.exists());
+        f.harness.get_by_label(&label).click();
+        f.harness.run_steps(3);
+        if cfg!(target_os = "macos") {
+            let text = std::fs::read_to_string(&plist).unwrap();
+            let exe = std::env::current_exe().unwrap();
+            assert!(text.contains(&*exe.to_string_lossy()), "{text}");
+        }
+    }
+
+    #[test]
+    fn pause_stops_gateway_and_resume_restarts_on_saved_port() {
+        let _l = crate::test_locale("en");
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = free.local_addr().unwrap().port();
+        drop(free);
+        let mut f = app_with(Options {
+            real_gateway: true,
+            settings: Some(Settings {
+                language: Language::En,
+                theme: ThemePref::Light,
+                port,
+                ..Settings::default()
+            }),
+            ..Options::default()
+        });
+        f.harness.run_steps(2);
+        let GatewayStatus::Listening(addr) = f.harness.state().gateway_status() else {
+            panic!("gateway not listening")
+        };
+        f.harness.state_mut().on_tray(TrayAction::TogglePause);
+        f.harness.run_steps(3);
+        assert_eq!(f.harness.state().gateway_status(), GatewayStatus::Paused);
+        assert!(f.harness.query_by_label(&t!("status.paused")).is_some());
+        assert!(std::net::TcpStream::connect(addr).is_err());
+
+        f.harness.state_mut().on_tray(TrayAction::TogglePause);
+        f.harness.run_steps(3);
+        let GatewayStatus::Listening(again) = f.harness.state().gateway_status() else {
+            panic!("gateway did not resume")
+        };
+        assert_eq!(again.port(), port);
+        assert!(std::net::TcpStream::connect(again).is_ok());
+    }
+
+    #[test]
+    fn tray_review_brings_set_aside_request_back_with_guard() {
+        let _l = crate::test_locale("en");
+        let mut f = app();
+        let (req, _rx) = request(1, PinState::Ok);
+        f.gateway.try_send(GatewayEvent::Approval(req)).unwrap();
+        f.harness.run_steps(3);
+        pass_guard(&mut f);
+        f.harness.key_press(egui::Key::Escape);
+        f.harness.run_steps(3);
+        assert!(f.harness.state().prompts.is_set_aside());
+        assert!(f.harness.state().guard_until.is_none());
+
+        f.harness.state_mut().on_tray(TrayAction::Review);
+        f.harness.run_steps(2);
+        assert!(!f.harness.state().prompts.is_set_aside());
+        assert!(f.harness.state().guard_until.is_some(), "input guard armed");
+        assert_eq!(
+            f.harness.state().tray_view().review,
+            Some(t!("tray.review", origin = "einvoice.example.vn").into_owned())
+        );
+    }
+
+    #[test]
+    fn tray_quit_forgets_pins_and_quits() {
+        let _l = crate::test_locale("en");
+        let mut f = app();
+        f.policy.lock().unwrap().remember_pin(
+            "S1",
+            zeroize::Zeroizing::new("123456".into()),
+            RememberPin::UntilUnplug,
+        );
+        f.harness.state_mut().on_tray(TrayAction::Quit);
+        assert!(f.policy.lock().unwrap().pin_for("S1").is_none());
+        assert!(f.harness.state().quitting);
     }
 }
