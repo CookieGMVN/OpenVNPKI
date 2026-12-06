@@ -1,0 +1,709 @@
+//! HTTP API tests for the gateway, driven through `tower::ServiceExt::oneshot`
+//! with a scriptable fake token backend and a fake approver reading `events`.
+
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{HeaderMap, Request, StatusCode};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
+use http_body_util::BodyExt;
+use ovnp_core::{
+    CertId, CertInfo, DigestAlg, KeyKind, LogEntry, Outcome, OvnpError, PinState, SignResult,
+    TokenInfo,
+};
+use ovnp_gateway::{
+    ApprovalDecision, ApprovalRequest, GatewayEvent, GatewayState, SessionPolicy, SystemClock,
+    TokenBackend, router, serve,
+};
+use ovnp_store::{RememberPin, RequestLog, SiteKind, Sites};
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+use tokio::time::timeout;
+use tower::ServiceExt;
+use zeroize::Zeroizing;
+
+const ALLOWED: &str = "https://dichvucong.gov.vn";
+const SERIAL: &str = "TOK1";
+const SIG: &[u8] = b"fake-signature-bytes";
+const CERT_DER: &[u8] = b"fake-cert-der";
+const SPKI: &[u8] = b"fake-spki";
+const HANG: Duration = Duration::from_secs(5);
+
+type SignFn = dyn Fn(&str) -> Result<SignResult, OvnpError> + Send + Sync;
+
+struct FakeBackend {
+    tokens: Vec<TokenInfo>,
+    sign_fn: Box<SignFn>,
+    signs: AtomicUsize,
+}
+
+impl FakeBackend {
+    /// "123456" signs; any other PIN is incorrect.
+    fn new() -> Self {
+        Self::with(|pin| {
+            if pin == "123456" {
+                Ok(ok_result())
+            } else {
+                Err(OvnpError::PinIncorrect)
+            }
+        })
+    }
+
+    fn with(f: impl Fn(&str) -> Result<SignResult, OvnpError> + Send + Sync + 'static) -> Self {
+        Self {
+            tokens: vec![token()],
+            sign_fn: Box::new(f),
+            signs: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl TokenBackend for FakeBackend {
+    fn tokens(&self) -> Vec<TokenInfo> {
+        self.tokens.clone()
+    }
+
+    fn sign(
+        &self,
+        cert: &CertId,
+        alg: DigestAlg,
+        digest: &[u8],
+        pin: &str,
+    ) -> Result<SignResult, OvnpError> {
+        assert_eq!(cert, &cert_id());
+        assert_eq!(alg, DigestAlg::Sha256);
+        assert_eq!(digest.len(), 32);
+        let r = (self.sign_fn)(pin);
+        self.signs.fetch_add(1, Ordering::SeqCst);
+        r
+    }
+}
+
+fn ok_result() -> SignResult {
+    SignResult {
+        signature: SIG.to_vec(),
+        certificate_der: CERT_DER.to_vec(),
+        public_key_spki: SPKI.to_vec(),
+    }
+}
+
+fn cert_id() -> CertId {
+    CertId::new(SERIAL, &[0x01])
+}
+
+fn cert() -> CertInfo {
+    let not_before = time::macros::datetime!(2025-01-01 00:00 UTC);
+    CertInfo {
+        id: cert_id(),
+        subject_cn: "CONG TY A".into(),
+        organization: Some("CONG TY A".into()),
+        tax_code: Some("0101234567".into()),
+        personal_id: None,
+        issuer_cn: "VNPT-CA".into(),
+        serial_hex: "0a1b".into(),
+        not_before,
+        not_after: not_before + time::Duration::days(730),
+        key: KeyKind::Rsa { bits: 2048 },
+        sha256_fingerprint_hex: "00".into(),
+        der: CERT_DER.to_vec(),
+    }
+}
+
+fn token() -> TokenInfo {
+    TokenInfo {
+        slot_id: 0,
+        label: "VNPT".into(),
+        manufacturer: "VNPT".into(),
+        model: "Token".into(),
+        serial: SERIAL.into(),
+        module: "/x/lib.so".into(),
+        pin_state: PinState::Ok,
+        certs: vec![cert()],
+    }
+}
+
+struct Harness {
+    app: Router,
+    state: GatewayState,
+    events: mpsc::Receiver<GatewayEvent>,
+    backend: Arc<FakeBackend>,
+    _dir: tempfile::TempDir,
+}
+
+fn harness(backend: FakeBackend) -> Harness {
+    let dir = tempfile::tempdir().unwrap();
+    let mut sites = Sites::default();
+    sites.allow(ALLOWED, SiteKind::Website).unwrap();
+    let (tx, rx) = mpsc::channel(64);
+    let backend = Arc::new(backend);
+    let state = GatewayState {
+        backend: backend.clone(),
+        sites: Arc::new(RwLock::new(sites)),
+        ask_unknown: Arc::new(AtomicBool::new(true)),
+        remember_mode: Arc::new(RwLock::new(RememberPin::FiveMinutes)),
+        policy: Arc::new(Mutex::new(SessionPolicy::new(Arc::new(SystemClock)))),
+        events: tx,
+        log: Arc::new(Mutex::new(
+            RequestLog::open(&dir.path().join("requests.jsonl")).unwrap(),
+        )),
+    };
+    Harness {
+        app: router(state.clone()),
+        state,
+        events: rx,
+        backend,
+        _dir: dir,
+    }
+}
+
+impl Harness {
+    fn log(&self) -> Vec<LogEntry> {
+        let mut v = self.state.log.lock().unwrap().recent(100);
+        v.reverse();
+        v
+    }
+
+    fn outcomes(&self) -> Vec<Outcome> {
+        self.log().into_iter().map(|e| e.outcome).collect()
+    }
+
+    fn spawn(&self, req: Request<Body>) -> tokio::task::JoinHandle<(StatusCode, HeaderMap, Value)> {
+        let app = self.app.clone();
+        tokio::spawn(async move { call(app, req).await })
+    }
+
+    /// Next `Approval` event, skipping `Logged` ones.
+    async fn next_approval(&mut self) -> ApprovalRequest {
+        next_approval(&mut self.events).await
+    }
+
+    /// Everything currently queued, without waiting.
+    fn drain(&mut self) -> Vec<GatewayEvent> {
+        let mut v = Vec::new();
+        while let Ok(e) = self.events.try_recv() {
+            v.push(e);
+        }
+        v
+    }
+}
+
+async fn next_approval(rx: &mut mpsc::Receiver<GatewayEvent>) -> ApprovalRequest {
+    loop {
+        match timeout(HANG, rx.recv()).await.expect("approval timed out") {
+            Some(GatewayEvent::Approval(a)) => return a,
+            Some(GatewayEvent::Logged(_)) => continue,
+            Some(_) => panic!("unexpected event while waiting for approval"),
+            None => panic!("events channel closed"),
+        }
+    }
+}
+
+async fn call(app: Router, req: Request<Body>) -> (StatusCode, HeaderMap, Value) {
+    let resp = timeout(HANG, app.oneshot(req))
+        .await
+        .expect("request timed out")
+        .unwrap();
+    let status = resp.status();
+    let headers = resp.headers().clone();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let body = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+    };
+    (status, headers, body)
+}
+
+fn get(path: &str, origin: Option<&str>) -> Request<Body> {
+    let mut b = Request::get(path);
+    if let Some(o) = origin {
+        b = b.header("origin", o);
+    }
+    b.body(Body::empty()).unwrap()
+}
+
+fn sign_body(digest: &[u8]) -> Value {
+    json!({
+        "certId": cert_id().0,
+        "digestAlg": "SHA-256",
+        "digest": B64.encode(digest),
+        "document": {"name": "hoadon.xml", "kind": "xml", "summary": "Invoice 1"}
+    })
+}
+
+fn sign_req(origin: &str, body: &Value) -> Request<Body> {
+    Request::post("/v1/sign")
+        .header("origin", origin)
+        .header("content-type", "application/json")
+        .body(Body::from(serde_json::to_vec(body).unwrap()))
+        .unwrap()
+}
+
+fn approve(pin: &str) -> ApprovalDecision {
+    ApprovalDecision::Approve {
+        pin: Zeroizing::new(pin.to_string()),
+        remember: false,
+        silent_10min: false,
+    }
+}
+
+fn header<'a>(h: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    h.get(name).map(|v| v.to_str().unwrap())
+}
+
+#[tokio::test]
+async fn status_reports_counts() {
+    let h = harness(FakeBackend::new());
+    let (status, headers, body) = call(h.app.clone(), get("/v1/status", None)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["version"], "0.1.0");
+    assert_eq!(body["tokens"], 1);
+    assert_eq!(body["certificates"], 1);
+    assert!(headers.get("access-control-allow-origin").is_none());
+}
+
+#[tokio::test]
+async fn certificates_allowed_origin_gets_cors() {
+    let h = harness(FakeBackend::new());
+    let (status, headers, body) = call(h.app.clone(), get("/v1/certificates", Some(ALLOWED))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        header(&headers, "access-control-allow-origin"),
+        Some(ALLOWED)
+    );
+    assert_eq!(header(&headers, "vary"), Some("origin"));
+    let c = &body[0];
+    assert_eq!(c["id"], cert_id().0);
+    assert_eq!(c["subjectCn"], "CONG TY A");
+    assert_eq!(c["organization"], "CONG TY A");
+    assert_eq!(c["taxCode"], "0101234567");
+    assert_eq!(c["personalId"], Value::Null);
+    assert_eq!(c["issuerCn"], "VNPT-CA");
+    assert_eq!(c["serialHex"], "0a1b");
+    assert_eq!(c["notBefore"], "2025-01-01T00:00:00Z");
+    assert_eq!(c["key"], "RSA-2048");
+    assert_eq!(c["pinState"], "ok");
+    assert_eq!(c["certificate"], B64.encode(CERT_DER));
+    // Listing is not logged.
+    assert!(h.log().is_empty());
+}
+
+#[tokio::test]
+async fn unknown_origin_blocked_when_ask_off() {
+    let mut h = harness(FakeBackend::new());
+    h.state.ask_unknown.store(false, Ordering::SeqCst);
+    let (status, headers, body) = call(
+        h.app.clone(),
+        get("/v1/certificates", Some("https://evil.example")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["error"], "origin_not_allowed");
+    assert!(headers.get("access-control-allow-origin").is_none());
+    let sites = h.state.sites.read().unwrap();
+    assert!(
+        sites
+            .blocked
+            .iter()
+            .any(|b| b.origin == "https://evil.example")
+    );
+    assert!(!sites.is_allowed("https://evil.example"));
+    drop(sites);
+    assert_eq!(h.outcomes(), vec![Outcome::Blocked]);
+    // No dialog: only the Logged event.
+    let events = h.drain();
+    assert_eq!(events.len(), 1);
+    assert!(matches!(&events[0], GatewayEvent::Logged(e) if e.outcome == Outcome::Blocked));
+}
+
+#[tokio::test]
+async fn missing_or_null_origin_is_rejected() {
+    let h = harness(FakeBackend::new());
+    for origin in [None, Some("null")] {
+        let (status, headers, body) = call(h.app.clone(), get("/v1/certificates", origin)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{origin:?}");
+        assert_eq!(body["error"], "origin_not_allowed");
+        assert!(headers.get("access-control-allow-origin").is_none());
+    }
+}
+
+#[tokio::test]
+async fn unknown_origin_asks_user_and_allows() {
+    let mut h = harness(FakeBackend::new());
+    let pending = h.spawn(get("/v1/certificates", Some("https://Einvoice.Example.vn")));
+    match timeout(HANG, h.events.recv()).await.unwrap().unwrap() {
+        GatewayEvent::Connect(c) => {
+            assert_eq!(c.origin, "https://einvoice.example.vn");
+            c.reply.send(true).unwrap();
+        }
+        _ => panic!("expected Connect"),
+    }
+    let (status, headers, _) = pending.await.unwrap();
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        header(&headers, "access-control-allow-origin"),
+        Some("https://Einvoice.Example.vn")
+    );
+    assert!(
+        h.state
+            .sites
+            .read()
+            .unwrap()
+            .is_allowed("https://einvoice.example.vn")
+    );
+}
+
+#[tokio::test]
+async fn preflight_answers_private_network() {
+    let h = harness(FakeBackend::new());
+    let req = Request::options("/v1/sign")
+        .header("origin", ALLOWED)
+        .header("access-control-request-method", "POST")
+        .header("access-control-request-headers", "content-type")
+        .header("access-control-request-private-network", "true")
+        .body(Body::empty())
+        .unwrap();
+    let (status, headers, _) = call(h.app.clone(), req).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        header(&headers, "access-control-allow-origin"),
+        Some(ALLOWED)
+    );
+    assert_eq!(
+        header(&headers, "access-control-allow-private-network"),
+        Some("true")
+    );
+    assert!(
+        header(&headers, "access-control-allow-methods")
+            .unwrap()
+            .contains("POST")
+    );
+    assert_eq!(
+        header(&headers, "access-control-allow-headers"),
+        Some("content-type")
+    );
+    assert_eq!(header(&headers, "access-control-max-age"), Some("600"));
+    assert_eq!(header(&headers, "vary"), Some("origin"));
+
+    // Unknown origin with ask_unknown off is refused at preflight.
+    h.state.ask_unknown.store(false, Ordering::SeqCst);
+    let req = Request::options("/v1/sign")
+        .header("origin", "https://evil.example")
+        .header("access-control-request-method", "POST")
+        .body(Body::empty())
+        .unwrap();
+    let (status, headers, _) = call(h.app.clone(), req).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(headers.get("access-control-allow-origin").is_none());
+}
+
+#[tokio::test]
+async fn sign_approved_returns_signature() {
+    let mut h = harness(FakeBackend::new());
+    let pending = h.spawn(sign_req(ALLOWED, &sign_body(&[7; 32])));
+    let a = h.next_approval().await;
+    assert_eq!(a.request.origin, ALLOWED);
+    assert_eq!(a.request.cert_id, cert_id());
+    assert_eq!(a.request.digest, vec![7; 32]);
+    assert_eq!(a.request.document.name, "hoadon.xml");
+    assert_eq!(a.token_serial, SERIAL);
+    assert_eq!(a.pin_state, PinState::Ok);
+    assert_eq!(a.previous_error, None);
+    a.reply.send(approve("123456")).ok().unwrap();
+    let (status, headers, body) = pending.await.unwrap();
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        header(&headers, "access-control-allow-origin"),
+        Some(ALLOWED)
+    );
+    assert_eq!(
+        B64.decode(body["signature"].as_str().unwrap()).unwrap(),
+        SIG
+    );
+    assert_eq!(
+        B64.decode(body["certificate"].as_str().unwrap()).unwrap(),
+        CERT_DER
+    );
+    assert_eq!(
+        B64.decode(body["publicKey"].as_str().unwrap()).unwrap(),
+        SPKI
+    );
+    let log = h.log();
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0].outcome, Outcome::Signed);
+    assert_eq!(log[0].cert_label.as_deref(), Some("CONG TY A"));
+    assert_eq!(log[0].document.as_deref(), Some("hoadon.xml"));
+    // remember=false: nothing kept.
+    assert!(h.state.policy.lock().unwrap().pin_for(SERIAL).is_none());
+}
+
+#[tokio::test]
+async fn sign_denied_returns_403() {
+    let mut h = harness(FakeBackend::new());
+    let pending = h.spawn(sign_req(ALLOWED, &sign_body(&[7; 32])));
+    let a = h.next_approval().await;
+    a.reply.send(ApprovalDecision::Deny).ok().unwrap();
+    let (status, _, body) = pending.await.unwrap();
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["error"], "denied");
+    assert_eq!(h.outcomes(), vec![Outcome::Denied]);
+    assert_eq!(h.backend.signs.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn sign_rejects_bad_digest() {
+    let mut h = harness(FakeBackend::new());
+    let (status, _, body) = call(h.app.clone(), sign_req(ALLOWED, &sign_body(&[7; 31]))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "bad_digest");
+
+    let mut wrong_alg = sign_body(&[7; 32]);
+    wrong_alg["digestAlg"] = json!("SHA-1");
+    let (status, _, body) = call(h.app.clone(), sign_req(ALLOWED, &wrong_alg)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "bad_digest");
+
+    let (status, _, body) = call(h.app.clone(), sign_req(ALLOWED, &json!({"certId": "x"}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "bad_request");
+
+    assert!(h.drain().is_empty(), "approver must never be called");
+    assert_eq!(h.backend.signs.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn sign_body_over_64k_rejected() {
+    let mut h = harness(FakeBackend::new());
+    let mut body = sign_body(&[7; 32]);
+    body["document"]["summary"] = json!("x".repeat(70 * 1024));
+    let (status, _, _) = call(h.app.clone(), sign_req(ALLOWED, &body)).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(h.drain().is_empty());
+}
+
+#[tokio::test]
+async fn wrong_pin_reasks_within_same_request() {
+    let mut h = harness(FakeBackend::new());
+    let pending = h.spawn(sign_req(ALLOWED, &sign_body(&[7; 32])));
+    let first = h.next_approval().await;
+    assert_eq!(first.previous_error, None);
+    let id = first.id;
+    first
+        .reply
+        .send(ApprovalDecision::Approve {
+            pin: Zeroizing::new("000000".into()),
+            remember: true,
+            silent_10min: true,
+        })
+        .ok()
+        .unwrap();
+    let second = h.next_approval().await;
+    assert_eq!(second.id, id);
+    assert_eq!(second.previous_error.as_deref(), Some("pin_incorrect"));
+    // The failed PIN must not have been remembered.
+    assert!(h.state.policy.lock().unwrap().pin_for(SERIAL).is_none());
+    second.reply.send(approve("123456")).ok().unwrap();
+    let (status, _, body) = pending.await.unwrap();
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        B64.decode(body["signature"].as_str().unwrap()).unwrap(),
+        SIG
+    );
+    assert_eq!(h.backend.signs.load(Ordering::SeqCst), 2);
+    assert!(h.state.policy.lock().unwrap().pin_for(SERIAL).is_none());
+    assert_eq!(h.outcomes(), vec![Outcome::WrongPin, Outcome::Signed]);
+    assert!(
+        h.drain()
+            .iter()
+            .all(|e| matches!(e, GatewayEvent::Logged(_))),
+        "no third approval"
+    );
+}
+
+#[tokio::test]
+async fn sign_token_removed_returns_409() {
+    let mut h = harness(FakeBackend::with(|_| Err(OvnpError::TokenRemoved)));
+    let pending = h.spawn(sign_req(ALLOWED, &sign_body(&[7; 32])));
+    let a = h.next_approval().await;
+    a.reply.send(approve("123456")).ok().unwrap();
+    let (status, _, body) = pending.await.unwrap();
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"], "token_removed");
+    assert_eq!(h.outcomes(), vec![Outcome::TokenRemoved]);
+}
+
+#[tokio::test]
+async fn concurrent_signs_are_serialized() {
+    let mut h = harness(FakeBackend::new());
+    let mut b2 = sign_body(&[8; 32]);
+    b2["document"]["name"] = json!("second.xml");
+    let p1 = h.spawn(sign_req(ALLOWED, &sign_body(&[7; 32])));
+    let p2 = h.spawn(sign_req(ALLOWED, &b2));
+
+    let first = h.next_approval().await;
+    // While the first dialog is open, no second dialog may appear.
+    assert!(
+        timeout(Duration::from_millis(200), h.next_approval())
+            .await
+            .is_err(),
+        "second approval arrived before the first was answered"
+    );
+    assert_eq!(h.backend.signs.load(Ordering::SeqCst), 0);
+    let first_doc = first.request.document.name.clone();
+    first.reply.send(approve("123456")).ok().unwrap();
+
+    let second = h.next_approval().await;
+    // The first request's sign finished before the second dialog opened.
+    assert_eq!(h.backend.signs.load(Ordering::SeqCst), 1);
+    assert_ne!(second.id, first.id);
+    let docs: HashSet<String> = [first_doc, second.request.document.name.clone()].into();
+    assert_eq!(
+        docs,
+        ["hoadon.xml".to_string(), "second.xml".to_string()].into()
+    );
+    second.reply.send(approve("123456")).ok().unwrap();
+
+    assert_eq!(p1.await.unwrap().0, StatusCode::OK);
+    assert_eq!(p2.await.unwrap().0, StatusCode::OK);
+    assert_eq!(h.outcomes(), vec![Outcome::Signed, Outcome::Signed]);
+}
+
+#[tokio::test]
+async fn client_disconnect_cancels_approval() {
+    let mut h = harness(FakeBackend::new());
+    let mut fut = Box::pin(
+        h.app
+            .clone()
+            .oneshot(sign_req(ALLOWED, &sign_body(&[7; 32]))),
+    );
+    let mut a = tokio::select! {
+        _ = &mut fut => panic!("request finished without approval"),
+        a = next_approval(&mut h.events) => a,
+    };
+    assert!(!a.reply.is_closed());
+    drop(fut);
+    timeout(Duration::from_secs(1), a.reply.closed())
+        .await
+        .expect("reply not closed after client disconnect");
+    assert!(a.reply.is_closed());
+    assert_eq!(h.outcomes(), vec![Outcome::Cancelled]);
+    let events = h.drain();
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, GatewayEvent::Logged(l) if l.outcome == Outcome::Cancelled))
+    );
+    assert_eq!(h.backend.signs.load(Ordering::SeqCst), 0);
+    // The serialization lock was released: a new request gets a dialog.
+    let pending = h.spawn(sign_req(ALLOWED, &sign_body(&[7; 32])));
+    h.next_approval()
+        .await
+        .reply
+        .send(ApprovalDecision::Deny)
+        .ok()
+        .unwrap();
+    assert_eq!(pending.await.unwrap().0, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn ui_dropping_reply_returns_cancelled_403() {
+    let mut h = harness(FakeBackend::new());
+    let pending = h.spawn(sign_req(ALLOWED, &sign_body(&[7; 32])));
+    drop(h.next_approval().await);
+    let (status, _, body) = pending.await.unwrap();
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["error"], "cancelled");
+    assert_eq!(h.outcomes(), vec![Outcome::Cancelled]);
+}
+
+#[tokio::test]
+async fn silent_grant_skips_dialog_and_announces() {
+    let mut h = harness(FakeBackend::new());
+    {
+        let mut p = h.state.policy.lock().unwrap();
+        p.remember_pin(
+            SERIAL,
+            Zeroizing::new("123456".into()),
+            RememberPin::FiveMinutes,
+        );
+        assert!(p.grant_silent(ALLOWED, &cert_id()));
+    }
+    let (status, _, body) = call(h.app.clone(), sign_req(ALLOWED, &sign_body(&[7; 32]))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        B64.decode(body["signature"].as_str().unwrap()).unwrap(),
+        SIG
+    );
+    let events = h.drain();
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, GatewayEvent::Approval(_)))
+    );
+    let silent: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            GatewayEvent::SilentSigned { origin, document } => Some((origin, document)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(silent.len(), 1);
+    assert_eq!(silent[0].0, ALLOWED);
+    assert_eq!(silent[0].1, "hoadon.xml");
+    assert_eq!(h.outcomes(), vec![Outcome::SignedSilently]);
+}
+
+#[tokio::test]
+async fn approve_with_remember_and_silent_updates_policy() {
+    let mut h = harness(FakeBackend::new());
+    let pending = h.spawn(sign_req(ALLOWED, &sign_body(&[7; 32])));
+    h.next_approval()
+        .await
+        .reply
+        .send(ApprovalDecision::Approve {
+            pin: Zeroizing::new("123456".into()),
+            remember: true,
+            silent_10min: true,
+        })
+        .ok()
+        .unwrap();
+    assert_eq!(pending.await.unwrap().0, StatusCode::OK);
+    let p = h.state.policy.lock().unwrap();
+    assert_eq!(
+        p.pin_for(SERIAL).as_deref().map(String::as_str),
+        Some("123456")
+    );
+    assert!(p.silent_allowed(ALLOWED, &cert_id(), SERIAL));
+}
+
+#[tokio::test]
+async fn serve_binds_loopback_and_falls_back() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let h = harness(FakeBackend::new());
+    // Occupy the first port (if something else already holds it, serve must
+    // skip it just the same).
+    let _occupied = std::net::TcpListener::bind("127.0.0.1:52080");
+    let (addr, server) = serve(h.state.clone(), 52080).await.unwrap();
+    assert!(addr.ip().is_loopback());
+    assert_eq!(addr.port(), 52081);
+
+    let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+    s.write_all(b"GET /v1/status HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut buf = Vec::new();
+    timeout(HANG, s.read_to_end(&mut buf))
+        .await
+        .unwrap()
+        .unwrap();
+    let text = String::from_utf8_lossy(&buf);
+    assert!(text.starts_with("HTTP/1.1 200"), "{text}");
+    assert!(text.contains("\"version\":\"0.1.0\""), "{text}");
+    server.abort();
+}

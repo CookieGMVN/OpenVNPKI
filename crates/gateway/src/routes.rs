@@ -1,0 +1,456 @@
+//! The `/v1` endpoints and the approval-and-sign flow.
+
+use std::sync::atomic::Ordering;
+
+use axum::body::Bytes;
+use axum::extract::rejection::BytesRejection;
+use axum::extract::{DefaultBodyLimit, Extension, State};
+use axum::http::StatusCode;
+use axum::middleware::from_fn_with_state;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
+use ovnp_core::{
+    Action, CertId, CertInfo, DigestAlg, DocumentMeta, KeyKind, Outcome, OvnpError, PinState,
+    SignRequest, SignResult, TokenInfo,
+};
+use ovnp_store::RememberPin;
+use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
+use tokio::sync::oneshot;
+use zeroize::Zeroizing;
+
+use crate::events::{ApprovalDecision, ApprovalRequest, GatewayEvent};
+use crate::origin::{self, Gate, RequestOrigin};
+use crate::server::App;
+
+pub(crate) const PATHS: [&str; 3] = ["/v1/status", "/v1/certificates", "/v1/sign"];
+const BODY_LIMIT: usize = 64 * 1024;
+const DIGEST_LEN: usize = 32;
+
+pub(crate) fn build(app: App) -> Router {
+    let gate = |action| {
+        from_fn_with_state(
+            Gate {
+                app: app.clone(),
+                action,
+            },
+            origin::gate,
+        )
+    };
+    Router::new()
+        .route(
+            "/v1/status",
+            get(status).route_layer(from_fn_with_state(app.clone(), origin::cors_if_allowed)),
+        )
+        .route(
+            "/v1/certificates",
+            get(certificates).route_layer(gate(Action::ListCertificates)),
+        )
+        .route("/v1/sign", post(sign).route_layer(gate(Action::Sign)))
+        .layer(from_fn_with_state(app.clone(), origin::preflight))
+        .layer(DefaultBodyLimit::max(BODY_LIMIT))
+        .with_state(app)
+}
+
+/// `{"error": code}` with its status.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ApiError(StatusCode, &'static str);
+
+impl ApiError {
+    pub(crate) const BAD_REQUEST: Self = Self(StatusCode::BAD_REQUEST, "bad_request");
+    pub(crate) const BAD_DIGEST: Self = Self(StatusCode::BAD_REQUEST, "bad_digest");
+    pub(crate) const ORIGIN_NOT_ALLOWED: Self = Self(StatusCode::FORBIDDEN, "origin_not_allowed");
+    pub(crate) const DENIED: Self = Self(StatusCode::FORBIDDEN, "denied");
+    /// 403 rather than a non-standard 499: the protocol uses RFC 9110 codes only.
+    pub(crate) const CANCELLED: Self = Self(StatusCode::FORBIDDEN, "cancelled");
+    pub(crate) const NO_SUCH_CERTIFICATE: Self = Self(StatusCode::NOT_FOUND, "no_such_certificate");
+    pub(crate) const TOKEN_REMOVED: Self = Self(StatusCode::CONFLICT, "token_removed");
+    pub(crate) const PIN_LOCKED: Self = Self(StatusCode::LOCKED, "pin_locked");
+    pub(crate) const INTERNAL: Self = Self(StatusCode::INTERNAL_SERVER_ERROR, "internal");
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, Json(serde_json::json!({ "error": self.1 }))).into_response()
+    }
+}
+
+async fn tokens(app: &App) -> Result<Vec<TokenInfo>, ApiError> {
+    let backend = app.state.backend.clone();
+    tokio::task::spawn_blocking(move || backend.tokens())
+        .await
+        .map_err(|_| ApiError::INTERNAL)
+}
+
+// ---- GET /v1/status ----
+
+#[derive(Serialize)]
+struct StatusJson {
+    version: &'static str,
+    tokens: usize,
+    certificates: usize,
+}
+
+async fn status(State(app): State<App>) -> Result<Json<StatusJson>, ApiError> {
+    let tokens = tokens(&app).await?;
+    Ok(Json(StatusJson {
+        version: ovnp_core::VERSION,
+        tokens: tokens.len(),
+        certificates: tokens.iter().map(|t| t.certs.len()).sum(),
+    }))
+}
+
+// ---- GET /v1/certificates ----
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CertJson {
+    id: String,
+    subject_cn: String,
+    organization: Option<String>,
+    tax_code: Option<String>,
+    personal_id: Option<String>,
+    issuer_cn: String,
+    serial_hex: String,
+    #[serde(with = "time::serde::rfc3339")]
+    not_before: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    not_after: OffsetDateTime,
+    key: String,
+    pin_state: &'static str,
+    certificate: String,
+}
+
+impl CertJson {
+    fn new(c: &CertInfo, pin_state: PinState) -> Self {
+        CertJson {
+            id: c.id.0.clone(),
+            subject_cn: c.subject_cn.clone(),
+            organization: c.organization.clone(),
+            tax_code: c.tax_code.clone(),
+            personal_id: c.personal_id.clone(),
+            issuer_cn: c.issuer_cn.clone(),
+            serial_hex: c.serial_hex.clone(),
+            not_before: c.not_before,
+            not_after: c.not_after,
+            key: match c.key {
+                KeyKind::Rsa { bits } => format!("RSA-{bits}"),
+                KeyKind::EcP256 => "EC-P256".to_string(),
+            },
+            pin_state: match pin_state {
+                PinState::Ok => "ok",
+                PinState::CountLow => "count_low",
+                PinState::FinalTry => "final_try",
+                PinState::Locked => "locked",
+            },
+            certificate: B64.encode(&c.der),
+        }
+    }
+}
+
+async fn certificates(State(app): State<App>) -> Result<Json<Vec<CertJson>>, ApiError> {
+    let tokens = tokens(&app).await?;
+    Ok(Json(
+        tokens
+            .iter()
+            .flat_map(|t| t.certs.iter().map(|c| CertJson::new(c, t.pin_state)))
+            .collect(),
+    ))
+}
+
+// ---- POST /v1/sign ----
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SignBody {
+    cert_id: String,
+    digest_alg: String,
+    digest: String,
+    document: DocumentBody,
+}
+
+#[derive(Deserialize)]
+struct DocumentBody {
+    name: String,
+    kind: String,
+    #[serde(default)]
+    summary: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SignJson {
+    signature: String,
+    certificate: String,
+    public_key: String,
+}
+
+impl From<SignResult> for SignJson {
+    fn from(r: SignResult) -> Self {
+        SignJson {
+            signature: B64.encode(&r.signature),
+            certificate: B64.encode(&r.certificate_der),
+            public_key: B64.encode(&r.public_key_spki),
+        }
+    }
+}
+
+fn parse_sign(body: &[u8], origin: String) -> Result<SignRequest, ApiError> {
+    let b: SignBody = serde_json::from_slice(body).map_err(|_| ApiError::BAD_REQUEST)?;
+    if b.digest_alg != "SHA-256" {
+        return Err(ApiError::BAD_DIGEST);
+    }
+    let digest = B64.decode(&b.digest).map_err(|_| ApiError::BAD_DIGEST)?;
+    if digest.len() != DIGEST_LEN {
+        return Err(ApiError::BAD_DIGEST);
+    }
+    Ok(SignRequest {
+        origin,
+        cert_id: CertId(b.cert_id),
+        digest_alg: DigestAlg::Sha256,
+        digest,
+        document: DocumentMeta {
+            name: b.document.name,
+            kind: b.document.kind,
+            summary: b.document.summary,
+        },
+    })
+}
+
+async fn sign(
+    State(app): State<App>,
+    Extension(RequestOrigin(origin)): Extension<RequestOrigin>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let body = match body {
+        Ok(b) => b,
+        Err(r) if r.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+            // The protocol defines no body for 413.
+            return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+        }
+        Err(_) => return ApiError::BAD_REQUEST.into_response(),
+    };
+    // Validate before anything reaches the user or the token.
+    let req = match parse_sign(&body, origin) {
+        Ok(r) => r,
+        Err(e) => return e.into_response(),
+    };
+    // From here on exactly one outcome is logged: by `finish`, or as
+    // Cancelled by the guard's drop if the client goes away first.
+    let mut outcome = OutcomeGuard {
+        app: app.clone(),
+        origin: req.origin.clone(),
+        document: req.document.name.clone(),
+        cert_label: None,
+        done: false,
+    };
+    let _serialized = app.sign_lock.lock().await;
+    let result = sign_flow(&app, &req, &mut outcome).await;
+    if !outcome.done {
+        // An early `?` (e.g. a failed blocking task) is not a cancellation.
+        outcome.finish(Outcome::Error("internal".into()));
+    }
+    match result {
+        Ok(r) => Json(SignJson::from(r)).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+/// Logs the request's single outcome. If dropped unfinished (the HTTP request
+/// future was dropped mid-flow, e.g. client disconnect), logs Cancelled.
+struct OutcomeGuard {
+    app: App,
+    origin: String,
+    document: String,
+    cert_label: Option<String>,
+    done: bool,
+}
+
+impl OutcomeGuard {
+    fn record(&self, outcome: Outcome) {
+        self.app.record(
+            &self.origin,
+            Action::Sign,
+            Some(self.document.clone()),
+            self.cert_label.clone(),
+            outcome,
+        );
+    }
+
+    /// Records the final outcome and disarms the guard.
+    fn finish(&mut self, outcome: Outcome) {
+        self.done = true;
+        self.record(outcome);
+    }
+
+    /// Maps a sign error to its response, logging it as the final outcome.
+    /// The `OvnpError` messages never contain a PIN.
+    fn fail(&mut self, e: OvnpError) -> ApiError {
+        match e {
+            OvnpError::TokenRemoved => {
+                self.finish(Outcome::TokenRemoved);
+                ApiError::TOKEN_REMOVED
+            }
+            OvnpError::PinLocked => {
+                self.finish(Outcome::Error(e.to_string()));
+                ApiError::PIN_LOCKED
+            }
+            OvnpError::NoSuchCert => {
+                self.finish(Outcome::Error(e.to_string()));
+                ApiError::NO_SUCH_CERTIFICATE
+            }
+            other => {
+                self.finish(Outcome::Error(other.to_string()));
+                ApiError::INTERNAL
+            }
+        }
+    }
+}
+
+impl Drop for OutcomeGuard {
+    fn drop(&mut self) {
+        if !self.done {
+            self.record(Outcome::Cancelled);
+        }
+    }
+}
+
+async fn sign_with(
+    app: &App,
+    req: &SignRequest,
+    pin: Zeroizing<String>,
+) -> Result<SignResult, OvnpError> {
+    let backend = app.state.backend.clone();
+    let cert = req.cert_id.clone();
+    let alg = req.digest_alg;
+    let digest = req.digest.clone();
+    tokio::task::spawn_blocking(move || backend.sign(&cert, alg, &digest, &pin))
+        .await
+        .unwrap_or_else(|_| Err(OvnpError::Pkcs11("sign task failed".into())))
+}
+
+async fn find_cert(app: &App, id: &CertId) -> Result<Option<(TokenInfo, CertInfo)>, ApiError> {
+    Ok(tokens(app).await?.into_iter().find_map(|t| {
+        let c = t.certs.iter().find(|c| &c.id == id)?.clone();
+        Some((t, c))
+    }))
+}
+
+/// The approval-and-sign sequence. Runs under `sign_lock`.
+async fn sign_flow(
+    app: &App,
+    req: &SignRequest,
+    outcome: &mut OutcomeGuard,
+) -> Result<SignResult, ApiError> {
+    let Some((token, cert)) = find_cert(app, &req.cert_id).await? else {
+        return Err(outcome.fail(OvnpError::NoSuchCert));
+    };
+    outcome.cert_label = Some(cert.subject_cn.clone());
+    let serial = token.serial.clone();
+    if token.pin_state == PinState::Locked {
+        return Err(outcome.fail(OvnpError::PinLocked));
+    }
+
+    // Silent path: a live grant plus a remembered PIN skip the dialog.
+    let silent_pin = {
+        let policy = app.state.policy.lock().expect("policy lock");
+        if policy.silent_allowed(&req.origin, &cert.id, &serial) {
+            policy.pin_for(&serial)
+        } else {
+            None
+        }
+    };
+    if let Some(pin) = silent_pin {
+        match sign_with(app, req, pin).await {
+            Ok(r) => {
+                outcome.finish(Outcome::SignedSilently);
+                app.notify(GatewayEvent::SilentSigned {
+                    origin: req.origin.clone(),
+                    document: req.document.name.clone(),
+                });
+                return Ok(r);
+            }
+            Err(OvnpError::PinIncorrect) => {
+                // The stored PIN went stale: drop it and its grants, then ask.
+                app.state
+                    .policy
+                    .lock()
+                    .expect("policy lock")
+                    .forget_token(&serial);
+                outcome.record(Outcome::WrongPin);
+            }
+            Err(e) => return Err(outcome.fail(e)),
+        }
+    }
+
+    // Dialog path. A wrong PIN re-asks under the same id.
+    let id = app.next_id.fetch_add(1, Ordering::Relaxed);
+    let mut pin_state = token.pin_state;
+    let mut previous_error = None;
+    loop {
+        let (reply, rx) = oneshot::channel();
+        let ask = GatewayEvent::Approval(ApprovalRequest {
+            id,
+            request: req.clone(),
+            cert: cert.clone(),
+            token_serial: serial.clone(),
+            pin_state,
+            previous_error: previous_error.take(),
+            reply,
+        });
+        if app.state.events.send(ask).await.is_err() {
+            outcome.finish(Outcome::Cancelled);
+            return Err(ApiError::CANCELLED);
+        }
+        // If this future is dropped here, `rx` drops with it, closing the
+        // UI's `reply`, and `outcome` logs Cancelled.
+        let decision = match rx.await {
+            Ok(d) => d,
+            Err(_) => {
+                outcome.finish(Outcome::Cancelled);
+                return Err(ApiError::CANCELLED);
+            }
+        };
+        let (pin, remember, silent_10min) = match decision {
+            ApprovalDecision::Deny => {
+                outcome.finish(Outcome::Denied);
+                return Err(ApiError::DENIED);
+            }
+            ApprovalDecision::Approve {
+                pin,
+                remember,
+                silent_10min,
+            } => (pin, remember, silent_10min),
+        };
+        match sign_with(app, req, pin.clone()).await {
+            Ok(r) => {
+                let mode = *app.state.remember_mode.read().expect("remember lock");
+                let mut policy = app.state.policy.lock().expect("policy lock");
+                if remember && mode != RememberPin::Never {
+                    policy.remember_pin(&serial, pin, mode);
+                }
+                if silent_10min {
+                    policy.grant_silent(&req.origin, &cert.id);
+                }
+                drop(policy);
+                outcome.finish(Outcome::Signed);
+                return Ok(r);
+            }
+            Err(OvnpError::PinIncorrect) => {
+                outcome.record(Outcome::WrongPin);
+                // Fresh retry counter for the next dialog.
+                if let Some(t) = tokens(app).await?.into_iter().find(|t| t.serial == serial) {
+                    pin_state = t.pin_state;
+                }
+                if pin_state == PinState::Locked {
+                    return Err(outcome.fail(OvnpError::PinLocked));
+                }
+                previous_error = Some("pin_incorrect".to_string());
+            }
+            Err(e) => return Err(outcome.fail(e)),
+        }
+    }
+}

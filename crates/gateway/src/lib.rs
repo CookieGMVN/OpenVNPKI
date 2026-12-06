@@ -1,5 +1,14 @@
-//! OVNP gateway: session policy now, localhost HTTP API later.
+//! OVNP gateway: the loopback HTTP API websites call, and the in-memory
+//! session policy behind it.
 
+mod backend;
+mod events;
+mod origin;
 pub mod policy;
+mod routes;
+mod server;
 
+pub use backend::TokenBackend;
+pub use events::{ApprovalDecision, ApprovalRequest, ConnectRequest, GatewayEvent};
 pub use policy::{Clock, SessionPolicy, SystemClock};
+pub use server::{GatewayState, router, serve};
