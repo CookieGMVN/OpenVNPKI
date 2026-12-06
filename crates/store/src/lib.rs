@@ -1,0 +1,238 @@
+//! Persistence for OVNP: settings, allowed/blocked sites and the request log.
+
+mod log;
+mod settings;
+mod sites;
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+pub use log::RequestLog;
+pub use settings::{Language, RememberPin, Settings, ThemePref};
+pub use sites::{AllowedSite, BlockedSite, SiteKind, Sites, normalize_origin};
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error("built-in sites cannot be removed")]
+    Builtin,
+    #[error("invalid origin")]
+    InvalidOrigin,
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+}
+
+/// Platform config directory for OVNP.
+pub fn default_config_dir() -> PathBuf {
+    directories::ProjectDirs::from("vn", "OpenVNPKI", "OVNP")
+        .map(|d| d.config_dir().to_path_buf())
+        .unwrap_or_else(|| PathBuf::from(".ovnp"))
+}
+
+/// Writes `bytes` to `path` atomically: temp file in the same dir, fsync, rename.
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    fs::create_dir_all(dir)?;
+    let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
+    tmp_name.push(".tmp");
+    let tmp = dir.join(tmp_name);
+    {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+    }
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+/// Loads JSON from `path`. Missing file gives `None`; a corrupt file is moved
+/// to `<name>.bad` and also gives `None`.
+fn load_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, StoreError> {
+    let bytes = match fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(v) => Ok(Some(v)),
+        Err(_) => {
+            let mut bad = path.file_name().unwrap_or_default().to_os_string();
+            bad.push(".bad");
+            fs::rename(path, path.with_file_name(bad))?;
+            Ok(None)
+        }
+    }
+}
+
+pub struct Store {
+    dir: PathBuf,
+    settings: Settings,
+    sites: Sites,
+}
+
+impl Store {
+    pub fn open(dir: &Path) -> Result<Store, StoreError> {
+        fs::create_dir_all(dir)?;
+        let settings = load_json::<Settings>(&dir.join("settings.json"))?.unwrap_or_default();
+        let mut sites = load_json::<Sites>(&dir.join("sites.json"))?.unwrap_or_default();
+        let before = sites.clone();
+        sites.ensure_builtins();
+        let store = Store {
+            dir: dir.to_path_buf(),
+            settings,
+            sites,
+        };
+        if !dir.join("sites.json").exists() || store.sites != before {
+            store.write_sites()?;
+        }
+        Ok(store)
+    }
+
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    pub fn save_settings(&mut self, s: Settings) -> Result<(), StoreError> {
+        atomic_write(
+            &self.dir.join("settings.json"),
+            &serde_json::to_vec_pretty(&s)?,
+        )?;
+        self.settings = s;
+        Ok(())
+    }
+
+    pub fn sites(&self) -> &Sites {
+        &self.sites
+    }
+
+    pub fn save_sites(&mut self, mut s: Sites) -> Result<(), StoreError> {
+        s.ensure_builtins();
+        self.sites = s;
+        self.write_sites()
+    }
+
+    fn write_sites(&self) -> Result<(), StoreError> {
+        atomic_write(
+            &self.dir.join("sites.json"),
+            &serde_json::to_vec_pretty(&self.sites)?,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn open() -> (tempfile::TempDir, Store) {
+        let d = tempfile::tempdir().unwrap();
+        let s = Store::open(d.path()).unwrap();
+        (d, s)
+    }
+
+    #[test]
+    fn defaults_include_builtin_sites() {
+        let (_d, s) = open();
+        assert!(s.sites().is_allowed("https://thuedientu.gdt.gov.vn"));
+        assert!(s.sites().is_allowed("https://dichvucong.gov.vn"));
+    }
+
+    #[test]
+    fn builtin_cannot_be_removed() {
+        let (_d, mut s) = open();
+        let mut sites = s.sites().clone();
+        assert!(matches!(
+            sites.remove("https://dichvucong.gov.vn"),
+            Err(StoreError::Builtin)
+        ));
+        s.save_sites(sites).unwrap();
+    }
+
+    #[test]
+    fn missing_builtin_is_restored_on_open() {
+        let d = tempfile::tempdir().unwrap();
+        fs::write(
+            d.path().join("sites.json"),
+            r#"{"allowed":[],"blocked":[]}"#,
+        )
+        .unwrap();
+        let s = Store::open(d.path()).unwrap();
+        assert!(s.sites().is_allowed("https://dichvucong.gov.vn"));
+    }
+
+    #[test]
+    fn corrupt_sites_fall_back_and_keep_backup() {
+        let d = tempfile::tempdir().unwrap();
+        fs::write(d.path().join("sites.json"), "{").unwrap();
+        let s = Store::open(d.path()).unwrap();
+        assert!(s.sites().is_allowed("https://dichvucong.gov.vn"));
+        assert!(d.path().join("sites.json.bad").exists());
+    }
+
+    #[test]
+    fn settings_roundtrip_and_atomic_write() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = Store::open(d.path()).unwrap();
+        let new = Settings {
+            language: Language::Vi,
+            theme: ThemePref::Dark,
+            port: 12345,
+            custom_modules: vec![PathBuf::from("/x/y.so")],
+            remember_pin: RememberPin::FiveMinutes,
+            ..Settings::default()
+        };
+        s.save_settings(new.clone()).unwrap();
+        let s2 = Store::open(d.path()).unwrap();
+        assert_eq!(s2.settings(), &new);
+        let tmps: Vec<_> = fs::read_dir(d.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(tmps.is_empty());
+    }
+
+    #[test]
+    fn corrupt_settings_fall_back_to_default_and_keep_backup() {
+        let d = tempfile::tempdir().unwrap();
+        fs::write(d.path().join("settings.json"), "{").unwrap();
+        let s = Store::open(d.path()).unwrap();
+        assert_eq!(s.settings(), &Settings::default());
+        assert!(d.path().join("settings.json.bad").exists());
+    }
+
+    #[test]
+    fn site_allow_block_flow() {
+        let (_d, s) = open();
+        let mut sites = s.sites().clone();
+        let t = time::OffsetDateTime::UNIX_EPOCH;
+        sites.block("HTTPS://Evil.example:443/x", Some("doc".into()), t);
+        assert_eq!(sites.blocked.len(), 1);
+        assert_eq!(sites.blocked[0].origin, "https://evil.example");
+        sites
+            .allow("https://evil.example", SiteKind::Website)
+            .unwrap();
+        assert!(sites.blocked.is_empty());
+        assert!(sites.is_allowed("https://EVIL.example"));
+        sites
+            .allow("https://evil.example", SiteKind::Website)
+            .unwrap();
+        assert_eq!(
+            sites
+                .allowed
+                .iter()
+                .filter(|a| a.origin == "https://evil.example")
+                .count(),
+            1
+        );
+        sites.block("https://evil.example", None, t);
+        assert!(sites.blocked.is_empty());
+        assert!(matches!(
+            sites.allow("null", SiteKind::Website),
+            Err(StoreError::InvalidOrigin)
+        ));
+        sites.remove("https://evil.example").unwrap();
+        assert!(!sites.is_allowed("https://evil.example"));
+    }
+}

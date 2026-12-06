@@ -1,0 +1,21 @@
+[package]
+name = "ovnp-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Settings, site lists and request log persistence for OVNP (OpenVNPKI)"
+
+[lib]
+name = "ovnp_store"
+
+[dependencies]
+ovnp-core = { path = "../core" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+time.workspace = true
+directories.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
