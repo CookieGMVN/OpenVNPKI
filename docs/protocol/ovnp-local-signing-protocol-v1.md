@@ -440,5 +440,6 @@ These items are not part of version 1. They are listed so that implementers can 
 - Local HTTPS on loopback, for browsers that do not treat `http://127.0.0.1` as trustworthy.
 - Pairing for desktop programs that cannot send an `Origin` header.
 - Format-aware signing: XML-DSig for e-invoices and tax filings, and PAdES for PDF, where the helper hashes and shows the document itself.
+- Timestamps (RFC 3161) for format-aware signing. A request may name the TSA to use. Otherwise the helper uses the TSA the user configured, or its own default. A request that requires a timestamp fails if none can be obtained. With version 1, a client that needs a timestamp obtains it itself, over the returned `signature`.
 - Hash algorithms other than SHA-256, and key types other than RSA and P-256, if Vietnamese CAs require them.
 - Compatibility adapters that let OVNP answer existing vendor plugin protocols. These sit beside this protocol, not inside it.

@@ -450,5 +450,6 @@ Các mục dưới đây không thuộc phiên bản 1. Chúng được liệt k
 - HTTPS cục bộ trên loopback, cho các trình duyệt không coi `http://127.0.0.1` là đáng tin cậy.
 - Ghép cặp cho các chương trình máy tính để bàn không gửi được header `Origin`.
 - Ký có nhận biết định dạng: XML-DSig cho hóa đơn điện tử và hồ sơ khai thuế, PAdES cho PDF, trong đó phần mềm hỗ trợ ký tự băm và hiển thị tài liệu.
+- Dấu thời gian (RFC 3161) cho tính năng ký có nhận biết định dạng. Yêu cầu có thể chỉ định TSA cần dùng. Nếu không, phần mềm hỗ trợ ký dùng TSA do người dùng cấu hình, hoặc TSA mặc định của nó. Nếu yêu cầu bắt buộc có dấu thời gian mà không lấy được, yêu cầu đó thất bại. Với phiên bản 1, máy khách cần dấu thời gian thì tự lấy, dựa trên giá trị `signature` được trả về.
 - Thuật toán băm khác SHA-256, và loại khóa khác RSA và P-256, nếu các tổ chức cung cấp dịch vụ chứng thực chữ ký số của Việt Nam yêu cầu.
 - Các bộ chuyển đổi tương thích (adapter) cho phép OVNP đáp ứng các giao thức plugin hiện có của các nhà cung cấp. Các bộ chuyển đổi này nằm bên cạnh giao thức này, không nằm bên trong nó.
