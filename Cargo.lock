@@ -666,6 +666,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ovnp-gateway"
+version = "0.1.0"
+dependencies = [
+ "ovnp-core",
+ "ovnp-store",
+ "time",
+ "zeroize",
+]
+
+[[package]]
 name = "ovnp-pkcs11"
 version = "0.1.0"
 dependencies = [

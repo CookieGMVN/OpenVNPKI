@@ -15,6 +15,11 @@ impl CertId {
         let hex: String = cka_id.iter().map(|b| format!("{b:02x}")).collect();
         CertId(format!("{}:{hex}", token_serial.trim()))
     }
+
+    /// The token serial part (everything before the last `:`), if present.
+    pub fn token_serial(&self) -> Option<&str> {
+        self.0.rsplit_once(':').map(|(serial, _)| serial)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -129,6 +134,13 @@ pub struct LogEntry {
 mod tests {
     use super::*;
     use time::{Duration, OffsetDateTime};
+
+    #[test]
+    fn cert_id_token_serial() {
+        assert_eq!(CertId::new("S1", &[0xab, 0x01]).token_serial(), Some("S1"));
+        assert_eq!(CertId("a:b:01".into()).token_serial(), Some("a:b"));
+        assert_eq!(CertId("nocolon".into()).token_serial(), None);
+    }
 
     fn cert(not_after: OffsetDateTime) -> CertInfo {
         CertInfo {

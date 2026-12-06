@@ -1,0 +1,15 @@
+[package]
+name = "ovnp-gateway"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Localhost gateway and session policy for OVNP (OpenVNPKI)"
+
+[lib]
+name = "ovnp_gateway"
+
+[dependencies]
+ovnp-core = { path = "../core" }
+ovnp-store = { path = "../store" }
+time.workspace = true
+zeroize.workspace = true
