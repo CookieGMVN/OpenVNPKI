@@ -15,10 +15,11 @@ pub struct RequestLog {
 
 impl RequestLog {
     pub fn open(path: &Path) -> Result<RequestLog, StoreError> {
-        let entries = match fs::read_to_string(path) {
-            Ok(text) => text
-                .lines()
-                .filter_map(|l| serde_json::from_str::<LogEntry>(l).ok())
+        let entries = match fs::read(path) {
+            // Bytes, not a String: a torn write may leave invalid UTF-8.
+            Ok(bytes) => bytes
+                .split(|&b| b == b'\n')
+                .filter_map(|l| serde_json::from_slice::<LogEntry>(l).ok())
                 .collect(),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(e.into()),
@@ -117,6 +118,24 @@ mod tests {
         assert_eq!(r.len(), 2);
         assert!(r[0].at > r[1].at);
         assert_eq!(log.recent(1).len(), 1);
+    }
+
+    #[test]
+    fn log_survives_invalid_utf8_lines() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("requests.jsonl");
+        let t = OffsetDateTime::UNIX_EPOCH;
+        let line = |e: &LogEntry| {
+            let mut v = serde_json::to_vec(e).unwrap();
+            v.push(b'\n');
+            v
+        };
+        let mut bytes = line(&entry(t));
+        bytes.extend_from_slice(b"\xff\xfe\n");
+        bytes.extend(line(&entry(t + Duration::days(1))));
+        fs::write(&p, bytes).unwrap();
+        let log = RequestLog::open(&p).unwrap();
+        assert_eq!(log.recent(10).len(), 2);
     }
 
     fn keys_have_pin(v: &serde_json::Value) -> bool {
