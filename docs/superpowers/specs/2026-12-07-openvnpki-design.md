@@ -123,11 +123,11 @@ This milestone is my proposal for what "build the core things first" means.
 - **D1 (was O2):** For now OVNP exposes only its own localhost gateway API, and sites integrate with it. Compatibility with other vendors' plugins comes in a later update through vendor protocol adapters (§8), built by reverse-engineering those vendors' schemas.
 - **Naming:** OVNP is the short name for OpenVNPKI.
 - **D2, timestamping (TSA), for M2 format-aware signing:**
-  - OVNP's default timestamp authority is the Vietnamese Government CA's TSA at ca.gov.vn. The user named `tsa.ca.gov.vn` or `ca.gov.vn/tsa`; the exact RFC 3161 endpoint is not yet confirmed and must be checked before M2 ships.
+  - OVNP's default timestamp authority is the Vietnamese Government CA's public TSA: `tsa.ca.gov.vn`, with `ca.gov.vn/tsa` as an alternate address for the same service. The user confirmed on 2026-12-07 that both answer RFC 3161 requests with status `granted`.
   - Websites may ignore the default. They can timestamp on their own server (in M1 this is the only option, since OVNP signs only a digest), or name their own TSA in the sign request.
   - The user can set another TSA in Settings.
   - Order of precedence: the TSA named in the request, then the user's Settings, then the default.
-  - Builder's call: OVNP contacts a TSA only over https and never at a loopback or private-network address. A request that requires a timestamp fails with an error if the timestamp cannot be obtained; OVNP never returns it without one. The approval dialog shows which TSA will be used.
+  - Builder's call: OVNP may reach a TSA over http or https, but never at a loopback or private-network address. Integrity comes from the timestamp token itself: OVNP checks the response status, the nonce, the message imprint and the TSA's signature before using a token. A request that requires a timestamp fails with an error if the timestamp cannot be obtained; OVNP never returns it without one. The approval dialog shows which TSA will be used.
 
 ## 11. Left to the builder
 

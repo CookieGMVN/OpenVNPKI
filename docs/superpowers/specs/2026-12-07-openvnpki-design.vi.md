@@ -123,11 +123,11 @@ Giai đoạn này là đề xuất của tôi về việc "build the core things
 - **D1 (trước đây là O2):** Hiện tại OVNP chỉ cung cấp API gateway localhost của riêng nó, và các trang web tích hợp với API đó. Khả năng tương thích với plugin của các nhà cung cấp khác sẽ có trong một bản cập nhật sau, thông qua các bộ chuyển đổi giao thức của nhà cung cấp (§8), được xây dựng bằng cách dịch ngược schema của các nhà cung cấp đó.
 - **Đặt tên:** OVNP là tên viết tắt của OpenVNPKI.
 - **D2, dấu thời gian (TSA), cho tính năng ký có nhận biết định dạng ở M2:**
-  - Dịch vụ cấp dấu thời gian mặc định của OVNP là TSA của Tổ chức chứng thực điện tử chuyên dùng Chính phủ tại ca.gov.vn. Người dùng nêu `tsa.ca.gov.vn` hoặc `ca.gov.vn/tsa`; địa chỉ RFC 3161 chính xác chưa được xác nhận và phải được kiểm tra trước khi phát hành M2.
+  - Dịch vụ cấp dấu thời gian mặc định của OVNP là TSA công cộng của Tổ chức chứng thực điện tử chuyên dùng Chính phủ: `tsa.ca.gov.vn`, với `ca.gov.vn/tsa` là địa chỉ thay thế của cùng dịch vụ. Ngày 2026-12-07, người dùng đã xác nhận cả hai địa chỉ đều trả lời yêu cầu RFC 3161 với trạng thái `granted`.
   - Trang web có thể bỏ qua giá trị mặc định này. Trang web có thể tự lấy dấu thời gian ở máy chủ của mình (ở M1 đây là cách duy nhất, vì OVNP chỉ ký giá trị băm), hoặc chỉ định TSA riêng trong yêu cầu ký.
   - Người dùng có thể chọn TSA khác trong phần Cài đặt.
   - Thứ tự ưu tiên: TSA được chỉ định trong yêu cầu, rồi TSA trong Cài đặt của người dùng, rồi TSA mặc định.
-  - Quyết định của người xây dựng: OVNP chỉ kết nối tới TSA qua https, và không bao giờ kết nối tới địa chỉ loopback hay mạng nội bộ. Nếu yêu cầu bắt buộc có dấu thời gian mà không lấy được, yêu cầu đó thất bại với một mã lỗi; OVNP không bao giờ trả về kết quả thiếu dấu thời gian. Hộp thoại xác nhận hiển thị TSA sẽ được dùng.
+  - Quyết định của người xây dựng: OVNP có thể kết nối tới TSA qua http hoặc https, nhưng không bao giờ tới địa chỉ loopback hay mạng nội bộ. Tính toàn vẹn đến từ chính token dấu thời gian: OVNP kiểm tra trạng thái phản hồi, nonce, giá trị băm được đóng dấu (message imprint) và chữ ký của TSA trước khi dùng token. Nếu yêu cầu bắt buộc có dấu thời gian mà không lấy được, yêu cầu đó thất bại với một mã lỗi; OVNP không bao giờ trả về kết quả thiếu dấu thời gian. Hộp thoại xác nhận hiển thị TSA sẽ được dùng.
 
 ## 11. Giao cho người xây dựng quyết định
 
