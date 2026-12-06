@@ -11,7 +11,9 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use ovnp_core::Outcome;
-use ovnp_gateway::{ApprovalDecision, GatewayEvent, GatewayState, SessionPolicy, SystemClock, serve};
+use ovnp_gateway::{
+    ApprovalDecision, GatewayEvent, GatewayState, SessionPolicy, SystemClock, serve,
+};
 use ovnp_pkcs11::{ModuleInfo, ModuleSource, spawn_worker};
 use ovnp_store::{RememberPin, RequestLog, SiteKind, Sites};
 use rsa::pkcs8::DecodePublicKey;
@@ -64,15 +66,23 @@ async fn run(module: String) {
         events: tx,
         log: log.clone(),
     };
-    // Port 52080 may be busy on a dev machine; serve takes the next free one.
-    let (addr, _server) = serve(state, 52080).await.unwrap();
+    // Port 0: the OS picks a free port, so a real helper on 52080 is never touched.
+    let (addr, _server) = serve(state, 0).await.unwrap();
 
     // The dialog stand-in. It answers Approval only; anything else is a bug
     // in the flow, so it panics (the join below turns that into a failure).
+    // (origin, cert id, document name) of each approval the stand-in answered.
+    let approvals: Arc<Mutex<Vec<(String, String, String)>>> = Arc::default();
+    let seen = approvals.clone();
     let approver = tokio::spawn(async move {
         while let Some(ev) = rx.recv().await {
             match ev {
                 GatewayEvent::Approval(a) => {
+                    seen.lock().unwrap().push((
+                        a.request.origin.clone(),
+                        a.request.cert_id.0.clone(),
+                        a.request.document.name.clone(),
+                    ));
                     let _ = a.reply.send(ApprovalDecision::Approve {
                         pin: Zeroizing::new(PIN.to_string()),
                         remember: false,
@@ -106,8 +116,10 @@ async fn run(module: String) {
             .unwrap_or_else(|| panic!("no {k} cert in {certs:?}"))
     };
 
+    let mut signed_ids = Vec::new();
     for key in ["RSA", "EC"] {
         let cert = by_key(key);
+        signed_ids.push(cert["id"].as_str().unwrap().to_string());
         let digest = Sha256::digest(b"OVNP e2e");
         let res = http
             .post(format!("{base}/v1/sign"))
@@ -135,7 +147,8 @@ async fn run(module: String) {
             let sig = rsa::pkcs1v15::Signature::try_from(sig.as_slice()).unwrap();
             // The token signed a prehashed digest, so `verify` over the same
             // message bytes must hold.
-            vk.verify(b"OVNP e2e", &sig).expect("RSA signature verifies");
+            vk.verify(b"OVNP e2e", &sig)
+                .expect("RSA signature verifies");
         } else {
             use p256::ecdsa::{Signature, VerifyingKey};
             assert_eq!(sig.len(), 64, "raw r||s");
@@ -145,8 +158,25 @@ async fn run(module: String) {
         }
     }
 
-    let last = log.lock().unwrap().recent(1);
-    assert_eq!(last.last().unwrap().outcome, Outcome::Signed);
+    // Each signature needed exactly one approval, for the right site and cert.
+    let got = approvals.lock().unwrap().clone();
+    let want: Vec<_> = signed_ids
+        .iter()
+        .map(|id| (ORIGIN.to_string(), id.clone(), "e2e.txt".to_string()))
+        .collect();
+    assert_eq!(got, want, "approvals");
+
+    let entries = log.lock().unwrap().recent(2);
+    assert_eq!(entries.len(), 2);
+    for e in &entries {
+        assert_eq!(e.outcome, Outcome::Signed);
+        assert_eq!(e.origin, ORIGIN);
+    }
+    let labels: Vec<_> = entries.iter().map(|e| e.cert_label.clone()).collect();
+    assert_ne!(
+        labels[0], labels[1],
+        "each entry has its own cert: {labels:?}"
+    );
     assert!(!approver.is_finished(), "approver died: unexpected event");
     approver.abort();
 }
