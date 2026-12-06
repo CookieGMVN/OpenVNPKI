@@ -53,11 +53,11 @@ OVNP là một dự án mã nguồn mở độc lập, không liên kết với 
 
 ## Thiết kế
 
-- Tài liệu thiết kế: [docs/superpowers/specs/2026-12-07-openvnpki-design.md](docs/superpowers/specs/2026-12-07-openvnpki-design.md)
+- Tài liệu thiết kế: [docs/superpowers/specs/2026-12-07-openvnpki-design.vi.md](docs/superpowers/specs/2026-12-07-openvnpki-design.vi.md) (bản gốc tiếng Anh: [2026-12-07-openvnpki-design.md](docs/superpowers/specs/2026-12-07-openvnpki-design.md))
 - Kế hoạch giai đoạn 1: [docs/superpowers/plans/2026-12-07-ovnp-milestone-1.md](docs/superpowers/plans/2026-12-07-ovnp-milestone-1.md)
 - Bản mô phỏng giao diện (mã nguồn canvas): [docs/design/canvas/](docs/design/canvas/)
 
-Các tài liệu thiết kế hiện chỉ có bản tiếng Anh.
+Kế hoạch giai đoạn 1 là tài liệu làm việc nội bộ cho quá trình lập trình nên chỉ có bản tiếng Anh.
 
 ## Giấy phép
 

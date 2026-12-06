@@ -1,5 +1,7 @@
 # OpenVNPKI — Design
 
+> Vietnamese translation: [2026-12-07-openvnpki-design.vi.md](2026-12-07-openvnpki-design.vi.md). This English text is authoritative.
+
 Date: 2026-12-07 · Status: approved by the user on 2026-12-07
 
 ## 1. Intent

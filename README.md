@@ -53,7 +53,7 @@ OVNP is an independent open-source project. It is not affiliated with or endorse
 
 ## Design
 
-- Design document: [docs/superpowers/specs/2026-12-07-openvnpki-design.md](docs/superpowers/specs/2026-12-07-openvnpki-design.md)
+- Design document: [docs/superpowers/specs/2026-12-07-openvnpki-design.md](docs/superpowers/specs/2026-12-07-openvnpki-design.md) ([Tiếng Việt](docs/superpowers/specs/2026-12-07-openvnpki-design.vi.md))
 - Milestone 1 plan: [docs/superpowers/plans/2026-12-07-ovnp-milestone-1.md](docs/superpowers/plans/2026-12-07-ovnp-milestone-1.md)
 - UI mock (canvas source): [docs/design/canvas/](docs/design/canvas/)
 
