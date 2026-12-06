@@ -1,0 +1,161 @@
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
+
+/// Stable identifier of a certificate on a token:
+/// `format!("{token_serial}:{lowercase_hex(cka_id)}")`, e.g. `"t:01"`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct CertId(pub String);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum KeyKind {
+    Rsa { bits: u32 },
+    EcP256,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PinState {
+    Ok,
+    CountLow,
+    FinalTry,
+    Locked,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CertInfo {
+    pub id: CertId,
+    pub subject_cn: String,
+    pub organization: Option<String>,
+    pub tax_code: Option<String>,
+    pub personal_id: Option<String>,
+    pub issuer_cn: String,
+    pub serial_hex: String,
+    #[serde(with = "time::serde::rfc3339")]
+    pub not_before: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub not_after: OffsetDateTime,
+    pub key: KeyKind,
+    pub sha256_fingerprint_hex: String,
+    pub der: Vec<u8>,
+}
+
+impl CertInfo {
+    /// Whole days until expiry, truncating toward zero; negative once expired.
+    pub fn days_left(&self, now: OffsetDateTime) -> i64 {
+        (self.not_after - now).whole_days()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenInfo {
+    pub slot_id: u64,
+    pub label: String,
+    pub manufacturer: String,
+    pub model: String,
+    pub serial: String,
+    pub module: PathBuf,
+    pub pin_state: PinState,
+    pub certs: Vec<CertInfo>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DigestAlg {
+    Sha256,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentMeta {
+    pub name: String,
+    pub kind: String,
+    pub summary: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignRequest {
+    pub origin: String,
+    pub cert_id: CertId,
+    pub digest_alg: DigestAlg,
+    pub digest: Vec<u8>,
+    pub document: DocumentMeta,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignResult {
+    pub signature: Vec<u8>,
+    pub certificate_der: Vec<u8>,
+    pub public_key_spki: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Outcome {
+    Signed,
+    SignedSilently,
+    Denied,
+    Blocked,
+    WrongPin,
+    Cancelled,
+    TokenRemoved,
+    Error(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Action {
+    ListCertificates,
+    Sign,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogEntry {
+    #[serde(with = "time::serde::rfc3339")]
+    pub at: OffsetDateTime,
+    pub origin: String,
+    pub action: Action,
+    pub document: Option<String>,
+    pub cert_label: Option<String>,
+    pub outcome: Outcome,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use time::{Duration, OffsetDateTime};
+
+    fn cert(not_after: OffsetDateTime) -> CertInfo {
+        CertInfo {
+            id: CertId("t:01".into()),
+            subject_cn: "CONG TY A".into(),
+            organization: None,
+            tax_code: None,
+            personal_id: None,
+            issuer_cn: "CA".into(),
+            serial_hex: "01".into(),
+            not_before: not_after - Duration::days(365),
+            not_after,
+            key: KeyKind::Rsa { bits: 2048 },
+            sha256_fingerprint_hex: "00".into(),
+            der: vec![],
+        }
+    }
+
+    #[test]
+    fn days_left_counts_whole_days() {
+        let now = OffsetDateTime::UNIX_EPOCH + Duration::days(20000);
+        assert_eq!(
+            cert(now + Duration::days(21) + Duration::hours(3)).days_left(now),
+            21
+        );
+        assert_eq!(cert(now - Duration::days(1)).days_left(now), -1);
+    }
+
+    #[test]
+    fn cert_info_roundtrips_json_with_rfc3339() {
+        let now = OffsetDateTime::UNIX_EPOCH;
+        let c = cert(now);
+        let s = serde_json::to_string(&c).unwrap();
+        assert!(s.contains("1970-01-01T00:00:00Z"), "{s}");
+        let back: CertInfo = serde_json::from_str(&s).unwrap();
+        assert_eq!(back.not_after, c.not_after);
+        assert_eq!(back.id, c.id);
+    }
+}

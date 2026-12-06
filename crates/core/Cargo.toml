@@ -1,0 +1,17 @@
+[package]
+name = "ovnp-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shared types for OVNP (OpenVNPKI)"
+
+[lib]
+name = "ovnp_core"
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+time.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
