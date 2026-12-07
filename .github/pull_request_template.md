@@ -15,7 +15,7 @@
 
 ## Checklist
 
-- [ ] I am a person, not a bot or AI agent. I opened this pull request myself and will respond to review myself. The code may be AI-generated. See [CONTRIBUTING.md](https://github.com/CookieGMVN/OpenVNPKI/blob/main/CONTRIBUTING.md). / Tôi là người thật, không phải bot hay tác tử AI. Tôi tự mở pull request này và sẽ tự phản hồi review. Mã nguồn có thể do AI tạo ra.
+- [ ] I am a person, not a bot or AI agent. I opened this pull request myself and will respond to review myself. The code may be AI-generated. See [CONTRIBUTING.md](https://github.com/CookieGMVN/OpenVNPKI/blob/main/CONTRIBUTING.md). / Tôi là người thật, không phải bot hay công cụ AI. Tôi tự mở pull request này và sẽ tự phản hồi review. Mã nguồn có thể do AI tạo ra.
 - [ ] No real PIN, certificate, tax code, ID number, serial or token dump in code, tests, screenshots or this description. / Không có PIN, chứng thư, mã số thuế, số định danh, số sê-ri hay dữ liệu đọc từ token thật trong mã, test, ảnh chụp hay phần mô tả này.
 - [ ] A change to the approval dialog, PIN handling, allowed sites or the gateway is explained above, including what a malicious website could do with it. / Thay đổi ở hộp thoại duyệt ký, xử lý PIN, trang web được phép hay cổng kết nối đã được giải thích ở trên, kể cả việc một trang web độc hại có thể lợi dụng gì.
 - [ ] User-facing text is in both `en` and `vi`. Changed docs that have a `.vi.md` (or `README.VI.md`) twin are updated in both languages. / Chữ hiển thị cho người dùng có cả `en` và `vi`. Tài liệu có bản `.vi.md` (hoặc `README.VI.md`) được cập nhật cả hai thứ tiếng.

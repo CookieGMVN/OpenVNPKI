@@ -70,7 +70,7 @@ jobs:
 
           If you are a person and opened this yourself, edit the description and tick the box \"I am a person, not a bot or AI agent\". It will reopen by itself.
 
-          Đã tự động đóng. Ở dự án này, mỗi issue và pull request phải do một người thật mở và theo dõi, không phải bot hay tác tử AI. Mã nguồn và commit có thể do AI tạo ra. Xem [CONTRIBUTING.vi.md](${GUIDE%.md}.vi.md).
+          Đã tự động đóng. Ở dự án này, mỗi issue và pull request phải do một người thật mở và theo dõi, không phải bot hay công cụ AI. Mã nguồn và commit có thể do AI tạo ra. Xem [CONTRIBUTING.vi.md](${GUIDE%.md}.vi.md).
 
           Nếu bạn là người thật và tự mở mục này, hãy sửa phần mô tả và đánh dấu ô \"I am a person, not a bot or AI agent\". Nó sẽ tự mở lại."
           if [ "$KIND" = issue ]; then

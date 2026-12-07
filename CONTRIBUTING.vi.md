@@ -10,17 +10,17 @@ Cảm ơn bạn đã giúp sức. Trang này liệt kê những điều chúng t
 
 Bạn được dùng công cụ AI để viết mã, commit, test và tài liệu.
 
-Riêng issue hay pull request thì khác. Chính bạn, một người thật, mở nó, và tự theo dõi nó: tự trả lời câu hỏi, tự phản hồi review và tự quyết định sửa gì. Issue hay pull request do bot hoặc tác tử AI mở sẽ bị đóng mà không xem xét. Kể cả khi tác tử đó dùng chính tài khoản của bạn.
+Riêng issue hay pull request thì khác. Chính bạn, một người thật, mở nó, và tự theo dõi nó: tự trả lời câu hỏi, tự phản hồi review và tự quyết định sửa gì. Issue hay pull request do bot hoặc công cụ AI mở sẽ bị đóng mà không xem xét. Kể cả khi công cụ AI đó dùng chính tài khoản của bạn.
 
 Lý do: OVNP xử lý khóa ký số, và thời gian review có hạn. Mỗi thay đổi cần một người hiểu nó và chịu trách nhiệm về nó.
 
 Cách kiểm tra:
 
-- Mọi mẫu issue và mẫu pull request đều có một ô bắt đầu bằng "I am a person, not a bot or AI agent" (Tôi là người thật, không phải bot hay tác tử AI). Hãy đánh dấu ô đó.
+- Mọi mẫu issue và mẫu pull request đều có một ô bắt đầu bằng "I am a person, not a bot or AI agent" (Tôi là người thật, không phải bot hay công cụ AI). Hãy đánh dấu ô đó.
 - Một workflow sẽ đóng issue hay pull request nếu ô đó chưa được đánh dấu, hoặc nếu người mở là tài khoản bot.
 - Nếu issue hay pull request của bạn bị đóng nhầm, hãy sửa phần mô tả và đánh dấu ô đó. Nó sẽ tự mở lại.
 
-Ô đánh dấu là lời cam kết của bạn; chúng tôi không kiểm chứng được. Người duy trì dự án cũng sẽ đóng mọi thứ rõ ràng do tác tử điều khiển, dù đã đánh dấu hay chưa.
+Ô đánh dấu là lời cam kết của bạn; chúng tôi không kiểm chứng được. Người duy trì dự án cũng sẽ đóng mọi thứ rõ ràng do công cụ AI điều khiển, dù đã đánh dấu hay chưa.
 
 ## Issue
 
