@@ -116,6 +116,20 @@ fn line_breaks_in_shown_values_become_spaces() {
 }
 
 #[test]
+fn decomposed_vietnamese_text_is_shown() {
+    // "CÔNG TY Ả" with combining marks (NFD), as some software writes it.
+    let nfd = "CO\u{302}NG TY A\u{309}";
+    let xml = INVOICE.replace("CÔNG TY CP XYZ", nfd);
+    assert_eq!(value(&prepared(&xml).unwrap(), DetailLabel::Buyer), nfd);
+}
+
+#[test]
+fn branch_tax_codes_are_accepted() {
+    let xml = INVOICE.replace("<MST>0101234567</MST>", "<MST>0101234567-001</MST>");
+    assert_eq!(prepared(&xml).unwrap().details.warnings.len(), 1);
+}
+
+#[test]
 fn buyer_falls_back_to_the_person_named() {
     let xml = INVOICE.replace(
         "<Ten>CÔNG TY CP XYZ</Ten>",
@@ -324,6 +338,38 @@ fn refuses_documents_it_cannot_show_or_sign_safely() {
         (
             &INVOICE.replace("CÔNG TY CP XYZ", "CÔNG TY\u{200b} CP XYZ"),
             "control",
+        ),
+        (
+            &INVOICE.replace("CÔNG TY CP XYZ", "CÔNG TY CP X\u{ad}YZ"),
+            "control",
+        ),
+        (
+            &INVOICE.replace("CÔNG TY CP XYZ", "CÔNG TY CP\u{3164}XYZ"),
+            "control",
+        ),
+        (
+            &INVOICE.replace("CÔNG TY CP XYZ", "CÔNG TY CP XYZ\u{e0041}"),
+            "control",
+        ),
+        (
+            &INVOICE.replace("CÔNG TY CP XYZ", "CÔNG TY CP XY\u{fe0f}Z"),
+            "control",
+        ),
+        (
+            &INVOICE.replace("<TgTTTBSo>12540000", "<TgTTTBSo>\u{661}\u{662}"),
+            "not a number",
+        ),
+        (
+            &INVOICE.replace("<TgTTTBSo>12540000", "<TgTTTBSo>12,540,000"),
+            "not a number",
+        ),
+        (
+            &INVOICE.replace("<MST>0101234567</MST>", "<MST>0101234567 hoặc khác</MST>"),
+            "tax code",
+        ),
+        (
+            &INVOICE.replace("<DVTTe>VND</DVTTe>", "<DVTTe>VNĐ</DVTTe>"),
+            "currency",
         ),
     ];
     for (xml, why) in cases {

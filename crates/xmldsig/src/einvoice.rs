@@ -37,7 +37,6 @@ const TIME_ID: &str = "SigningTime";
 
 /// A signature ready for the token: everything is computed except the
 /// signature value.
-#[derive(Debug)]
 pub struct Prepared {
     /// SHA-256 of the canonical `SignedInfo`: what the token signs.
     pub digest: [u8; 32],
@@ -49,6 +48,17 @@ pub struct Prepared {
     parts: Parts,
     cert_der: Vec<u8>,
     key: KeyKind,
+}
+
+/// Shows what the dialog shows, not the whole document.
+impl std::fmt::Debug for Prepared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Prepared")
+            .field("digest", &self.digest)
+            .field("name", &self.name)
+            .field("details", &self.details)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Reads and checks `xml`, and computes the digest to sign with `cert`.
@@ -450,8 +460,8 @@ fn escape_dn_value(v: &str) -> String {
 /// What is shown must be all of what is signed, and not open to another
 /// reading: each step must name a single element (counted by local name,
 /// so a namespaced twin is not ignored), the leaf must hold plain text
-/// only, and characters that could hide or reorder text are refused.
-/// Runs of whitespace are shown as one space.
+/// only, and it may hold only characters the dialog can show honestly
+/// ([`showable`]). Runs of whitespace are shown as one space.
 fn field(n: Node<'_, '_>, path: &[&str]) -> Result<Option<String>, XmlError> {
     let mut cur = n;
     for name in path {
@@ -474,22 +484,53 @@ fn field(n: Node<'_, '_>, path: &[&str]) -> Result<Option<String>, XmlError> {
         return Err(refused(format!("{name} must hold plain text only")));
     }
     let text: String = cur.children().filter_map(|c| c.text()).collect();
-    if text.chars().any(hides_text) {
+    let shown = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if !shown.chars().all(showable) {
         return Err(refused(format!(
-            "{name} contains invisible or direction control characters"
+            "{name} contains characters OVNP will not show (control, invisible or direction characters)"
         )));
     }
-    let shown = text.split_whitespace().collect::<Vec<_>>().join(" ");
     Ok(Some(shown).filter(|t| !t.is_empty()))
 }
 
-/// Control characters (other than whitespace), zero-width characters and
-/// bidirectional controls.
-fn hides_text(c: char) -> bool {
-    (c.is_control() && !c.is_whitespace())
-        || matches!(c,
-            '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+/// An allowlist: letters and digits of any script, the combining marks
+/// Vietnamese uses when written decomposed, printable ASCII, the space and
+/// a few common punctuation marks. Default-ignorable code points are
+/// refused even where those classes include them.
+fn showable(c: char) -> bool {
+    if default_ignorable(c) {
+        return false;
+    }
+    c == ' '
+        || c.is_ascii_graphic()
+        || c.is_alphanumeric()
+        || ('\u{0300}'..='\u{036f}').contains(&c)
+        || "–—‘’“”…·•°№₫€£¥".contains(c)
+}
+
+/// Unicode's Default_Ignorable_Code_Point property (DerivedCoreProperties):
+/// characters a renderer may draw as nothing.
+fn default_ignorable(c: char) -> bool {
+    matches!(u32::from(c),
+        0x00AD | 0x034F | 0x061C | 0x115F..=0x1160 | 0x17B4..=0x17B5
+        | 0x180B..=0x180F | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x206F
+        | 0x3164 | 0xFE00..=0xFE0F | 0xFEFF | 0xFFA0 | 0xFFF0..=0xFFF8
+        | 0x1BCA0..=0x1BCA3 | 0x1D173..=0x1D17A | 0xE0000..=0xE0FFF)
+}
+
+/// `-?digits(.digits)?`, ASCII only.
+fn is_decimal(s: &str) -> bool {
+    let s = s.strip_prefix('-').unwrap_or(s);
+    let (int, frac) = s.split_once('.').map_or((s, None), |(i, f)| (i, Some(f)));
+    let digits = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+    digits(int) && frac.is_none_or(digits)
+}
+
+/// A tax code: ASCII digits, optionally `-` and a branch number.
+fn is_tax_code(s: &str) -> bool {
+    let (main, branch) = s.split_once('-').map_or((s, None), |(m, b)| (m, Some(b)));
+    let digits = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+    digits(main) && branch.is_none_or(digits)
 }
 
 /// The dialog's view of the invoice, all read from `DLHDon`.
@@ -522,12 +563,23 @@ fn read_invoice(
         None => field(data, &["NDHDon", "NMua", "HVTNMHang"])?.unwrap_or_else(|| "—".to_owned()),
     };
     let currency = common("DVTTe")?.unwrap_or_else(|| "VND".to_owned());
-    let amount = field(data, &["NDHDon", "TToan", "TgTTTBSo"])?
-        .map(|a| format_amount(&a, &currency))
-        .unwrap_or_else(|| "—".to_owned());
+    if currency.len() != 3 || !currency.bytes().all(|b| b.is_ascii_uppercase()) {
+        return Err(refused(format!(
+            "DVTTe {currency:?} is not a currency code"
+        )));
+    }
+    let amount = match field(data, &["NDHDon", "TToan", "TgTTTBSo"])? {
+        Some(a) if is_decimal(&a) => format_amount(&a, &currency),
+        Some(_) => return Err(refused("TgTTTBSo is not a number")),
+        None => "—".to_owned(),
+    };
+    let seller = field(data, &["NDHDon", "NBan", "MST"])?;
+    if seller.as_deref().is_some_and(|m| !is_tax_code(m)) {
+        return Err(refused("the seller's MST is not a tax code"));
+    }
 
     let mut warnings = Vec::new();
-    if let Some(seller) = field(data, &["NDHDon", "NBan", "MST"])?
+    if let Some(seller) = seller
         && cert.tax_code.as_deref() != Some(seller.as_str())
     {
         warnings.push(DetailWarning::SellerTaxCodeMismatch {
@@ -553,19 +605,11 @@ fn read_invoice(
 }
 
 /// `12540000` VND → `12.540.000 ₫`; `1234.50` USD → `1.234,50 USD`, the
-/// way Vietnamese invoices print amounts. Anything else is shown as sent.
+/// way Vietnamese invoices print amounts. `raw` passed [`is_decimal`].
 fn format_amount(raw: &str, currency: &str) -> String {
-    let unit = if currency.eq_ignore_ascii_case("VND") {
-        "₫"
-    } else {
-        currency
-    };
+    let unit = if currency == "VND" { "₫" } else { currency };
     let (int, frac) = raw.split_once('.').unwrap_or((raw, ""));
     let (sign, digits) = int.strip_prefix('-').map_or(("", int), |d| ("-", d));
-    let numeric = |s: &str| s.chars().all(|c| c.is_ascii_digit());
-    if digits.is_empty() || !numeric(digits) || !numeric(frac) {
-        return format!("{raw} {unit}");
-    }
     let mut grouped = String::new();
     for (i, c) in digits.chars().enumerate() {
         if i > 0 && (digits.len() - i) % 3 == 0 {
