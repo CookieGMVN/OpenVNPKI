@@ -1,0 +1,607 @@
+//! Building and verifying CMS SignedData (RFC 5652) for PAdES.
+//!
+//! Public path: a detached SignedData over a SHA-256 content digest, one
+//! signer, SignerInfo version 1, signed attributes contentType, messageDigest
+//! and signingCertificateV2 (no signingTime). The `pub(crate)` building blocks
+//! also produce a SignedData with encapsulated content, which a test
+//! timestamp authority needs.
+
+use const_oid::ObjectIdentifier as Oid;
+use der::asn1::{Any, OctetString, SetOfVec};
+use der::{Decode, Encode};
+use sha2::{Digest, Sha256};
+use x509_cert::Certificate;
+use x509_cert::spki::AlgorithmIdentifierOwned;
+
+use crate::CmsError;
+use crate::asn1::{
+    Attribute, ContentInfo, ECDSA_WITH_SHA256, EncapsulatedContentInfo, EssCertIdV2,
+    ID_AA_SIGNATURE_TIMESTAMP, ID_AA_SIGNING_CERT_V2, ID_CONTENT_TYPE, ID_DATA, ID_MESSAGE_DIGEST,
+    ID_SHA256, ID_SIGNED_DATA, IssuerAndSerialNumber, RSA_ENCRYPTION, SignedData, SignerInfo,
+    SigningCertificateV2,
+};
+
+/// `sha256WithRSAEncryption`, accepted on verification next to `rsaEncryption`.
+const SHA256_WITH_RSA: Oid = Oid::new_unwrap("1.2.840.113549.1.1.11");
+
+/// The key kinds the token worker signs with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyAlg {
+    Rsa,
+    P256,
+}
+
+/// The signed attributes: `der` is the SET (tag 0x31) that gets signed,
+/// `digest` is its SHA-256, which is what the token signs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignedAttrs {
+    pub der: Vec<u8>,
+    pub digest: [u8; 32],
+}
+
+/// What a successful verification found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Verified {
+    pub cert_der: Vec<u8>,
+    /// The SignerInfo signature octets (DER form for ECDSA).
+    pub signature_value: Vec<u8>,
+    /// The TimeStampToken ContentInfo DER, when the signature carries one.
+    pub tst: Option<Vec<u8>>,
+}
+
+fn sha256(data: &[u8]) -> [u8; 32] {
+    Sha256::digest(data).into()
+}
+
+fn sha256_alg() -> AlgorithmIdentifierOwned {
+    AlgorithmIdentifierOwned {
+        oid: ID_SHA256,
+        parameters: None,
+    }
+}
+
+fn attribute(oid: Oid, value: &impl Encode) -> Result<Attribute, CmsError> {
+    let any = Any::from_der(&value.to_der()?)?;
+    Ok(Attribute {
+        oid,
+        values: SetOfVec::try_from(vec![any])?,
+    })
+}
+
+/// The signed attributes for `content_digest`, with `content_type` as the
+/// contentType value.
+pub(crate) fn attrs_with_type(
+    content_type: Oid,
+    content_digest: &[u8; 32],
+    cert_der: &[u8],
+) -> Result<SignedAttrs, CmsError> {
+    let ess = SigningCertificateV2 {
+        certs: vec![EssCertIdV2 {
+            hash_alg: None,
+            cert_hash: OctetString::new(sha256(cert_der).to_vec())?,
+        }],
+    };
+    // SetOfVec sorts into DER order.
+    let set = SetOfVec::try_from(vec![
+        attribute(ID_CONTENT_TYPE, &content_type)?,
+        attribute(
+            ID_MESSAGE_DIGEST,
+            &OctetString::new(content_digest.to_vec())?,
+        )?,
+        attribute(ID_AA_SIGNING_CERT_V2, &ess)?,
+    ])?;
+    let der = set.to_der()?;
+    Ok(SignedAttrs {
+        digest: sha256(&der),
+        der,
+    })
+}
+
+/// Signed attributes for a detached `id-data` signature.
+pub fn signed_attrs(content_digest: &[u8; 32], cert_der: &[u8]) -> Result<SignedAttrs, CmsError> {
+    attrs_with_type(ID_DATA, content_digest, cert_der)
+}
+
+/// Converts a 64-byte r‖s signature to a DER `Ecdsa-Sig-Value`.
+pub fn ecdsa_raw_to_der(rs: &[u8]) -> Result<Vec<u8>, CmsError> {
+    if rs.len() != 64 {
+        return Err(CmsError::Malformed(format!(
+            "ECDSA signature is {} bytes, expected 64",
+            rs.len()
+        )));
+    }
+    fn int(out: &mut Vec<u8>, be: &[u8]) {
+        let start = be.iter().position(|b| *b != 0).unwrap_or(be.len() - 1);
+        let be = &be[start..];
+        let pad = be[0] & 0x80 != 0;
+        out.push(0x02);
+        out.push((be.len() + usize::from(pad)) as u8);
+        if pad {
+            out.push(0);
+        }
+        out.extend_from_slice(be);
+    }
+    let mut body = Vec::with_capacity(72);
+    int(&mut body, &rs[..32]);
+    int(&mut body, &rs[32..]);
+    let mut out = vec![0x30, body.len() as u8];
+    out.extend(body);
+    Ok(out)
+}
+
+/// Builds the ContentInfo(SignedData) around `attrs` and the token's raw
+/// `signature`. `econtent` is `None` for a detached signature.
+pub(crate) fn build_signed_data(
+    content_type: Oid,
+    econtent: Option<&[u8]>,
+    attrs: &SignedAttrs,
+    signature: &[u8],
+    cert_der: &[u8],
+    alg: KeyAlg,
+    unsigned_tst: Option<&[u8]>,
+) -> Result<Vec<u8>, CmsError> {
+    let cert = Certificate::from_der(cert_der)?;
+    let (sig_oid, sig_params, sig) = match alg {
+        KeyAlg::Rsa => (
+            RSA_ENCRYPTION,
+            Some(Any::from(der::asn1::Null)),
+            signature.to_vec(),
+        ),
+        KeyAlg::P256 => (ECDSA_WITH_SHA256, None, ecdsa_raw_to_der(signature)?),
+    };
+    let unsigned_attrs = match unsigned_tst {
+        Some(tst) => Some(SetOfVec::try_from(vec![Attribute {
+            oid: ID_AA_SIGNATURE_TIMESTAMP,
+            values: SetOfVec::try_from(vec![Any::from_der(tst)?])?,
+        }])?),
+        None => None,
+    };
+    let signer = SignerInfo {
+        version: 1,
+        sid: IssuerAndSerialNumber {
+            issuer: cert.tbs_certificate().issuer().clone(),
+            serial_number: cert.tbs_certificate().serial_number().clone(),
+        },
+        digest_alg: sha256_alg(),
+        signed_attrs: Some(SetOfVec::<Attribute>::from_der(&attrs.der)?),
+        signature_alg: AlgorithmIdentifierOwned {
+            oid: sig_oid,
+            parameters: sig_params,
+        },
+        signature: OctetString::new(sig)?,
+        unsigned_attrs,
+    };
+    let sd = SignedData {
+        version: 1,
+        digest_algs: SetOfVec::try_from(vec![sha256_alg()])?,
+        encap_content: EncapsulatedContentInfo {
+            econtent_type: content_type,
+            econtent: econtent.map(|c| OctetString::new(c.to_vec())).transpose()?,
+        },
+        certificates: Some(SetOfVec::try_from(vec![Any::from_der(cert_der)?])?),
+        signer_infos: SetOfVec::try_from(vec![signer])?,
+    };
+    let info = ContentInfo {
+        content_type: ID_SIGNED_DATA,
+        content: Any::from_der(&sd.to_der()?)?,
+    };
+    Ok(info.to_der()?)
+}
+
+/// A detached CMS SignedData: the signer certificate only, SignerInfo v1 with
+/// issuerAndSerialNumber. `signature` is the token's raw output (PKCS#1 v1.5
+/// for RSA, r‖s for P-256). `unsigned_tst` is a TimeStampToken ContentInfo.
+pub fn signed_data(
+    attrs: &SignedAttrs,
+    signature: &[u8],
+    cert_der: &[u8],
+    alg: KeyAlg,
+    unsigned_tst: Option<&[u8]>,
+) -> Result<Vec<u8>, CmsError> {
+    build_signed_data(ID_DATA, None, attrs, signature, cert_der, alg, unsigned_tst)
+}
+
+fn parse(cms_der: &[u8]) -> Result<(SignedData, SignerInfo), CmsError> {
+    let info = ContentInfo::from_der(cms_der)?;
+    if info.content_type != ID_SIGNED_DATA {
+        return Err(CmsError::Malformed("not a SignedData".into()));
+    }
+    let sd: SignedData = info.content.decode_as()?;
+    let mut signers = sd.signer_infos.iter();
+    let signer = match (signers.next(), signers.next()) {
+        (Some(s), None) => s.clone(),
+        _ => return Err(CmsError::Unsupported("expected exactly one signer".into())),
+    };
+    Ok((sd, signer))
+}
+
+/// The SignerInfo signature octets (DER form for ECDSA).
+pub fn signature_value(cms_der: &[u8]) -> Result<Vec<u8>, CmsError> {
+    Ok(parse(cms_der)?.1.signature.as_bytes().to_vec())
+}
+
+fn invalid(what: &str) -> CmsError {
+    CmsError::Invalid(what.to_string())
+}
+
+/// The one value of attribute `oid`, if present exactly once.
+fn single(attrs: &SetOfVec<Attribute>, oid: Oid) -> Result<Option<&Any>, CmsError> {
+    let mut found = attrs.iter().filter(|a| a.oid == oid);
+    let Some(attr) = found.next() else {
+        return Ok(None);
+    };
+    if found.next().is_some() {
+        return Err(CmsError::Malformed(format!("attribute {oid} repeated")));
+    }
+    let mut values = attr.values.iter();
+    match (values.next(), values.next()) {
+        (Some(v), None) => Ok(Some(v)),
+        _ => Err(CmsError::Malformed(format!(
+            "attribute {oid} needs one value"
+        ))),
+    }
+}
+
+/// Verifies the signer against `content_digest` and returns the result plus
+/// the SignedData, for callers that need the encapsulated content.
+fn verify_with(
+    sd: &SignedData,
+    signer: &SignerInfo,
+    content_digest: &[u8; 32],
+) -> Result<Verified, CmsError> {
+    if signer.digest_alg.oid != ID_SHA256 {
+        return Err(CmsError::Unsupported(
+            "digest algorithm is not SHA-256".into(),
+        ));
+    }
+    let attrs = signer
+        .signed_attrs
+        .as_ref()
+        .ok_or_else(|| invalid("no signed attributes"))?;
+
+    // The signer's certificate, matched by issuer and serial.
+    let cert_der = sd
+        .certificates
+        .iter()
+        .flat_map(|set| set.iter())
+        .filter_map(|c| c.to_der().ok())
+        .find(|der| {
+            Certificate::from_der(der).is_ok_and(|c| {
+                *c.tbs_certificate().issuer() == signer.sid.issuer
+                    && *c.tbs_certificate().serial_number() == signer.sid.serial_number
+            })
+        })
+        .ok_or_else(|| invalid("signer certificate not in the SignedData"))?;
+    let cert = Certificate::from_der(&cert_der)?;
+
+    let content_type = single(attrs, ID_CONTENT_TYPE)?.ok_or_else(|| invalid("no contentType"))?;
+    if content_type.decode_as::<Oid>()? != sd.encap_content.econtent_type {
+        return Err(invalid("contentType attribute differs from eContentType"));
+    }
+    let md = single(attrs, ID_MESSAGE_DIGEST)?.ok_or_else(|| invalid("no messageDigest"))?;
+    if md.decode_as::<OctetString>()?.as_bytes() != content_digest {
+        return Err(invalid("messageDigest does not match the content"));
+    }
+    let ess =
+        single(attrs, ID_AA_SIGNING_CERT_V2)?.ok_or_else(|| invalid("no signingCertificateV2"))?;
+    let ess: SigningCertificateV2 = ess.decode_as()?;
+    let first = ess
+        .certs
+        .first()
+        .ok_or_else(|| invalid("empty signingCertificateV2"))?;
+    if first.hash_alg.as_ref().is_some_and(|a| a.oid != ID_SHA256) {
+        return Err(CmsError::Unsupported(
+            "signingCertificateV2 hash is not SHA-256".into(),
+        ));
+    }
+    if first.cert_hash.as_bytes() != sha256(&cert_der) {
+        return Err(invalid(
+            "signingCertificateV2 does not match the certificate",
+        ));
+    }
+
+    let digest = sha256(&attrs.to_der()?);
+    verify_signature(
+        &cert,
+        signer.signature_alg.oid,
+        signer.signature.as_bytes(),
+        &digest,
+    )?;
+
+    let tst = match signer.unsigned_attrs.as_ref() {
+        Some(u) => single(u, ID_AA_SIGNATURE_TIMESTAMP)?
+            .map(|v| v.to_der())
+            .transpose()?,
+        None => None,
+    };
+    Ok(Verified {
+        cert_der,
+        signature_value: signer.signature.as_bytes().to_vec(),
+        tst,
+    })
+}
+
+fn verify_signature(
+    cert: &Certificate,
+    sig_alg: Oid,
+    sig: &[u8],
+    digest: &[u8; 32],
+) -> Result<(), CmsError> {
+    let spki = cert.tbs_certificate().subject_public_key_info().to_der()?;
+    let bad = |_| invalid("signature does not verify");
+    if sig_alg == RSA_ENCRYPTION || sig_alg == SHA256_WITH_RSA {
+        use rsa::pkcs8::DecodePublicKey;
+        use rsa::signature::hazmat::PrehashVerifier;
+        let pk = rsa::PublicKey::from_public_key_der(&spki)
+            .map_err(|_| invalid("certificate key is not RSA"))?;
+        let vk = rsa::pkcs1v15::VerifyingKey::<Sha256>::new(pk);
+        let s = rsa::pkcs1v15::Signature::try_from(sig).map_err(bad)?;
+        vk.verify_prehash(digest, &s).map_err(bad)
+    } else if sig_alg == ECDSA_WITH_SHA256 {
+        use p256::ecdsa::signature::hazmat::PrehashVerifier;
+        use p256::pkcs8::DecodePublicKey;
+        let vk = p256::ecdsa::VerifyingKey::from_public_key_der(&spki)
+            .map_err(|_| invalid("certificate key is not P-256"))?;
+        let s = p256::ecdsa::Signature::from_der(sig).map_err(bad)?;
+        vk.verify_prehash(digest, &s).map_err(bad)
+    } else {
+        Err(CmsError::Unsupported(format!(
+            "signature algorithm {sig_alg}"
+        )))
+    }
+}
+
+/// Verifies a detached CMS against the content digest: messageDigest, the
+/// signature over the signed attributes with the embedded certificate's key,
+/// and the signingCertificateV2 hash.
+pub fn verify_detached(cms_der: &[u8], content_digest: &[u8; 32]) -> Result<Verified, CmsError> {
+    let (sd, signer) = parse(cms_der)?;
+    if sd.encap_content.econtent.is_some() {
+        return Err(CmsError::Unsupported("content is not detached".into()));
+    }
+    verify_with(&sd, &signer, content_digest)
+}
+
+/// Verifies a SignedData with encapsulated content and returns it with the
+/// content. For tests of timestamp tokens.
+#[allow(dead_code)] // used by the timestamp code in later tasks
+pub(crate) fn verify_encapsulated(cms_der: &[u8]) -> Result<(Verified, Vec<u8>), CmsError> {
+    let (sd, signer) = parse(cms_der)?;
+    let content = sd
+        .encap_content
+        .econtent
+        .as_ref()
+        .ok_or_else(|| invalid("no encapsulated content"))?
+        .as_bytes()
+        .to_vec();
+    let verified = verify_with(&sd, &signer, &sha256(&content))?;
+    Ok((verified, content))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rsa::pkcs8::DecodePrivateKey;
+    use rsa::signature::SignatureEncoding;
+    use rsa::signature::hazmat::PrehashSigner;
+    use sha2::{Digest, Sha256};
+
+    const RSA_KEY_PEM: &str = "\
+-----BEGIN PRIVATE KEY-----\n\
+MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQDWJtuqKQYrANbw\n\
+qQHVZf3feoT0aP9mwZFoIk9me1al5sl41wHp46/hVzXzwQi8Zpelj3OG/k5zt3jE\n\
+ty/X0rOs9vdxN/CcFcooit2YAiOXarXk8byf1cBpNQ9biNYl5w7NlunH3o8hhySB\n\
+/k633jqYb2IK66QTlFcfVY5Et25Hg4Ob4wQiYOHSZ3PZfIa79W8QErUeBPnH6Jxq\n\
+R72FQEx24Iai1nRaTrb3zM0si2eN3c70H1XAzuGXqUU97WMn6GC6H6a5WbveGRBT\n\
+HmKRMXOXAl+JYwTwYjyWKeFHxq0MVjyw3uW3cAdDZeJegj+r+C13poAABwWB20pN\n\
+/4iAuBplAgMBAAECggEADRXnmcnzHR5qbomxOZLcygf7RvusfDZV63+fNkNRRoa9\n\
+PF5M+Qz8jV/YxYnVKL1PGmLTMRuUe83T+hc50UMIJMicKEWotOzq7a0bQG4vB7ym\n\
+8TP+mI4FOW3bKqFy+R1u4jaiFzWyWB7hJvVSZjn/fsWIP45pt/g6QPP8zcD0ouIZ\n\
+0Rc3VjCHDfLSflLmgDv6iLYTVR8Scwcy/5zYfMjIfaTe2rCC70zw1ERm/S3Cl7Vn\n\
+9sGsBtlB3ddga4pyH1QOj2sEO9Yi0a23Mb/sSj5h3OCxKHhJgt2t/EQXIgcMHY/c\n\
+/39p923yUa0YqXkoc9jywSigOqvE+JBQonHvPmLiwQKBgQD1UEsBI/bcmWlqRU0R\n\
+qF83eFEuh5lBXYBC3phcviRCUFOnRNU7pYsFG6Nv+Tu4velo0Q00Vz/YkypkksLN\n\
+xa8kSpiJaK5why9zLtwjSkeiG4cZYD0lmEFYWL/Tv114Zi4IAGBNUyEMWoplrrTU\n\
+vp/wdwA+770/PNCVFJD9mEjzwQKBgQDfew1OUk+KBBhyvVsM89k0tZN8KmQDPwS7\n\
+9lXj4htKz9OXc3tqNUU+o9qcejd8N19M09y6biuA5S1hhKzO0KPnrPuuOaMeIkLm\n\
+p3+LiUpPFPCEzc4xWjyMpHWXwD1M1p1pY9NI1vS/Ys2VKo2jtwzyhr+uz+y4VA6W\n\
+5VIzSVa/pQKBgQDH8HxhXpWqsOMJOZiaBrgsdsT7/or7iqCqX9Cg7lyRK/UyhNii\n\
+t8c6D4/DCMkTRr5BrvlrKp2gADpyJGff3PplwuLWQ9rBXn1fDNdhb/44cuVG2nib\n\
+9p9zyUn35KXjJqzn2p6jB1kNP5JDVASQzRmAnQ03PqDpNMDwcQXHm2ICQQKBgAih\n\
+dPMYZK/81oDf5TtL05CgjpCWBoTFk0Y7DjgdzFYITrCjqhmA8yqnI1M1uRzX+ps5\n\
+92VPyehRcX45pH7cOehBmvqwiScpxZGo2FkoNTF2qo9Gb3cieAIqe8wfhX6JL00Z\n\
+qNhATPVzOGNRYGT5NcvL/m0e5JJ91I5pTtJiO7JtAoGBAJENMu7DaxyHuDoU+wBC\n\
+uuF5LlmFsB1MJLL3H32ZyKECmJde/f/J+L1daDTgNliQmXAXs+YZPzeFdGDrm3UX\n\
+eKc9mVAtN6SO0KDQLYCqmFLlBUs1bWb0BPFeHXmePoLLEQ8UiMR9VGADA0/rEoPj\n\
+OKtsows015YYVFPt3XXNBOzS\n\
+-----END PRIVATE KEY-----\n\
+";
+
+    type SignFn = Box<dyn Fn(&[u8; 32]) -> Vec<u8>>;
+
+    struct Signer {
+        cert: Vec<u8>,
+        alg: KeyAlg,
+        sign: SignFn,
+    }
+
+    fn cert_for(key: &rcgen::KeyPair) -> Vec<u8> {
+        let mut params = rcgen::CertificateParams::new(vec![]).unwrap();
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, "Test Signer");
+        params.self_signed(key).unwrap().der().to_vec()
+    }
+
+    fn rsa_signer() -> Signer {
+        let key =
+            rcgen::KeyPair::from_pem_and_sign_algo(RSA_KEY_PEM, &rcgen::PKCS_RSA_SHA256).unwrap();
+        let sk = rsa::PrivateKey::from_pkcs8_pem(RSA_KEY_PEM).unwrap();
+        let sk = rsa::pkcs1v15::SigningKey::<Sha256>::new(sk);
+        Signer {
+            cert: cert_for(&key),
+            alg: KeyAlg::Rsa,
+            sign: Box::new(move |d| sk.sign_prehash(d).unwrap().to_vec()),
+        }
+    }
+
+    fn p256_signer() -> Signer {
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let sk = p256::ecdsa::SigningKey::from_pkcs8_der(&key.serialize_der()).unwrap();
+        Signer {
+            cert: cert_for(&key),
+            alg: KeyAlg::P256,
+            sign: Box::new(move |d| {
+                let s: p256::ecdsa::Signature = sk.sign_prehash(d).unwrap();
+                s.to_bytes().to_vec()
+            }),
+        }
+    }
+
+    fn build(s: &Signer, content: &[u8; 32]) -> Vec<u8> {
+        let attrs = signed_attrs(content, &s.cert).unwrap();
+        let sig = (s.sign)(&attrs.digest);
+        signed_data(&attrs, &sig, &s.cert, s.alg, None).unwrap()
+    }
+
+    #[test]
+    fn signs_and_verifies_rsa() {
+        let s = rsa_signer();
+        let cms = build(&s, &[7u8; 32]);
+        let v = verify_detached(&cms, &[7u8; 32]).unwrap();
+        assert_eq!(v.cert_der, s.cert);
+        assert_eq!(v.tst, None);
+        assert_eq!(v.signature_value, signature_value(&cms).unwrap());
+    }
+
+    #[test]
+    fn signs_and_verifies_p256() {
+        let s = p256_signer();
+        let cms = build(&s, &[7u8; 32]);
+        let v = verify_detached(&cms, &[7u8; 32]).unwrap();
+        assert_eq!(v.cert_der, s.cert);
+        // DER form, not raw r||s.
+        assert_eq!(v.signature_value[0], 0x30);
+    }
+
+    #[test]
+    fn wrong_content_digest_fails() {
+        let s = p256_signer();
+        let cms = build(&s, &[7u8; 32]);
+        assert!(verify_detached(&cms, &[8u8; 32]).is_err());
+    }
+
+    #[test]
+    fn tampered_signature_fails() {
+        let s = rsa_signer();
+        let mut cms = build(&s, &[7u8; 32]);
+        let n = cms.len();
+        cms[n - 1] ^= 1; // last byte lies in the signature
+        assert!(verify_detached(&cms, &[7u8; 32]).is_err());
+    }
+
+    #[test]
+    fn wrong_key_signature_fails() {
+        // Signed by one key, certificate of another.
+        let a = p256_signer();
+        let b = p256_signer();
+        let attrs = signed_attrs(&[7u8; 32], &b.cert).unwrap();
+        let sig = (a.sign)(&attrs.digest);
+        let cms = signed_data(&attrs, &sig, &b.cert, KeyAlg::P256, None).unwrap();
+        assert!(verify_detached(&cms, &[7u8; 32]).is_err());
+    }
+
+    #[test]
+    fn timestamp_token_is_carried() {
+        let s = p256_signer();
+        let attrs = signed_attrs(&[7u8; 32], &s.cert).unwrap();
+        let sig = (s.sign)(&attrs.digest);
+        // Any ContentInfo will do for the carrying test.
+        let tst = [0x30, 0x03, 0x06, 0x01, 0x00];
+        let cms = signed_data(&attrs, &sig, &s.cert, s.alg, Some(&tst)).unwrap();
+        let v = verify_detached(&cms, &[7u8; 32]).unwrap();
+        assert_eq!(v.tst.as_deref(), Some(&tst[..]));
+    }
+
+    /// Reads the OIDs of an attribute SET in order.
+    fn attr_oids(set: &[u8]) -> Vec<String> {
+        use der::Decode;
+        let set = der::asn1::SetOfVec::<crate::asn1::Attribute>::from_der(set).unwrap();
+        set.iter().map(|a| a.oid.to_string()).collect()
+    }
+
+    #[test]
+    fn signed_attrs_have_no_signing_time() {
+        let s = p256_signer();
+        let attrs = signed_attrs(&[7u8; 32], &s.cert).unwrap();
+        assert_eq!(attrs.der[0], 0x31);
+        assert_eq!(attrs.digest, <[u8; 32]>::from(Sha256::digest(&attrs.der)));
+        assert_eq!(
+            attr_oids(&attrs.der),
+            [
+                "1.2.840.113549.1.9.3",
+                "1.2.840.113549.1.9.4",
+                "1.2.840.113549.1.9.16.2.47"
+            ]
+        );
+    }
+
+    #[test]
+    fn ecdsa_raw_to_der_strips_and_pads() {
+        let mut rs = [0u8; 64];
+        rs[31] = 1;
+        rs[32] = 0x80;
+        let der = ecdsa_raw_to_der(&rs).unwrap();
+        let mut want = vec![0x30, 0x26, 0x02, 0x01, 0x01, 0x02, 0x21, 0x00, 0x80];
+        want.extend([0u8; 31]);
+        assert_eq!(der, want);
+        assert!(ecdsa_raw_to_der(&rs[..63]).is_err());
+    }
+
+    #[test]
+    fn encapsulated_content_round_trips() {
+        // Building block for a fake timestamp authority.
+        let s = p256_signer();
+        let content = b"tst-info-bytes";
+        let digest: [u8; 32] = Sha256::digest(content).into();
+        let attrs = attrs_with_type(crate::asn1::ID_CT_TST_INFO, &digest, &s.cert).unwrap();
+        let sig = (s.sign)(&attrs.digest);
+        let cms = build_signed_data(
+            crate::asn1::ID_CT_TST_INFO,
+            Some(content),
+            &attrs,
+            &sig,
+            &s.cert,
+            s.alg,
+            None,
+        )
+        .unwrap();
+        assert_eq!(verify_encapsulated(&cms).unwrap().1, content);
+    }
+
+    #[test]
+    #[ignore = "needs openssl on PATH"]
+    fn openssl_accepts_detached_cms() {
+        for s in [rsa_signer(), p256_signer()] {
+            let dir = tempfile::tempdir().unwrap();
+            let content = dir.path().join("content.bin");
+            std::fs::write(&content, b"hello pades").unwrap();
+            let digest: [u8; 32] = Sha256::digest(b"hello pades").into();
+            std::fs::write(dir.path().join("sig.der"), build(&s, &digest)).unwrap();
+            let out = std::process::Command::new("openssl")
+                .args(["cms", "-verify", "-binary", "-noverify", "-inform", "DER"])
+                .arg("-in")
+                .arg(dir.path().join("sig.der"))
+                .arg("-content")
+                .arg(&content)
+                .args(["-out", "/dev/null"])
+                .output()
+                .expect("openssl on PATH");
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+}

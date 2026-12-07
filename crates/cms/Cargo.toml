@@ -1,0 +1,22 @@
+[package]
+name = "ovnp-cms"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "CMS SignedData (PAdES) build and verify, for OVNP (OpenVNPKI)"
+
+[lib]
+name = "ovnp_cms"
+
+[dependencies]
+der.workspace = true
+x509-cert.workspace = true
+const-oid.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+rsa.workspace = true
+p256.workspace = true
+
+[dev-dependencies]
+rcgen.workspace = true
+tempfile.workspace = true
