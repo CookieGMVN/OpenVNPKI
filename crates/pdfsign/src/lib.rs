@@ -1,12 +1,17 @@
 //! Reading PDFs, refusing what OVNP cannot sign safely, and (later) PAdES updates.
 
+mod decode;
 mod inspect;
+mod objects;
 pub mod xref;
 
 #[cfg(any(test, feature = "testpdf"))]
 pub mod testpdf;
 
 pub use inspect::{Inspected, inspect};
+
+/// Cap on any one decompressed object or xref stream while loading.
+pub(crate) const MAX_DECOMPRESSED: usize = 64 * 1024 * 1024;
 
 /// How the file's last cross-reference section is stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

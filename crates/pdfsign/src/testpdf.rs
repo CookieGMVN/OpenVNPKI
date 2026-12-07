@@ -353,12 +353,321 @@ pub fn xref_stream_with(w: &str, index: &str) -> Vec<u8> {
     out
 }
 
-/// A file with an object stream that declares `n` members (the stream is tiny).
-pub fn objstm_declaring(n: &str) -> Vec<u8> {
-    let mut o = Opts::pages(1);
-    o.extra_objects.push(
-        format!("<< /Type /ObjStm /N {n} /First 4 /Length 4 >>\nstream\n0 0 \nendstream")
-            .into_bytes(),
+fn zlib(data: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let mut e = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    e.write_all(data).expect("in memory");
+    e.finish().expect("in memory")
+}
+
+/// Raw file parts after the header, and a classic table whose entries are
+/// (object number, part, byte offset inside the part), so an entry can point
+/// anywhere. Headers are written by the caller, so they can be spelt oddly.
+pub(crate) fn assemble(parts: &[Vec<u8>], entries: &[(u32, usize, usize)]) -> Vec<u8> {
+    let mut out = b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n".to_vec();
+    let mut starts = Vec::new();
+    for p in parts {
+        starts.push(out.len());
+        out.extend_from_slice(p);
+    }
+    let x = out.len();
+    let mut sorted = entries.to_vec();
+    sorted.sort_unstable();
+    let mut t = String::from("xref\n0 1\n0000000000 65535 f \n");
+    for (n, p, shift) in &sorted {
+        let _ = write!(t, "{n} 1\n{:010} 00000 n \n", starts[*p] + shift);
+    }
+    let size = sorted.last().map_or(1, |e| e.0 + 1);
+    let _ = write!(
+        t,
+        "trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n"
     );
+    out.extend_from_slice(t.as_bytes());
+    out
+}
+
+/// Catalog, page tree and one page (objects 1 to 3), as parts for `assemble`.
+/// Table entries for `assemble`: (object number, part, offset in the part).
+type Entries = Vec<(u32, usize, usize)>;
+
+fn base_parts(page_extra: &str) -> (Vec<Vec<u8>>, Entries) {
+    let parts = vec![
+        b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_vec(),
+        b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_vec(),
+        format!(
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842]{page_extra} >>\nendobj\n"
+        )
+        .into_bytes(),
+    ];
+    (parts, vec![(1, 0, 0), (2, 1, 0), (3, 2, 0)])
+}
+
+/// A stream object, `N 0 obj << dict /Length .. >> stream .. endstream endobj`.
+fn stream_obj(header: &str, dict: &str, data: &[u8]) -> Vec<u8> {
+    let mut o = format!("{header}\n<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
+    o.extend_from_slice(data);
+    o.extend_from_slice(b"\nendstream\nendobj\n");
+    o
+}
+
+/// One page whose content stream is `content`.
+pub fn with_content(content: &[u8]) -> Vec<u8> {
+    let (mut parts, mut entries) = base_parts(" /Contents 4 0 R");
+    parts.push(stream_obj("4 0 obj", "", content));
+    entries.push((4, 3, 0));
+    assemble(&parts, &entries)
+}
+
+/// `simple(1)` plus object 4 with this body (not referenced).
+pub fn with_object(body: &[u8]) -> Vec<u8> {
+    let mut o = Opts::pages(1);
+    o.extra_objects.push(body.to_vec());
     build(&o, Layout::Table)
+}
+
+/// Object 4 is a Flate object stream whose header is spelt `header`, whose
+/// dictionary says `/N n_declared`, and whose index lists `pairs` members
+/// (all number 10 at offset 0, so the stream stays small).
+pub fn objstm_bomb(header: &str, pairs: usize, n_declared: usize) -> Vec<u8> {
+    let index = b"10 0 ".repeat(pairs);
+    let mut content = index.clone();
+    content.extend_from_slice(b"0 ");
+    let dict = format!(
+        "/Type /ObjStm /N {n_declared} /First {} /Filter /FlateDecode",
+        index.len()
+    );
+    let (mut parts, mut entries) = base_parts("");
+    parts.push(stream_obj(header, &dict, &zlib(&content)));
+    entries.push((4, 3, 0));
+    assemble(&parts, &entries)
+}
+
+/// A content stream of `1 0 obj <</A <` repeated to about `bytes`: PDF syntax
+/// that a scan of the whole file would start parsing at every repeat.
+pub fn quadratic_content(bytes: usize) -> Vec<u8> {
+    let unit = b"1 0 obj <</A <";
+    let mut c = unit.repeat(bytes / unit.len());
+    c.extend_from_slice(b">>>");
+    with_content(&c)
+}
+
+/// `k` objects whose headers sit in comment lines, each one's array running to
+/// the same `]` at the end, so each parse covers all the following lines.
+pub fn overlapping_objects(k: u32) -> Vec<u8> {
+    let (mut parts, mut entries) = base_parts("");
+    let mut p = Vec::new();
+    for n in 4..4 + k {
+        entries.push((n, 3, p.len() + 2));
+        p.extend_from_slice(format!("% {n} 0 obj << /A [\n").as_bytes());
+    }
+    p.extend_from_slice(b"] >>\n");
+    parts.push(p);
+    assemble(&parts, &entries)
+}
+
+/// `k` streams whose data all end at the same `endstream`, after `filler` bytes,
+/// so lopdf would copy about `k * filler` bytes.
+pub fn overlapping_streams(k: u32, filler: usize) -> Vec<u8> {
+    let (mut parts, mut entries) = base_parts("");
+    let heads: Vec<String> = (0..k)
+        .map(|i| format!("{} 0 obj\n<< /Length {:08} >>\nstream\n", 4 + i, 0))
+        .collect();
+    let total: usize = heads.iter().map(String::len).sum();
+    let mut p = Vec::new();
+    let mut at = 0;
+    for (i, h) in heads.iter().enumerate() {
+        at += h.len();
+        // Data runs from here over the later headers and the filler.
+        let len = total - at + filler;
+        p.extend_from_slice(
+            h.replace(&format!("{:08}", 0), &format!("{len:08}"))
+                .as_bytes(),
+        );
+        entries.push((4 + i as u32, 3, at - h.len()));
+    }
+    p.extend(std::iter::repeat_n(b'x', filler));
+    p.extend_from_slice(b"\nendstream\nendobj\n");
+    parts.push(p);
+    assemble(&parts, &entries)
+}
+
+/// An object stream with `k` members that each start inside a comment line at
+/// `[`, so each member's array runs over all later lines (about `pad` bytes).
+pub fn overlapping_members(k: usize, pad: usize) -> Vec<u8> {
+    let mut body = Vec::new();
+    let mut index = String::new();
+    for i in 0..k {
+        let _ = write!(index, "{} {} ", 10 + i, body.len() + 2);
+        body.extend_from_slice(b"% [\n");
+    }
+    while body.len() < pad {
+        body.extend_from_slice(b"%xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n");
+    }
+    body.extend_from_slice(b"]\n");
+    let mut content = index.clone().into_bytes();
+    content.extend_from_slice(&body);
+    let dict = format!(
+        "/Type /ObjStm /N {k} /First {} /Filter /FlateDecode",
+        index.len()
+    );
+    let (mut parts, mut entries) = base_parts("");
+    parts.push(stream_obj("4 0 obj", &dict, &zlib(&content)));
+    entries.push((4, 3, 0));
+    assemble(&parts, &entries)
+}
+
+/// Like real files: the catalog, page tree and page live in an object stream,
+/// listed by a Flate xref stream with a PNG Up predictor (`/Columns 4`).
+pub fn object_streams() -> Vec<u8> {
+    let members = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] >>",
+    ];
+    let mut index = String::new();
+    let mut body = String::new();
+    for (i, m) in members.iter().enumerate() {
+        let _ = write!(index, "{} {} ", i + 1, body.len());
+        body.push_str(m);
+        body.push('\n');
+    }
+    let content = format!("{index}{body}");
+    let mut out = b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n".to_vec();
+    let stm_off = out.len();
+    out.extend_from_slice(&stream_obj(
+        "4 0 obj",
+        &format!(
+            "/Type /ObjStm /N 3 /First {} /Filter /FlateDecode",
+            index.len()
+        ),
+        &zlib(content.as_bytes()),
+    ));
+    let x_off = out.len();
+    // Entries 0..=5 with /W [1 2 1]: free, three in object 4, then 4 and 5.
+    let rows: [[u8; 4]; 6] = [
+        [0, 0, 0, 255],
+        [2, 0, 4, 0],
+        [2, 0, 4, 1],
+        [2, 0, 4, 2],
+        [1, (stm_off >> 8) as u8, stm_off as u8, 0],
+        [1, (x_off >> 8) as u8, x_off as u8, 0],
+    ];
+    // PNG Up: each byte minus the one above it.
+    let mut pred = Vec::new();
+    let mut prev = [0u8; 4];
+    for r in rows {
+        pred.push(2);
+        pred.extend(r.iter().zip(prev).map(|(a, b)| a.wrapping_sub(b)));
+        prev = r;
+    }
+    out.extend_from_slice(&stream_obj(
+        "5 0 obj",
+        "/Type /XRef /Size 6 /W [1 2 1] /Root 1 0 R /Filter /FlateDecode /DecodeParms << /Columns 4 /Predictor 12 >>",
+        &zlib(&pred),
+    ));
+    out.extend_from_slice(format!("startxref\n{x_off}\n%%EOF\n").as_bytes());
+    out
+}
+
+/// Object 4 is a stream whose `/Length` is object 5, itself a stream.
+pub fn length_is_a_stream() -> Vec<u8> {
+    let (mut parts, mut entries) = base_parts("");
+    let mut p = b"4 0 obj\n<< /Length 5 0 R >>\nstream\nabc\nendstream\nendobj\n".to_vec();
+    p.extend_from_slice(&stream_obj("5 0 obj", "", b"3"));
+    parts.push(p);
+    entries.push((4, 3, 0));
+    let at = parts[3]
+        .windows(7)
+        .position(|w| w == b"5 0 obj")
+        .expect("there");
+    entries.push((5, 3, at));
+    assemble(&parts, &entries)
+}
+
+/// The last xref stream lists objects 1 to 3 and points with `/XRefStm` at
+/// another xref stream, which alone lists object 4: an object stream whose
+/// index has `pairs` members.
+pub fn objstm_behind_xrefstm(pairs: usize) -> Vec<u8> {
+    let (parts, _) = base_parts("");
+    let mut out = b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n".to_vec();
+    let mut offs = Vec::new();
+    for p in &parts {
+        offs.push(out.len());
+        out.extend_from_slice(p);
+    }
+    let index = b"10 0 ".repeat(pairs);
+    let mut content = index.clone();
+    content.extend_from_slice(b"0 ");
+    offs.push(out.len());
+    out.extend_from_slice(&stream_obj(
+        "4 0 obj",
+        &format!(
+            "/Type /ObjStm /N {pairs} /First {} /Filter /FlateDecode",
+            index.len()
+        ),
+        &zlib(&content),
+    ));
+    let row = |t: u8, o: usize| [t, (o >> 16) as u8, (o >> 8) as u8, o as u8];
+    let hidden = out.len();
+    let data: Vec<u8> = row(1, offs[3]).to_vec();
+    out.extend_from_slice(&stream_obj(
+        "5 0 obj",
+        "/Type /XRef /Size 7 /W [1 3 0] /Index [4 1]",
+        &data,
+    ));
+    let main = out.len();
+    let mut data = row(0, 0).to_vec();
+    for o in &offs[..3] {
+        data.extend_from_slice(&row(1, *o));
+    }
+    data.extend_from_slice(&row(1, main));
+    out.extend_from_slice(&stream_obj(
+        "6 0 obj",
+        &format!("/Type /XRef /Size 7 /W [1 3 0] /Index [0 4 6 1] /Root 1 0 R /XRefStm {hidden}"),
+        &data,
+    ));
+    out.extend_from_slice(format!("startxref\n{main}\n%%EOF\n").as_bytes());
+    out
+}
+
+/// An object stream placed before the first listed object and listed nowhere;
+/// lopdf still parses it, looking for a linearization dictionary.
+pub fn unlisted_first_object(pairs: usize) -> Vec<u8> {
+    let index = b"10 0 ".repeat(pairs);
+    let mut content = index.clone();
+    content.extend_from_slice(b"0 ");
+    let first = stream_obj(
+        "9 0 obj",
+        &format!(
+            "/Type /ObjStm /N 1 /First {} /Filter /FlateDecode",
+            index.len()
+        ),
+        &zlib(&content),
+    );
+    let (mut parts, mut entries) = base_parts("");
+    parts.insert(0, first);
+    for e in &mut entries {
+        e.1 += 1;
+    }
+    assemble(&parts, &entries)
+}
+
+/// `k` table sections whose headers sit in comment lines, each trailer
+/// dictionary running over every later line and `filler` bytes of comments.
+pub fn overlapping_trailers(k: usize, filler: usize) -> Vec<u8> {
+    let mut out = simple(1);
+    out.truncate(out.windows(4).position(|x| x == b"xref").expect("table"));
+    let mut prev: Option<usize> = None;
+    for _ in 0..k {
+        let at = out.len() + 2;
+        let p = prev.map_or(String::new(), |p| format!(" /Prev {p}"));
+        out.extend_from_slice(format!("% xref trailer << /Size 1 /Root 1 0 R{p}\n").as_bytes());
+        prev = Some(at);
+    }
+    while out.len() < filler {
+        out.extend_from_slice(b"%xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n");
+    }
+    let last = prev.expect("k > 0");
+    out.extend_from_slice(format!(">>\nstartxref\n{last}\n%%EOF\n").as_bytes());
+    out
 }

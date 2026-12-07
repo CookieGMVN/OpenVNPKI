@@ -1,6 +1,6 @@
 //! `inspect`: parse a PDF, refuse what OVNP cannot sign safely, report what the dialog shows.
 
-use crate::{PdfError, XrefKind, xref};
+use crate::{MAX_DECOMPRESSED, PdfError, XrefKind, xref};
 use lopdf::{Dictionary, Document, Object};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -8,8 +8,6 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 pub const MAX_PAGES: usize = 2_000;
 pub const MAX_OBJECTS: usize = 500_000;
-/// Cap on any one decompressed object or xref stream while loading.
-const MAX_DECOMPRESSED: usize = 64 * 1024 * 1024;
 const MAX_TITLE_CHARS: usize = 200;
 const MAX_FIELD_NODES: usize = 100_000;
 
@@ -548,25 +546,129 @@ mod tests {
     }
 
     #[test]
-    fn objstm_member_count_is_budgeted() {
+    fn objstm_members_are_counted_from_the_index() {
+        // The header spellings of the review's q2 and q3, a lying /N, and the
+        // plain one: lopdf parses the pairs of the index, whatever /N says.
         let t = std::time::Instant::now();
+        for (header, n) in [
+            ("4 0obj", 600_000),
+            ("4 0%c\nobj", 600_000),
+            ("4 0 obj", 1),
+            ("4%c\n0 obj", 600_000),
+        ] {
+            let pdf = testpdf::objstm_bomb(header, 600_000, n);
+            assert_eq!(inspect(&pdf).err(), Some(PdfError::TooBig), "{header:?}");
+        }
+        assert!(t.elapsed().as_secs() < 5, "{:?}", t.elapsed());
+        // A few members are fine.
+        let (doc, _) = inspect(&testpdf::objstm_bomb("4 0obj", 3, 3)).unwrap();
+        assert!(doc.objects.contains_key(&(10, 0)));
+    }
+
+    #[test]
+    fn real_style_object_streams_load() {
+        let (doc, i) = inspect(&testpdf::object_streams()).unwrap();
+        assert_eq!(i.pages, 1);
+        assert_eq!(i.xref, XrefKind::Stream);
+        assert!(doc.objects.contains_key(&(3, 0)));
+    }
+
+    #[test]
+    fn pdf_syntax_in_streams_is_never_scanned() {
+        // About 1 MB of `1 0 obj <</A <`: the round-4 scan took 9 s on this.
+        let pdf = testpdf::quadratic_content(1 << 20);
+        let t = std::time::Instant::now();
+        assert!(xref::scan(&pdf).is_ok());
+        assert!(t.elapsed().as_millis() < 500, "{:?}", t.elapsed());
+        assert!(inspect(&pdf).is_ok());
+    }
+
+    #[test]
+    fn ordinary_objects_are_accepted() {
+        for (what, pdf) in [
+            (
+                "text showing PDF syntax",
+                testpdf::with_content(
+                    b"BT /F1 12 Tf 72 720 Td (Example: 1 0 obj << /Type /Catalog) Tj ET",
+                ),
+            ),
+            (
+                "content with stray syntax",
+                testpdf::with_content(b"q 1 0 0 1 0 0 cm 5 0 obj << /X ] Q"),
+            ),
+            (
+                "duplicate key",
+                testpdf::with_object(
+                    b"<< /Type /Annot /Subtype /Text /Rect [0 0 1 1] /Rect [0 0 2 2] >>",
+                ),
+            ),
+            (
+                "nesting 41 deep",
+                testpdf::with_object(
+                    format!("<< /A {}1{} >>", "<< /A ".repeat(40), " >>".repeat(40)).as_bytes(),
+                ),
+            ),
+            ("not a dictionary", testpdf::with_object(b"[1 2 3]")),
+        ] {
+            assert!(inspect(&pdf).is_ok(), "{what}: {:?}", inspect(&pdf).err());
+        }
+    }
+
+    #[test]
+    fn overlapping_objects_are_refused_quickly() {
+        let t = std::time::Instant::now();
+        // lopdf would parse 20,000 objects that each run to the end of the file.
         assert_eq!(
-            inspect(&testpdf::objstm_declaring("600000")).err(),
+            inspect(&testpdf::overlapping_objects(20_000)).err(),
             Some(PdfError::TooBig)
         );
+        // 50 streams that would each copy 200 KB.
         assert_eq!(
-            inspect(&testpdf::objstm_declaring("+5")).err(),
-            Some(PdfError::BrokenXref)
+            inspect(&testpdf::overlapping_streams(50, 200_000)).err(),
+            Some(PdfError::TooBig)
         );
+        // 100 object-stream members that would each parse 1 MB.
         assert_eq!(
-            inspect(&testpdf::objstm_declaring("1.5")).err(),
-            Some(PdfError::BrokenXref)
+            inspect(&testpdf::overlapping_members(100, 1 << 20)).err(),
+            Some(PdfError::TooBig)
         );
-        assert!(t.elapsed().as_secs() < 5);
-        // A small one passes the budget (lopdf may still reject the tiny stream).
+        assert!(t.elapsed().as_secs() < 5, "{:?}", t.elapsed());
+        // Small versions of the same shapes are fine.
+        assert!(inspect(&testpdf::overlapping_streams(1, 1000)).is_ok());
         assert_ne!(
-            inspect(&testpdf::objstm_declaring("1")).err(),
+            inspect(&testpdf::overlapping_members(2, 1000)).err(),
             Some(PdfError::TooBig)
         );
+    }
+
+    #[test]
+    fn a_length_that_is_a_stream_is_refused() {
+        assert_eq!(
+            inspect(&testpdf::length_is_a_stream()).err(),
+            Some(PdfError::BrokenXref)
+        );
+    }
+
+    #[test]
+    fn every_place_lopdf_parses_is_checked() {
+        // A section reached only through an xref stream's /XRefStm.
+        let pdf = testpdf::objstm_behind_xrefstm(600_000);
+        assert_eq!(inspect(&pdf).err(), Some(PdfError::TooBig));
+        let (doc, _) = inspect(&testpdf::objstm_behind_xrefstm(2)).unwrap();
+        assert!(doc.objects.contains_key(&(10, 0)));
+        // The first object of the file, listed nowhere.
+        let pdf = testpdf::unlisted_first_object(600_000);
+        assert_eq!(inspect(&pdf).err(), Some(PdfError::TooBig));
+        assert!(inspect(&testpdf::unlisted_first_object(2)).is_ok());
+    }
+
+    #[test]
+    fn overlapping_trailers_are_refused_quickly() {
+        let t = std::time::Instant::now();
+        let pdf = testpdf::overlapping_trailers(1000, 4 << 20);
+        assert_eq!(xref::chain(&pdf).err(), Some(PdfError::TooBig));
+        assert!(t.elapsed().as_secs() < 5, "{:?}", t.elapsed());
+        // A few are fine (the chain is good; the trailers just span lines).
+        assert!(xref::chain(&testpdf::overlapping_trailers(3, 1000)).is_ok());
     }
 }

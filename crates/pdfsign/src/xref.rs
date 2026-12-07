@@ -2,9 +2,11 @@
 //!
 //! Reads the last `startxref` from the file's tail, then follows every `/Prev`
 //! and `/XRefStm`. Each offset must land on the `xref` keyword or on an
-//! `N G obj` holding `/Type /XRef`. Never panics, whatever the input.
+//! `N G obj` holding `/Type /XRef`. Then hands every in-use entry to
+//! `objects::check`, which measures what lopdf will load. Never panics.
 
-use crate::{PdfError, XrefKind};
+use crate::decode::{self, Parms, Plan};
+use crate::{PdfError, XrefKind, objects};
 use std::collections::HashSet;
 
 const TAIL: usize = 2048;
@@ -61,6 +63,7 @@ enum Val {
     Int(u64),
     Name(Vec<u8>),
     Array(Vec<Val>),
+    Dict(Dict),
     Other,
 }
 
@@ -134,8 +137,8 @@ fn parse_value(s: &[u8], i: usize, depth: usize) -> Option<(Val, usize)> {
     let i = skip_ws_comments(s, i);
     match *s.get(i)? {
         b'<' if s.get(i + 1) == Some(&b'<') => {
-            let (_, end) = parse_dict_at(s, i, depth + 1)?;
-            Some((Val::Other, end))
+            let (d, end) = parse_dict_at(s, i, depth + 1)?;
+            Some((Val::Dict(d), end))
         }
         b'<' => {
             let end = i + s[i..].iter().position(|b| *b == b'>')?;
@@ -221,6 +224,8 @@ struct Section {
     prev: Option<u64>,
     xrefstm: Option<u64>,
     encrypted: bool,
+    /// Bytes of the trailer or xref-stream dictionary.
+    dict_bytes: u64,
 }
 
 /// A key that must be a plain non-negative integer when present.
@@ -248,15 +253,20 @@ fn entry_ok(e: &[u8]) -> bool {
 }
 
 /// Walks the entries of a classic table starting after `xref`; returns the
-/// offset just after `trailer`. Takes the entries from the shared `budget`.
-fn skip_table(rest: &[u8], budget: &mut u64) -> Result<usize, PdfError> {
+/// offset just after `trailer`. Takes the entries from the shared `budget`
+/// and adds the in-use ones to `normals`.
+fn skip_table(
+    rest: &[u8],
+    budget: &mut u64,
+    normals: &mut Vec<(u32, u32)>,
+) -> Result<usize, PdfError> {
     let mut i = 4;
     loop {
         i = skip_ws(rest, i);
         if rest[i.min(rest.len())..].starts_with(b"trailer") {
             return Ok(i + 7);
         }
-        let (_, j) = read_uint(rest, i).ok_or(PdfError::BrokenXref)?;
+        let (start, j) = read_uint(rest, i).ok_or(PdfError::BrokenXref)?;
         if rest.get(j) != Some(&b' ') {
             return Err(PdfError::BrokenXref);
         }
@@ -274,6 +284,16 @@ fn skip_table(rest: &[u8], budget: &mut u64) -> Result<usize, PdfError> {
         if !rest[i..end].chunks(20).all(entry_ok) {
             return Err(PdfError::BrokenXref);
         }
+        for (k, e) in rest[i..end].chunks(20).enumerate() {
+            // lopdf reads offsets as u32 and numbers as start + index in u32.
+            let num = start
+                .checked_add(k as u64)
+                .and_then(|n| u32::try_from(n).ok());
+            let off = read_uint(&e[..10], 0).and_then(|(o, _)| u32::try_from(o).ok());
+            if let (b'n', Some(num), Some(off)) = (e[17], num, off) {
+                normals.push((num, off));
+            }
+        }
         i = end;
     }
 }
@@ -285,11 +305,23 @@ fn check_xref_stream(
     dict_end: usize,
     d: &Dict,
     budget: &mut u64,
+    normals: &mut Vec<(u32, u32)>,
 ) -> Result<(), PdfError> {
     let Some(Val::Array(w)) = get(d, b"W") else {
         return Err(PdfError::BrokenXref);
     };
-    if w.len() != 3 || !w.iter().all(|v| matches!(v, Val::Int(n) if *n <= 8)) {
+    let w: Vec<usize> = w
+        .iter()
+        .filter_map(|v| match v {
+            Val::Int(n) if *n <= 8 => Some(*n as usize),
+            _ => None,
+        })
+        .collect();
+    let [w0, w1, w2] = w[..] else {
+        return Err(PdfError::BrokenXref);
+    };
+    let width = w0 + w1 + w2;
+    if width == 0 {
         return Err(PdfError::BrokenXref);
     }
     let size = plain_uint(d, b"Size")?.ok_or(PdfError::BrokenXref)?;
@@ -304,8 +336,10 @@ fn check_xref_stream(
             .collect::<Result<_, _>>()?,
         Some(_) => return Err(PdfError::BrokenXref),
     };
+    let mut entries = 0u64;
     for p in pairs.chunks(2) {
         *budget = budget.checked_sub(p[1]).ok_or(PdfError::TooBig)?;
+        entries += p[1];
     }
     // /Length must be a direct integer that fits in the file.
     let len = plain_uint(d, b"Length")?.ok_or(PdfError::BrokenXref)?;
@@ -313,29 +347,123 @@ fn check_xref_stream(
     if !rest[at..].starts_with(b"stream") {
         return Err(PdfError::BrokenXref);
     }
-    let data = at + 6;
-    if usize::try_from(len)
+    let mut data = at + 6;
+    while matches!(rest.get(data), Some(b' ' | b'\t')) {
+        data += 1;
+    }
+    data += match rest.get(data..data + 2) {
+        Some(b"\r\n") => 2,
+        _ if matches!(rest.get(data), Some(b'\r' | b'\n')) => 1,
+        _ => return Err(PdfError::BrokenXref),
+    };
+    let end = usize::try_from(len)
         .ok()
         .and_then(|l| data.checked_add(l))
-        .is_none_or(|e| e > rest.len())
-    {
+        .filter(|e| *e <= rest.len())
+        .ok_or(PdfError::BrokenXref)?;
+
+    // The entries, decoded as lopdf will, up to what /Index asks for (which
+    // the budget has bounded).
+    let need = entries as usize * width;
+    let raw = &rest[data..end];
+    let bytes = match stream_plan(d)? {
+        Plan::Raw => raw[..need.min(raw.len())].to_vec(),
+        Plan::Flate(None) => {
+            let mut out = decode::inflate(raw, need);
+            out.truncate(need);
+            out
+        }
+        Plan::Flate(Some(png)) => {
+            let row = png.bytes_per_row() + 1;
+            let mut out = decode::inflate(raw, need.div_ceil(row - 1) * row);
+            out.truncate(out.len() / row * row);
+            decode::unpredict(&out, png).ok_or(PdfError::BrokenXref)?
+        }
+    };
+    if bytes.len() < need {
         return Err(PdfError::BrokenXref);
+    }
+    let mut pos = 0;
+    let mut field = |n: usize| {
+        // lopdf keeps the low 32 bits.
+        let v = bytes[pos..pos + n]
+            .iter()
+            .fold(0u32, |v, b| (v << 8) | u32::from(*b));
+        pos += n;
+        v
+    };
+    for p in pairs.chunks(2) {
+        for j in 0..p[1] {
+            let kind = if w0 == 0 { 1 } else { field(w0) };
+            let (f2, _) = (field(w1), field(w2));
+            let num = p[0].checked_add(j).and_then(|n| u32::try_from(n).ok());
+            if let (1, Some(num)) = (kind, num) {
+                normals.push((num, f2));
+            }
+        }
     }
     Ok(())
 }
 
-fn parse_section(pdf: &[u8], offset: u64, budget: &mut u64) -> Result<Section, PdfError> {
+/// How lopdf will decode this xref stream.
+fn stream_plan(d: &Dict) -> Result<Plan, PdfError> {
+    let names: Option<Vec<&[u8]>> = match get(d, b"Filter") {
+        None => None,
+        Some(Val::Name(n)) => Some(vec![n]),
+        Some(Val::Array(a)) => a
+            .iter()
+            .map(|v| match v {
+                Val::Name(n) => Some(n.as_slice()),
+                _ => None,
+            })
+            .collect(),
+        Some(_) => None,
+    };
+    // lopdf decodes `/Filter []` to nothing.
+    if names.as_ref().is_some_and(Vec::is_empty) {
+        return Err(PdfError::BrokenXref);
+    }
+    let parms = match get(d, b"DecodeParms") {
+        Some(Val::Dict(p)) => Some(p),
+        Some(Val::Array(a)) => match a.first() {
+            Some(Val::Dict(p)) => Some(p),
+            _ => None,
+        },
+        _ => None,
+    };
+    let parms = parms.map(|p| {
+        // A nested dictionary may repeat a key; lopdf keeps the last.
+        let int = |k: &[u8]| match p.iter().rev().find(|(key, _)| key == k) {
+            Some((_, Val::Int(n))) => i64::try_from(*n).ok(),
+            _ => None,
+        };
+        Parms {
+            predictor: int(b"Predictor"),
+            columns: int(b"Columns"),
+            colors: int(b"Colors"),
+            bits: int(b"BitsPerComponent"),
+        }
+    });
+    decode::plan(names.as_deref(), parms)
+}
+
+fn parse_section(
+    pdf: &[u8],
+    offset: u64,
+    budget: &mut u64,
+    normals: &mut Vec<(u32, u32)>,
+) -> Result<Section, PdfError> {
     let off = usize::try_from(offset).map_err(|_| PdfError::BrokenXref)?;
     if off >= pdf.len() {
         return Err(PdfError::BrokenXref);
     }
     let at = skip_ws(pdf, off);
     let rest = &pdf[at..];
-    let (is_table, dict) = if rest.starts_with(b"xref") {
-        let i = skip_table(rest, budget)?;
+    let (is_table, dict, dict_bytes) = if rest.starts_with(b"xref") {
+        let i = skip_table(rest, budget, normals)?;
         let start = skip_ws_comments(rest, i);
-        let (d, _) = parse_dict_at(rest, start, 0).ok_or(PdfError::BrokenXref)?;
-        (true, d)
+        let (d, end) = parse_dict_at(rest, start, 0).ok_or(PdfError::BrokenXref)?;
+        (true, d, end - start)
     } else {
         let (_num, i) = read_uint(rest, 0).ok_or(PdfError::BrokenXref)?;
         let i = skip_ws(rest, i);
@@ -349,8 +477,8 @@ fn parse_section(pdf: &[u8], offset: u64, budget: &mut u64) -> Result<Section, P
         if get(&d, b"Type") != Some(&Val::Name(b"XRef".to_vec())) {
             return Err(PdfError::BrokenXref);
         }
-        check_xref_stream(rest, end, &d, budget)?;
-        (false, d)
+        check_xref_stream(rest, end, &d, budget, normals)?;
+        (false, d, end - start)
     };
     let size = plain_uint(&dict, b"Size")?;
     if size.is_some_and(|n| n > MAX_ENTRIES) {
@@ -359,12 +487,10 @@ fn parse_section(pdf: &[u8], offset: u64, budget: &mut u64) -> Result<Section, P
     Ok(Section {
         is_table,
         prev: plain_uint(&dict, b"Prev")?,
-        xrefstm: if is_table {
-            plain_uint(&dict, b"XRefStm")?
-        } else {
-            None
-        },
+        // lopdf follows /XRefStm from xref streams too.
+        xrefstm: plain_uint(&dict, b"XRefStm")?,
         encrypted: get(&dict, b"Encrypt").is_some(),
+        dict_bytes: dict_bytes as u64,
     })
 }
 
@@ -381,11 +507,18 @@ pub(crate) fn scan(pdf: &[u8]) -> Result<Scan, PdfError> {
     let mut encrypted = false;
     // One entry budget for the whole chain, so many sections cannot add up.
     let mut budget = MAX_ENTRIES;
+    // (object number, offset) of every in-use entry of every section.
+    let mut normals = Vec::new();
+    // Dictionaries may overlap; their total parse stays linear in the file.
+    let mut dict_room = 2 * pdf.len() as u64 + (1 << 20);
     while let Some((offset, must_stream)) = todo.pop() {
         if !seen.insert(offset) || seen.len() > MAX_SECTIONS {
             return Err(PdfError::BrokenXref);
         }
-        let s = parse_section(pdf, offset, &mut budget)?;
+        let s = parse_section(pdf, offset, &mut budget, &mut normals)?;
+        dict_room = dict_room
+            .checked_sub(s.dict_bytes)
+            .ok_or(PdfError::TooBig)?;
         if must_stream && s.is_table {
             return Err(PdfError::BrokenXref);
         }
@@ -405,55 +538,11 @@ pub(crate) fn scan(pdf: &[u8]) -> Result<Scan, PdfError> {
             todo.push((x, true));
         }
     }
-    count_objstm_members(pdf, &mut budget)?;
+    // Object-stream members come out of the same budget.
+    objects::check(pdf, &mut normals, &mut budget)?;
     Ok(Scan {
         kind: kind.ok_or(PdfError::BrokenXref)?,
         startxref,
         encrypted,
     })
-}
-
-/// Sums `/N` of every `/Type /ObjStm` object in the file into `budget`.
-///
-/// lopdf parses all members of an object stream and keeps ones no xref entry
-/// lists, so every `N G obj` counts, not only the listed ones. A dictionary that
-/// cannot be parsed, or an object stream without a plain `/N`, is refused.
-fn count_objstm_members(pdf: &[u8], budget: &mut u64) -> Result<(), PdfError> {
-    let mut from = 0;
-    while let Some(p) = pdf[from..].windows(3).position(|w| w == b"obj") {
-        let p = from + p;
-        from = p + 3;
-        if p == 0 || !is_ws(pdf[p - 1]) || pdf.get(p + 3).is_some_and(|b| !is_delim(*b)) {
-            continue;
-        }
-        // Back over `N G `.
-        let mut i = p;
-        let mut ok = true;
-        for _ in 0..2 {
-            while i > 0 && is_ws(pdf[i - 1]) {
-                i -= 1;
-            }
-            let end = i;
-            while i > 0 && pdf[i - 1].is_ascii_digit() {
-                i -= 1;
-            }
-            if i == end {
-                ok = false;
-                break;
-            }
-        }
-        if !ok {
-            continue;
-        }
-        let at = skip_ws_comments(pdf, p + 3);
-        if !pdf[at..].starts_with(b"<<") {
-            continue;
-        }
-        let (d, _) = parse_dict_at(pdf, at, 0).ok_or(PdfError::BrokenXref)?;
-        if get(&d, b"Type") == Some(&Val::Name(b"ObjStm".to_vec())) {
-            let n = plain_uint(&d, b"N")?.ok_or(PdfError::BrokenXref)?;
-            *budget = budget.checked_sub(n).ok_or(PdfError::TooBig)?;
-        }
-    }
-    Ok(())
 }
