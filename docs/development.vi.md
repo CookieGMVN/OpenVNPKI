@@ -77,6 +77,8 @@ OVNP tự xác minh mọi chữ ký PDF trước khi trả về. Để kiểm tr
 scripts/verify-pdf.sh path/to/signed.pdf
 ```
 
+Lần chạy đầu tiên cài pyHanko 0.38.2 (đã ghim phiên bản) từ PyPI vào `target/verify-pdf-venv`. pyHanko chạy mà không có gốc tin cậy nào, nên nó kiểm tra tính toàn vẹn, phạm vi phủ và chữ ký của dấu thời gian chứ không kiểm tra ai đã ký: dòng kết luận "judged INVALID" (chứng thư chưa được tin cậy) là bình thường, và kết quả do các dòng `RESULT` của chính tập lệnh quyết định. Để tạo mẫu đã ký bằng SoftHSM: `source <(scripts/softhsm-fixture.sh) && OVNP_PDF_SAMPLES=/thu/muc/tuyet/doi cargo test -p ovnp-gateway --test pdf_samples -- --ignored`.
+
 Mục PDF của trang kiểm thử ký một tệp do bạn chọn và cho tải kết quả về. Hãy dùng tài liệu tự tạo, đừng dùng tài liệu thật.
 
 ## Kiểm tra chữ ký XML bằng một trình xác minh khác

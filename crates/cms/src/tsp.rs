@@ -338,12 +338,42 @@ mod tests {
     use time::OffsetDateTime;
 
     const SIG: &[u8] = b"pretend signature value";
+    /// Just after the vector's genTime.
+    const VECTOR_NOW: OffsetDateTime = time::macros::datetime!(2026-12-07 15:26:40 UTC);
 
     fn run(tweak: Tweak) -> Result<TimeStamp, TspError> {
         let tsa = FakeTsa::new();
         let req = ts_request(SIG);
         let resp = tsa.respond(&req.der, tweak);
         check_ts_response(&resp, &req, OffsetDateTime::now_utc())
+    }
+
+    /// RFC 5652 5.1: a SignedData whose content is not id-data says version 3.
+    /// pyHanko refuses a timestamp token that says 1, as the real ones never do.
+    #[test]
+    fn token_signed_data_version_is_3() {
+        let ts = run(Tweak::None).unwrap();
+        let ci = ContentInfo::from_der(&ts.token_der).unwrap();
+        let sd = crate::asn1::SignedData::from_der(&ci.content.to_der().unwrap()).unwrap();
+        assert_eq!(sd.version, 3);
+    }
+
+    /// A real answer from the default authority, kept so the parser and the
+    /// checks run against what a production TSA sends. The request was a
+    /// random 32-byte hash, so nothing in either file is private.
+    #[test]
+    fn real_tsa_vector_passes() {
+        let resp = include_bytes!("../tests/vectors/tsa-ca-gov-vn.tsr");
+        let req_der = include_bytes!("../tests/vectors/tsa-ca-gov-vn.req");
+        let (nonce, imprint, _) = decode_request(req_der).unwrap();
+        let req = TsRequest {
+            der: req_der.to_vec(),
+            nonce,
+            imprint,
+        };
+        let ts = check_ts_response(resp, &req, VECTOR_NOW).unwrap();
+        assert!((ts.gen_time - VECTOR_NOW).abs() < time::Duration::minutes(10));
+        assert!(!ts.tsa_subject.is_empty());
     }
 
     #[test]

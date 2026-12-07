@@ -38,3 +38,4 @@ tokio = { workspace = true, features = ["io-util"] }
 ovnp-cms = { path = "../cms", features = ["test-tsa"] }
 ovnp-pdfsign = { path = "../pdfsign", features = ["testpdf"] }
 sha2.workspace = true
+getrandom.workspace = true

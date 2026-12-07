@@ -208,7 +208,8 @@ pub(crate) fn build_signed_data_with(
         None => None,
     };
     let signer = SignerInfo {
-        version: 1,
+        // RFC 5652 5.3: 3 when the signer is named by key identifier.
+        version: if opts.ski_sid.is_some() { 3 } else { 1 },
         sid: match &opts.ski_sid {
             Some(ski) => SignerIdentifier::SubjectKeyIdentifier(OctetString::new(ski.clone())?),
             None => SignerIdentifier::IssuerAndSerial(IssuerAndSerialNumber {
@@ -226,7 +227,14 @@ pub(crate) fn build_signed_data_with(
         unsigned_attrs,
     };
     let sd = SignedData {
-        version: 1,
+        // RFC 5652 5.1: 3 when the content type is not id-data (a timestamp
+        // token's TSTInfo), or a signer uses a key identifier. Strict readers
+        // such as pyHanko refuse a token that says 1.
+        version: if content_type != crate::asn1::ID_DATA || opts.ski_sid.is_some() {
+            3
+        } else {
+            1
+        },
         digest_algs: SetOfVec::try_from(vec![sha256_alg()])?,
         encap_content: EncapsulatedContentInfo {
             econtent_type: content_type,

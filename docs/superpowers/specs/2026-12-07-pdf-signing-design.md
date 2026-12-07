@@ -192,7 +192,7 @@ It is sent with HTTP POST, `Content-Type: application/timestamp-query`. The time
 
 **HTTP client:** reqwest with rustls, and certificates checked by the operating system's verifier (`rustls-platform-verifier`), so Vietnamese CAs the system trusts also work. Proxies are switched off for TSA calls: a proxy would make the connection, and the address filter could not hold. On a network that only allows the web through a proxy, timestamps fail with `timestamp_failed`, and the site can retry with `timestamp: false`.
 
-**The default TSA:** `http://tsa.ca.gov.vn`, with `http://ca.gov.vn/tsa` tried if the first fails to connect. These are the addresses from D2. The builder checks which scheme each answers on during implementation and records it here.
+**The default TSA:** `http://tsa.ca.gov.vn`, with `http://ca.gov.vn/tsa` tried if the first fails to connect. These are the addresses from D2. Checked on 2026-12-07: `http://tsa.ca.gov.vn` answered over plain http on the first request (one request in all; the fallback was not needed and was not tried, and https was not tried). The signer certificate's common name is "Máy chủ cấp dấu thời gian 02". The answer is saved as `crates/cms/tests/vectors/tsa-ca-gov-vn.tsr`.
 
 **Address filter:**
 - Allowed schemes: `http` and `https` only.

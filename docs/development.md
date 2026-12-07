@@ -75,6 +75,8 @@ OVNP verifies every PDF signature itself before returning it. To check a signed 
 scripts/verify-pdf.sh path/to/signed.pdf
 ```
 
+The first run installs pinned pyHanko 0.38.2 from PyPI into `target/verify-pdf-venv`. pyHanko is run without any trusted root, so it checks integrity, coverage and the timestamp token's signature but not who signed: its "judged INVALID" bottom line (untrusted certificate) is expected, and the script's own `RESULT` lines decide success. To make signed samples from SoftHSM: `source <(scripts/softhsm-fixture.sh) && OVNP_PDF_SAMPLES=/absolute/dir cargo test -p ovnp-gateway --test pdf_samples -- --ignored`.
+
 The test page's PDF section signs a file of your choice and offers the result as a download. Use a made-up document, not a real one.
 
 ## Check XML signatures with another verifier
