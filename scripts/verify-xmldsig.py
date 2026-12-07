@@ -10,6 +10,7 @@ XML-DSig implementation independent of OVNP's own.
 The schema check is off: signxml's schema rejects the SigningTime element
 inside SignatureProperty, which the e-invoice format puts there.
 """
+import base64
 import sys
 from pathlib import Path
 
@@ -18,18 +19,24 @@ from signxml import XMLVerifier
 
 DATA = Path(__file__).resolve().parent.parent / "crates/xmldsig/tests/data"
 SAMPLES = [
-    ("rsa.xml", "test-rsa.cert.pem"),
-    ("rsa-xsi.xml", "test-rsa.cert.pem"),
-    ("rsa-no-dscks.xml", "test-rsa.cert.pem"),
-    ("ec.xml", "test-ec.cert.pem"),
+    ("rsa.xml", "test-rsa.cert.der"),
+    ("rsa-xsi.xml", "test-rsa.cert.der"),
+    ("rsa-no-dscks.xml", "test-rsa.cert.der"),
+    ("ec.xml", "test-ec.cert.der"),
 ]
+
+
+def pem(der_path):
+    b64 = base64.b64encode(der_path.read_bytes()).decode()
+    lines = [b64[i : i + 64] for i in range(0, len(b64), 64)]
+    return "-----BEGIN CERTIFICATE-----\n" + "\n".join(lines) + "\n-----END CERTIFICATE-----\n"
+
 
 failed = False
 for name, cert in SAMPLES:
     xml = (Path(sys.argv[1]) / name).read_bytes()
-    pem = (DATA / cert).read_text()
     try:
-        results = XMLVerifier().verify(xml, x509_cert=pem, expect_references=2, validate_schema=False)
+        results = XMLVerifier().verify(xml, x509_cert=pem(DATA / cert), expect_references=2, validate_schema=False)
         signed = [etree.QName(r.signed_xml).localname for r in results]
         print(f"{name}: valid, signed {signed}")
     except Exception as e:  # noqa: BLE001 - report every failure and carry on
