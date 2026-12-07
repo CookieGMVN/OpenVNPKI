@@ -923,3 +923,15 @@ fn a_shorter_remember_setting_limits_pins_already_held() {
     *clock.0.lock().unwrap() += time::Duration::minutes(6);
     assert!(f.policy.lock().unwrap().pin_for("S1").is_none());
 }
+
+#[test]
+fn tray_pause_is_off_without_a_gateway() {
+    let _l = crate::test_locale("en");
+    let f = app();
+    assert!(!f.harness.state().tray_view().pause_enabled);
+    let f = app_with(Options {
+        real_gateway: true,
+        ..Options::default()
+    });
+    assert!(f.harness.state().tray_view().pause_enabled);
+}

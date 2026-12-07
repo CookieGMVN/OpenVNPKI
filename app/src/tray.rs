@@ -29,6 +29,8 @@ pub struct TrayView {
     pub review: Option<String>,
     pub open: String,
     pub pause: String,
+    /// Pause/Resume does something only when there is a gateway.
+    pub pause_enabled: bool,
     pub quit: String,
 }
 
@@ -60,7 +62,8 @@ pub fn build_tray(ctx: egui::Context) -> Result<Tray, String> {
     let review = MenuItem::new("", true, None);
     let review_rule = PredefinedMenuItem::separator();
     let open = MenuItem::new("", true, None);
-    let pause = MenuItem::new("", true, None);
+    // Off like `TrayView::default()`; `update` turns it on with a gateway.
+    let pause = MenuItem::new("", false, None);
     let quit = MenuItem::new("", true, None);
     let menu = Menu::new();
     menu.append_items(&[
@@ -140,6 +143,9 @@ impl Tray {
             if before != after {
                 item.set_text(after);
             }
+        }
+        if old.pause_enabled != new.pause_enabled {
+            self.pause.set_enabled(new.pause_enabled);
         }
         match (&old.review, &new.review) {
             (None, Some(text)) => {

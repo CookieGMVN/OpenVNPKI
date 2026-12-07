@@ -335,6 +335,7 @@ impl OvnpApp {
             }),
             open: t!("tray.open").into_owned(),
             pause: pause.into_owned(),
+            pause_enabled: self.gateway.is_some(),
             quit: t!("tray.quit").into_owned(),
         }
     }
