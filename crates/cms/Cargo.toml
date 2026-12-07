@@ -16,6 +16,17 @@ sha2.workspace = true
 thiserror.workspace = true
 rsa.workspace = true
 p256.workspace = true
+sha1.workspace = true
+getrandom.workspace = true
+time.workspace = true
+
+[features]
+# A fake timestamp authority for tests, in this crate and in dependants.
+test-tsa = ["dep:rcgen"]
+
+[dependencies.rcgen]
+workspace = true
+optional = true
 
 [dev-dependencies]
 rcgen.workspace = true

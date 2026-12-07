@@ -16,9 +16,10 @@ use x509_cert::spki::AlgorithmIdentifierOwned;
 use crate::CmsError;
 use crate::asn1::{
     Attribute, ContentInfo, ECDSA_WITH_SHA256, EncapsulatedContentInfo, EssCertIdV2,
-    ID_AA_SIGNATURE_TIMESTAMP, ID_AA_SIGNING_CERT_V2, ID_CONTENT_TYPE, ID_DATA, ID_MESSAGE_DIGEST,
-    ID_SHA256, ID_SIGNED_DATA, IssuerAndSerialNumber, RSA_ENCRYPTION, SHA256_WITH_RSA, SignedData,
-    SignerInfo, SigningCertificateV2,
+    ID_AA_SIGNATURE_TIMESTAMP, ID_AA_SIGNING_CERT, ID_AA_SIGNING_CERT_V2, ID_CONTENT_TYPE, ID_DATA,
+    ID_MESSAGE_DIGEST, ID_SHA1, ID_SHA256, ID_SHA384, ID_SHA512, ID_SIGNED_DATA,
+    IssuerAndSerialNumber, RSA_ENCRYPTION, SHA256_WITH_RSA, SHA384_WITH_RSA, SHA512_WITH_RSA,
+    SignedData, SignerIdentifier, SignerInfo, SigningCertificate, SigningCertificateV2,
 };
 
 /// The key kinds the token worker signs with.
@@ -76,8 +77,27 @@ pub(crate) fn attrs_with_type(
         certs: vec![EssCertIdV2 {
             hash_alg: None,
             cert_hash: OctetString::new(sha256(cert_der).to_vec())?,
+            issuer_serial: None,
         }],
+        policies: None,
     };
+    attrs_with_ess(
+        content_type,
+        content_digest,
+        ID_AA_SIGNING_CERT_V2,
+        &ess.to_der()?,
+    )
+}
+
+/// Like [`attrs_with_type`], with the ESS attribute (`ess_oid` and its DER
+/// value) supplied by the caller. A test timestamp authority uses this to
+/// imitate other authorities.
+pub(crate) fn attrs_with_ess(
+    content_type: Oid,
+    content_digest: &[u8; 32],
+    ess_oid: Oid,
+    ess_der: &[u8],
+) -> Result<SignedAttrs, CmsError> {
     // SetOfVec sorts into DER order.
     let set = SetOfVec::try_from(vec![
         attribute(ID_CONTENT_TYPE, &content_type)?,
@@ -85,7 +105,10 @@ pub(crate) fn attrs_with_type(
             ID_MESSAGE_DIGEST,
             &OctetString::new(content_digest.to_vec())?,
         )?,
-        attribute(ID_AA_SIGNING_CERT_V2, &ess)?,
+        Attribute {
+            oid: ess_oid,
+            values: SetOfVec::try_from(vec![Any::from_der(ess_der)?])?,
+        },
     ])?;
     let der = set.to_der()?;
     Ok(SignedAttrs {
@@ -137,6 +160,37 @@ pub(crate) fn build_signed_data(
     alg: KeyAlg,
     unsigned_tst: Option<&[u8]>,
 ) -> Result<Vec<u8>, CmsError> {
+    build_signed_data_with(
+        content_type,
+        econtent,
+        attrs,
+        signature,
+        cert_der,
+        alg,
+        unsigned_tst,
+        &BuildOptions::default(),
+    )
+}
+
+/// Variations a test timestamp authority needs: more certificates in the
+/// SignedData, and a subjectKeyIdentifier signer identifier.
+#[derive(Default)]
+pub(crate) struct BuildOptions {
+    pub extra_certs: Vec<Vec<u8>>,
+    pub ski_sid: Option<Vec<u8>>,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_signed_data_with(
+    content_type: Oid,
+    econtent: Option<&[u8]>,
+    attrs: &SignedAttrs,
+    signature: &[u8],
+    cert_der: &[u8],
+    alg: KeyAlg,
+    unsigned_tst: Option<&[u8]>,
+    opts: &BuildOptions,
+) -> Result<Vec<u8>, CmsError> {
     let cert = Certificate::from_der(cert_der)?;
     let (sig_oid, sig_params, sig) = match alg {
         KeyAlg::Rsa => (
@@ -155,9 +209,12 @@ pub(crate) fn build_signed_data(
     };
     let signer = SignerInfo {
         version: 1,
-        sid: IssuerAndSerialNumber {
-            issuer: cert.tbs_certificate().issuer().clone(),
-            serial_number: cert.tbs_certificate().serial_number().clone(),
+        sid: match &opts.ski_sid {
+            Some(ski) => SignerIdentifier::SubjectKeyIdentifier(OctetString::new(ski.clone())?),
+            None => SignerIdentifier::IssuerAndSerial(IssuerAndSerialNumber {
+                issuer: cert.tbs_certificate().issuer().clone(),
+                serial_number: cert.tbs_certificate().serial_number().clone(),
+            }),
         },
         digest_alg: sha256_alg(),
         signed_attrs: Some(SetOfVec::<Attribute>::from_der(&attrs.der)?),
@@ -175,7 +232,12 @@ pub(crate) fn build_signed_data(
             econtent_type: content_type,
             econtent: econtent.map(|c| OctetString::new(c.to_vec())).transpose()?,
         },
-        certificates: Some(SetOfVec::try_from(vec![Any::from_der(cert_der)?])?),
+        certificates: Some(SetOfVec::try_from(
+            std::iter::once(cert_der)
+                .chain(opts.extra_certs.iter().map(Vec::as_slice))
+                .map(Any::from_der)
+                .collect::<Result<Vec<_>, _>>()?,
+        )?),
         signer_infos: SetOfVec::try_from(vec![signer])?,
     };
     let info = ContentInfo {
@@ -239,14 +301,116 @@ fn single(attrs: &SetOfVec<Attribute>, oid: Oid) -> Result<Option<&Any>, CmsErro
     }
 }
 
-/// Verifies the signer against `content_digest` and returns the result plus
-/// the SignedData, for callers that need the encapsulated content.
+/// Which rules apply. OVNP's own PAdES signatures are held to exactly what
+/// OVNP writes; timestamp tokens come from other authorities and may use the
+/// v1 ESS attribute, other SHA-2 digests and a subjectKeyIdentifier signer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Pades,
+    Timestamp,
+}
+
+enum Content<'a> {
+    Digest(&'a [u8; 32]),
+    Bytes(&'a [u8]),
+}
+
+fn hash(oid: Oid, data: &[u8]) -> Option<Vec<u8>> {
+    use sha2::{Sha384, Sha512};
+    Some(if oid == ID_SHA256 {
+        Sha256::digest(data).to_vec()
+    } else if oid == ID_SHA384 {
+        Sha384::digest(data).to_vec()
+    } else if oid == ID_SHA512 {
+        Sha512::digest(data).to_vec()
+    } else if oid == ID_SHA1 {
+        sha1::Sha1::digest(data).to_vec()
+    } else {
+        return None;
+    })
+}
+
+/// The identifiers a certificate answers to as a subjectKeyIdentifier: the
+/// extension value, and the SHA-1 of the key (RFC 5652 method 1).
+fn key_ids(cert: &Certificate) -> Vec<Vec<u8>> {
+    use x509_cert::ext::pkix::SubjectKeyIdentifier;
+    let mut ids = Vec::new();
+    for ext in cert.tbs_certificate().extensions().into_iter().flatten() {
+        if ext.extn_id == <SubjectKeyIdentifier as const_oid::AssociatedOid>::OID
+            && let Ok(ski) = SubjectKeyIdentifier::from_der(ext.extn_value.as_bytes())
+        {
+            ids.push(ski.0.as_bytes().to_vec());
+        }
+    }
+    let key = cert
+        .tbs_certificate()
+        .subject_public_key_info()
+        .subject_public_key
+        .raw_bytes();
+    ids.push(sha1::Sha1::digest(key).to_vec());
+    ids
+}
+
+fn sid_matches(cert: &Certificate, sid: &SignerIdentifier) -> bool {
+    match sid {
+        SignerIdentifier::IssuerAndSerial(i) => {
+            *cert.tbs_certificate().issuer() == i.issuer
+                && *cert.tbs_certificate().serial_number() == i.serial_number
+        }
+        SignerIdentifier::SubjectKeyIdentifier(ski) => {
+            key_ids(cert).iter().any(|k| k == ski.as_bytes())
+        }
+    }
+}
+
+/// Checks the first ESSCertID against the signer certificate. The optional
+/// `issuerSerial` and `policies` are accepted and ignored.
+fn check_ess(attrs: &SetOfVec<Attribute>, cert_der: &[u8], mode: Mode) -> Result<(), CmsError> {
+    if let Some(v2) = single(attrs, ID_AA_SIGNING_CERT_V2)? {
+        let ess: SigningCertificateV2 = v2.decode_as()?;
+        let first = ess
+            .certs
+            .first()
+            .ok_or_else(|| invalid("empty signingCertificateV2"))?;
+        let alg = first.hash_alg.as_ref().map_or(ID_SHA256, |a| a.oid);
+        let allowed = alg == ID_SHA256 || (mode == Mode::Timestamp && alg != ID_SHA1);
+        let expect = hash(alg, cert_der).filter(|_| allowed).ok_or_else(|| {
+            CmsError::Unsupported("signingCertificateV2 hash is not SHA-256".into())
+        })?;
+        if first.cert_hash.as_bytes() != expect {
+            return Err(invalid(
+                "signingCertificateV2 does not match the certificate",
+            ));
+        }
+        return Ok(());
+    }
+    if mode == Mode::Timestamp
+        && let Some(v1) = single(attrs, ID_AA_SIGNING_CERT)?
+    {
+        let ess: SigningCertificate = v1.decode_as()?;
+        let first = ess
+            .certs
+            .first()
+            .ok_or_else(|| invalid("empty signingCertificate"))?;
+        if first.cert_hash.as_bytes() != sha1::Sha1::digest(cert_der).as_slice() {
+            return Err(invalid("signingCertificate does not match the certificate"));
+        }
+        return Ok(());
+    }
+    Err(invalid("no signingCertificateV2"))
+}
+
+/// Verifies the signer against `content`.
 fn verify_with(
     sd: &SignedData,
     signer: &SignerInfo,
-    content_digest: &[u8; 32],
+    content: Content<'_>,
+    mode: Mode,
 ) -> Result<Verified, CmsError> {
-    if signer.digest_alg.oid != ID_SHA256 {
+    let digest_oid = signer.digest_alg.oid;
+    let digest_ok = digest_oid == ID_SHA256
+        || (mode == Mode::Timestamp && (digest_oid == ID_SHA384 || digest_oid == ID_SHA512));
+    if !digest_ok {
         return Err(CmsError::Unsupported(
             "digest algorithm is not SHA-256".into(),
         ));
@@ -256,18 +420,13 @@ fn verify_with(
         .as_ref()
         .ok_or_else(|| invalid("no signed attributes"))?;
 
-    // The signer's certificate, matched by issuer and serial.
+    // The signer's certificate, matched by its identifier.
     let cert_der = sd
         .certificates
         .iter()
         .flat_map(|set| set.iter())
         .filter_map(|c| c.to_der().ok())
-        .find(|der| {
-            Certificate::from_der(der).is_ok_and(|c| {
-                *c.tbs_certificate().issuer() == signer.sid.issuer
-                    && *c.tbs_certificate().serial_number() == signer.sid.serial_number
-            })
-        })
+        .find(|der| Certificate::from_der(der).is_ok_and(|c| sid_matches(&c, &signer.sid)))
         .ok_or_else(|| invalid("signer certificate not in the SignedData"))?;
     let cert = Certificate::from_der(&cert_der)?;
 
@@ -275,32 +434,21 @@ fn verify_with(
     if content_type.decode_as::<Oid>()? != sd.encap_content.econtent_type {
         return Err(invalid("contentType attribute differs from eContentType"));
     }
+    let content_digest = match content {
+        Content::Digest(d) => d.to_vec(),
+        Content::Bytes(b) => hash(digest_oid, b).ok_or_else(|| invalid("unknown digest"))?,
+    };
     let md = single(attrs, ID_MESSAGE_DIGEST)?.ok_or_else(|| invalid("no messageDigest"))?;
     if md.decode_as::<OctetString>()?.as_bytes() != content_digest {
         return Err(invalid("messageDigest does not match the content"));
     }
-    let ess =
-        single(attrs, ID_AA_SIGNING_CERT_V2)?.ok_or_else(|| invalid("no signingCertificateV2"))?;
-    let ess: SigningCertificateV2 = ess.decode_as()?;
-    let first = ess
-        .certs
-        .first()
-        .ok_or_else(|| invalid("empty signingCertificateV2"))?;
-    if first.hash_alg.as_ref().is_some_and(|a| a.oid != ID_SHA256) {
-        return Err(CmsError::Unsupported(
-            "signingCertificateV2 hash is not SHA-256".into(),
-        ));
-    }
-    if first.cert_hash.as_bytes() != sha256(&cert_der) {
-        return Err(invalid(
-            "signingCertificateV2 does not match the certificate",
-        ));
-    }
+    check_ess(attrs, &cert_der, mode)?;
 
-    let digest = sha256(&attrs.to_der()?);
+    let digest = hash(digest_oid, &attrs.to_der()?).ok_or_else(|| invalid("unknown digest"))?;
     verify_signature(
         &cert,
         signer.signature_alg.oid,
+        digest_oid,
         signer.signature.as_bytes(),
         &digest,
     )?;
@@ -321,22 +469,51 @@ fn verify_with(
 fn verify_signature(
     cert: &Certificate,
     sig_alg: Oid,
+    digest_oid: Oid,
     sig: &[u8],
-    digest: &[u8; 32],
+    digest: &[u8],
 ) -> Result<(), CmsError> {
     let spki = cert.tbs_certificate().subject_public_key_info().to_der()?;
     let bad = |_| invalid("signature does not verify");
-    if sig_alg == RSA_ENCRYPTION || sig_alg == SHA256_WITH_RSA {
+    let rsa_hash = if sig_alg == RSA_ENCRYPTION {
+        Some(digest_oid)
+    } else if sig_alg == SHA256_WITH_RSA {
+        Some(ID_SHA256)
+    } else if sig_alg == SHA384_WITH_RSA {
+        Some(ID_SHA384)
+    } else if sig_alg == SHA512_WITH_RSA {
+        Some(ID_SHA512)
+    } else {
+        None
+    };
+    if let Some(rsa_hash) = rsa_hash {
         use rsa::pkcs8::DecodePublicKey;
         use rsa::signature::hazmat::PrehashVerifier;
+        if rsa_hash != digest_oid {
+            return Err(invalid("signature algorithm and digest algorithm differ"));
+        }
         let pk = rsa::PublicKey::from_public_key_der(&spki)
             .map_err(|_| invalid("certificate key is not RSA"))?;
-        let vk = rsa::pkcs1v15::VerifyingKey::<Sha256>::new(pk);
         let s = rsa::pkcs1v15::Signature::try_from(sig).map_err(bad)?;
-        vk.verify_prehash(digest, &s).map_err(bad)
+        if digest_oid == ID_SHA256 {
+            rsa::pkcs1v15::VerifyingKey::<Sha256>::new(pk)
+                .verify_prehash(digest, &s)
+                .map_err(bad)
+        } else if digest_oid == ID_SHA384 {
+            rsa::pkcs1v15::VerifyingKey::<sha2::Sha384>::new(pk)
+                .verify_prehash(digest, &s)
+                .map_err(bad)
+        } else {
+            rsa::pkcs1v15::VerifyingKey::<sha2::Sha512>::new(pk)
+                .verify_prehash(digest, &s)
+                .map_err(bad)
+        }
     } else if sig_alg == ECDSA_WITH_SHA256 {
         use p256::ecdsa::signature::hazmat::PrehashVerifier;
         use p256::pkcs8::DecodePublicKey;
+        if digest_oid != ID_SHA256 {
+            return Err(invalid("signature algorithm and digest algorithm differ"));
+        }
         let vk = p256::ecdsa::VerifyingKey::from_public_key_der(&spki)
             .map_err(|_| invalid("certificate key is not P-256"))?;
         let s = p256::ecdsa::Signature::from_der(sig).map_err(bad)?;
@@ -356,13 +533,12 @@ pub fn verify_detached(cms_der: &[u8], content_digest: &[u8; 32]) -> Result<Veri
     if sd.encap_content.econtent.is_some() {
         return Err(CmsError::Unsupported("content is not detached".into()));
     }
-    verify_with(&sd, &signer, content_digest)
+    verify_with(&sd, &signer, Content::Digest(content_digest), Mode::Pades)
 }
 
-/// Verifies a SignedData with encapsulated content and returns it with the
-/// content. For tests of timestamp tokens.
-#[allow(dead_code)] // used by the timestamp code in later tasks
-pub(crate) fn verify_encapsulated(cms_der: &[u8]) -> Result<(Verified, Vec<u8>), CmsError> {
+/// Verifies a timestamp token: a SignedData with encapsulated content, from
+/// any authority. Returns the result, the eContentType and the content.
+pub(crate) fn verify_encapsulated(cms_der: &[u8]) -> Result<(Verified, Oid, Vec<u8>), CmsError> {
     let (sd, signer) = parse(cms_der)?;
     let content = sd
         .encap_content
@@ -371,8 +547,8 @@ pub(crate) fn verify_encapsulated(cms_der: &[u8]) -> Result<(Verified, Vec<u8>),
         .ok_or_else(|| invalid("no encapsulated content"))?
         .as_bytes()
         .to_vec();
-    let verified = verify_with(&sd, &signer, &sha256(&content))?;
-    Ok((verified, content))
+    let verified = verify_with(&sd, &signer, Content::Bytes(&content), Mode::Timestamp)?;
+    Ok((verified, sd.encap_content.econtent_type, content))
 }
 
 #[cfg(test)]
@@ -580,7 +756,7 @@ OKtsows015YYVFPt3XXNBOzS\n\
             None,
         )
         .unwrap();
-        assert_eq!(verify_encapsulated(&cms).unwrap().1, content);
+        assert_eq!(verify_encapsulated(&cms).unwrap().2, content);
     }
 
     #[test]

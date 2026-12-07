@@ -2,11 +2,16 @@
 
 mod asn1;
 mod signed_data;
+#[cfg(feature = "test-tsa")]
+pub mod test_tsa;
+mod tsp;
 
 pub use signed_data::{
     KeyAlg, SignedAttrs, Verified, ecdsa_raw_to_der, signature_value, signed_attrs, signed_data,
     verify_detached,
 };
+
+pub use tsp::{TimeStamp, TsRequest, TspError, check_ts_response, ts_request, verify_token};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CmsError {
