@@ -51,7 +51,7 @@ impl RequestLog {
             secure_dir(dir)?;
         }
         let mut f = owner_only(OpenOptions::new().create(true).append(true)).open(&self.path)?;
-        tighten_file(&f)?;
+        tighten_file(&f, &self.path);
         f.write_all(&line)?;
         self.entries.push_back(e.clone());
         while self.entries.len() > self.memory_entries {
@@ -180,6 +180,22 @@ mod tests {
         fs::set_permissions(&p, fs::Permissions::from_mode(0o644)).unwrap();
         log.append(&entry(t)).unwrap();
         assert_eq!(mode(&p), 0o600);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn append_works_when_the_file_cannot_be_tightened() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("requests.jsonl");
+        fs::write(&p, "").unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o644)).unwrap();
+        crate::tests::chflags("uappnd", &p);
+        let mut log = RequestLog::open(&p).unwrap();
+        let appended = log.append(&entry(OffsetDateTime::UNIX_EPOCH));
+        crate::tests::chflags("nouappnd", &p);
+        assert!(appended.is_ok(), "{:?}", appended.err());
+        assert_eq!(RequestLog::open(&p).unwrap().recent(10).len(), 1);
     }
 
     #[test]

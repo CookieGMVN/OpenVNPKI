@@ -38,6 +38,18 @@ fn without_group_other(mode: u32) -> u32 {
     mode & !0o077
 }
 
+/// Removing access from something that already exists is best effort: a
+/// directory or file the user cannot chmod (owned by root after a `sudo`
+/// run, an immutable flag, a filesystem without modes) keeps working as it
+/// did before, with a warning.
+#[cfg(unix)]
+fn warn_not_tightened(path: &Path, e: &std::io::Error) {
+    eprintln!(
+        "ovnp: cannot remove group and other access from {}: {e}",
+        path.display()
+    );
+}
+
 /// Creates `dir` if needed (0700) and removes group and other access from
 /// an existing one (Unix).
 pub(crate) fn secure_dir(dir: &Path) -> std::io::Result<()> {
@@ -50,7 +62,10 @@ pub(crate) fn secure_dir(dir: &Path) -> std::io::Result<()> {
             .create(dir)?;
         let mode = fs::metadata(dir)?.permissions().mode();
         if mode & 0o077 != 0 {
-            fs::set_permissions(dir, fs::Permissions::from_mode(without_group_other(mode)))?;
+            let tightened = fs::Permissions::from_mode(without_group_other(mode));
+            if let Err(e) = fs::set_permissions(dir, tightened) {
+                warn_not_tightened(dir, &e);
+            }
         }
     }
     #[cfg(not(unix))]
@@ -68,20 +83,25 @@ pub(crate) fn owner_only(opts: &mut fs::OpenOptions) -> &mut fs::OpenOptions {
     opts
 }
 
-/// Removes group and other access from an open file (Unix): the mode given
-/// at creation does not change a file that already exists.
-pub(crate) fn tighten_file(f: &fs::File) -> std::io::Result<()> {
+/// Removes group and other access from an open file at `path` (Unix): the
+/// mode given at creation does not change a file that already exists.
+pub(crate) fn tighten_file(f: &fs::File, path: &Path) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = f.metadata()?.permissions().mode();
-        if mode & 0o077 != 0 {
-            f.set_permissions(fs::Permissions::from_mode(without_group_other(mode)))?;
+        let tightened = f.metadata().and_then(|m| {
+            let mode = m.permissions().mode();
+            if mode & 0o077 == 0 {
+                return Ok(());
+            }
+            f.set_permissions(fs::Permissions::from_mode(without_group_other(mode)))
+        });
+        if let Err(e) = tightened {
+            warn_not_tightened(path, &e);
         }
     }
     #[cfg(not(unix))]
-    let _ = f;
-    Ok(())
+    let _ = (f, path);
 }
 
 /// Writes `bytes` to `path` atomically: temp file in the same dir, fsync,
@@ -100,7 +120,7 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), StoreError> 
                 .truncate(true),
         )
         .open(&tmp)?;
-        tighten_file(&f)?;
+        tighten_file(&f, &tmp);
         f.write_all(bytes)?;
         f.sync_all()?;
     }
@@ -236,6 +256,32 @@ mod tests {
         s.save_sites(s.sites().clone()).unwrap();
         assert_eq!(mode(&dir), 0o700);
         assert_eq!(mode(&dir.join("sites.json")), 0o600);
+    }
+
+    /// Sets or clears a BSD file flag the owner may set without root
+    /// (`uchg`, `uappnd`); either makes chmod fail with EPERM.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn chflags(flag: &str, p: &Path) {
+        let ok = std::process::Command::new("chflags")
+            .arg(flag)
+            .arg(p)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "chflags {flag}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn open_works_when_the_dir_cannot_be_tightened() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("sub");
+        drop(Store::open(&dir).unwrap());
+        set_mode(&dir, 0o755);
+        chflags("uchg", &dir);
+        let opened = Store::open(&dir);
+        chflags("nouchg", &dir);
+        assert!(opened.is_ok(), "{:?}", opened.err());
     }
 
     #[test]
