@@ -418,7 +418,10 @@ async fn fresh_pin_state(
     outcome: &mut OutcomeGuard,
 ) -> Result<PinState, ApiError> {
     match tokens(app).await?.into_iter().find(|t| t.serial == serial) {
-        None => Err(outcome.fail(OvnpError::TokenRemoved)),
+        None => {
+            forget_if_removed(app, serial, &OvnpError::TokenRemoved);
+            Err(outcome.fail(OvnpError::TokenRemoved))
+        }
         Some(t) if t.pin_state == PinState::Locked => Err(outcome.fail(OvnpError::PinLocked)),
         Some(t) => Ok(t.pin_state),
     }
@@ -490,6 +493,7 @@ async fn sign_flow(
                 Err(e) => {
                     // Free the reserved slot so the outcome's Logged event fits.
                     drop(permit);
+                    forget_if_removed(app, &serial, &e);
                     return Err(outcome.fail(e));
                 }
             }
@@ -586,7 +590,22 @@ async fn sign_flow(
                 pin_state = fresh_pin_state(app, &serial, outcome).await?;
                 previous_error = Some("pin_incorrect".to_string());
             }
-            Err(e) => return Err(outcome.fail(e)),
+            Err(e) => {
+                forget_if_removed(app, &serial, &e);
+                return Err(outcome.fail(e));
+            }
         }
+    }
+}
+
+/// A token that vanished mid-sign may be back before the next poll notices
+/// (a quick re-plug), so its remembered PIN and grants go now.
+fn forget_if_removed(app: &App, serial: &str, e: &OvnpError) {
+    if matches!(e, OvnpError::TokenRemoved) {
+        app.state
+            .policy
+            .lock()
+            .expect("policy lock")
+            .forget_token(serial);
     }
 }

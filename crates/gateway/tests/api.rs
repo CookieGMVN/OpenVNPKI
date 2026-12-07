@@ -1657,3 +1657,34 @@ async fn idle_keep_alive_connection_is_closed() {
         .unwrap();
     assert!(String::from_utf8_lossy(&buf).starts_with("HTTP/1.1 200"));
 }
+
+#[tokio::test]
+async fn token_removed_during_sign_forgets_remembered_pin() {
+    let mut h = harness(FakeBackend::with(|_| Err(OvnpError::TokenRemoved)));
+    remember(&h, "123456");
+    let pending = h.spawn(sign_req(ALLOWED, &sign_body(&[7; 32])));
+    let a = h.next_approval().await;
+    a.reply
+        .send(ApprovalDecision::ApproveWithRememberedPin {
+            silent_10min: false,
+        })
+        .ok()
+        .unwrap();
+    let (status, _, body) = pending.await.unwrap();
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"], "token_removed");
+    assert!(h.state.policy.lock().unwrap().pin_for(SERIAL).is_none());
+}
+
+#[tokio::test]
+async fn silent_token_removed_forgets_pin_and_grant() {
+    let mut h = harness(FakeBackend::with(|_| Err(OvnpError::TokenRemoved)));
+    grant_silent(&h, "123456");
+    let (status, _, _) = call(h.app.clone(), sign_req(ALLOWED, &sign_body(&[7; 32]))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let p = h.state.policy.lock().unwrap();
+    assert!(p.pin_for(SERIAL).is_none());
+    assert!(!p.silent_allowed(ALLOWED, &cert_id(), SERIAL));
+    drop(p);
+    assert!(no_approval(&h.drain()));
+}
