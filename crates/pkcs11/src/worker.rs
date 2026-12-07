@@ -97,6 +97,12 @@ enum Request {
         cert: CertId,
         reply: Sender<Result<Vec<u8>, OvnpError>>,
     },
+    ChangePin {
+        serial: String,
+        old: Zeroizing<String>,
+        new: Zeroizing<String>,
+        reply: Sender<Result<(), OvnpError>>,
+    },
     SetModules(Vec<ModuleInfo>),
 }
 
@@ -146,6 +152,22 @@ impl TokenHandle {
         self.tx
             .send(Request::Export {
                 cert: cert.clone(),
+                reply,
+            })
+            .map_err(|_| worker_gone())?;
+        wait(&rx)
+    }
+
+    /// Changes the user PIN of the token with this serial from `old` to
+    /// `new`. A wrong `old` costs one try, as a login would; a locked token
+    /// is refused without a call. Neither PIN is logged or stored.
+    pub fn change_pin(&self, serial: &str, old: &str, new: &str) -> Result<(), OvnpError> {
+        let (reply, rx) = mpsc::channel();
+        self.tx
+            .send(Request::ChangePin {
+                serial: serial.to_owned(),
+                old: Zeroizing::new(old.to_owned()),
+                new: Zeroizing::new(new.to_owned()),
                 reply,
             })
             .map_err(|_| worker_gone())?;
@@ -248,6 +270,19 @@ impl Worker {
                 }
                 Ok(Request::Export { cert, reply }) => {
                     let _ = reply.send(self.export(&cert));
+                }
+                Ok(Request::ChangePin {
+                    serial,
+                    old,
+                    new,
+                    reply,
+                }) => {
+                    let result = self.change_pin(&serial, &old, &new);
+                    if matches!(result, Err(OvnpError::PinIncorrect | OvnpError::PinLocked)) {
+                        // As after a failed sign: fresh counters first.
+                        self.scan();
+                    }
+                    let _ = reply.send(result);
                 }
                 Ok(Request::SetModules(m)) => {
                     self.set_modules(m);
@@ -412,6 +447,57 @@ impl Worker {
             certificate_der: info.der,
             public_key_spki: spki,
         })
+    }
+}
+
+impl Worker {
+    fn change_pin(&self, serial: &str, old: &str, new: &str) -> Result<(), OvnpError> {
+        let token = self
+            .shared
+            .lock()
+            .expect("shared lock")
+            .tokens
+            .iter()
+            .find(|t| t.serial == serial)
+            .cloned()
+            .ok_or(OvnpError::TokenRemoved)?;
+        let module = self
+            .modules
+            .iter()
+            .find(|m| m.info.path == token.module)
+            .ok_or(OvnpError::TokenRemoved)?;
+        let slot = Slot::try_from(token.slot_id).map_err(map_err)?;
+        let fresh = module.ctx.get_token_info(slot).map_err(map_err)?;
+        if fresh.serial_number().trim() != serial {
+            return Err(OvnpError::TokenRemoved);
+        }
+        require_user_pin(fresh.user_pin_initialized())?;
+        precheck(pin_state_from_flags(PinFlags {
+            count_low: fresh.user_pin_count_low(),
+            final_try: fresh.user_pin_final_try(),
+            locked: fresh.user_pin_locked(),
+        }))?;
+        // No login: C_SetPIN in a public session changes the user PIN and
+        // checks the old one itself, so a wrong one costs a single try.
+        let session = module.ctx.open_rw_session(slot).map_err(map_err)?;
+        let old = AuthPin::from(Zeroizing::new(old.to_owned()).as_str());
+        let new = AuthPin::from(Zeroizing::new(new.to_owned()).as_str());
+        let result = session.set_pin(&old, &new).map_err(map_set_pin_err);
+        drop(session);
+        result
+    }
+}
+
+/// `map_err`, plus the answers only `C_SetPIN` gives.
+fn map_set_pin_err(e: P11Error) -> OvnpError {
+    match e {
+        P11Error::Pkcs11(RvError::PinLenRange | RvError::PinInvalid, _) => {
+            OvnpError::PinNotAccepted
+        }
+        P11Error::Pkcs11(RvError::FunctionNotSupported, _) => {
+            OvnpError::Unsupported("this token's driver cannot change the PIN".into())
+        }
+        other => map_err(other),
     }
 }
 
