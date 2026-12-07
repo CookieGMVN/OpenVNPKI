@@ -18,7 +18,7 @@ The protocol is not tied to OVNP. Any signing helper, from any vendor, may imple
 
 ## Status of this document
 
-This is a draft. Version 1 describes what the OVNP reference implementation does in milestone 1. Changes are discussed in the repository's issue tracker. Breaking changes will go to a new major version (`/v2`); version 1 will stay as written once it leaves draft.
+This is a draft. Version 1 describes what the OVNP reference implementation does in milestone 1, plus format-aware XML signing ([Section 6.4](#64-post-v1signxml)), added in milestone 2 as an extension under [Section 10](#10-versioning-and-extensions). Changes are discussed in the repository's issue tracker. Breaking changes will go to a new major version (`/v2`); version 1 will stay as written once it leaves draft.
 
 ## Copyright and license
 
@@ -82,7 +82,7 @@ Client (https://site.example)            Helper (127.0.0.1:52080)              U
   |<-----------------------------------------|                                     |
 ```
 
-The client computes the digest itself. The helper never receives the document, only its SHA-256 digest and a short description for the user.
+With `POST /v1/sign` the client computes the digest itself, and the helper never receives the document, only its SHA-256 digest and a short description for the user. With `POST /v1/sign/xml` ([Section 6.4](#64-post-v1signxml)) the client sends a whole XML document instead. The helper shows the user what the document says, signs it and returns the signed document.
 
 ## 3. Transport and discovery
 
@@ -283,9 +283,73 @@ Asks the user to approve one signature over a SHA-256 digest. Requires an allowe
 
 **Processing order.** The helper MUST validate the request (JSON shape, `digestAlg`, digest length, certificate ID) before it shows the approval dialog. A malformed request never reaches the approval dialog. The origin check of [Section 4.1](#41-origin-check) comes first, so for an unknown origin the helper MAY ask the user whether that origin may connect ([Section 4.2](#42-allowed-unknown-and-blocked-origins)) before it validates the body. That prompt is not the approval dialog: it asks about the origin and shows nothing from the request body.
 
+### 6.4 `POST /v1/sign/xml`
+
+Asks the user to approve a signature on a whole XML document, which the helper reads itself. Requires an allowed origin. The request body MUST NOT exceed 4 MiB. Larger bodies get `413 Content Too Large` [RFC9110].
+
+Unlike `/v1/sign`, the client sends the document, not a digest, and no description. Everything the approval dialog shows about the document comes from the document itself. The helper computes the digests, asks the user, signs, and returns the signed document.
+
+**Request:**
+
+```json
+{
+  "certId": "A1B2C3D4E5:01",
+  "profile": "vn-einvoice",
+  "xml": "PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiPz4K..."
+}
+```
+
+| Member | Type | Required | Meaning |
+|---|---|---|---|
+| `certId` | string | yes | An `id` from `/v1/certificates`. |
+| `profile` | string | yes | What kind of document this is and how it is signed. One of the profiles below. |
+| `xml` | string | yes | Base64 of the document, encoded as UTF-8. A leading byte order mark is ignored. |
+
+| Profile | Document |
+|---|---|
+| `vn-einvoice` | An e-invoice in the format of the Vietnamese General Department of Taxation [TCT-1450], signed by the seller ([Section 6.4.1](#641-profile-vn-einvoice)). |
+
+**Response `200`:**
+
+```json
+{
+  "xml": "PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiPz4K...",
+  "certificate": "MIIE..."
+}
+```
+
+| Member | Type | Meaning |
+|---|---|---|
+| `xml` | string | Base64 of the signed document, UTF-8. Every byte outside the inserted signature is as the client sent it. |
+| `certificate` | string | The signing certificate, base64 DER. |
+
+**Processing order.** As for `/v1/sign`, nothing reaches the approval dialog or the token until the request is checked: the JSON shape and base64 (`bad_request`), the profile (`unknown_profile`), the certificate (`no_such_certificate`), and then the document (`bad_document`). Before it returns a signed document, the helper MUST verify it: both digests and the signature value, against the certificate. If that fails, it returns `500 internal` and no document.
+
+#### 6.4.1 Profile `vn-einvoice`
+
+1. **Document.** The document element MUST be `HDon` in no namespace, with exactly one child `DLHDon`. `DLHDon` MUST have an `Id` attribute made of letters, digits, `_`, `-` and `.`, and no other `Id`, `ID` or `id` attribute in the document may have the same value.
+2. **What the user sees.** The helper shows, read from inside `DLHDon`: the invoice name, series and number (`TTChung/THDon`, `TTChung/KHMSHDon` with `TTChung/KHHDon`, `TTChung/SHDon`), the buyer (`NDHDon/NMua/Ten`, or `NDHDon/NMua/HVTNMHang` when there is no name), and the total (`NDHDon/TToan/TgTTTBSo` in the currency `TTChung/DVTTe`, VND when absent). The helper warns the user when the seller's tax code (`NDHDon/NBan/MST`) is not the tax code in the signing certificate.
+3. **Placement.** The signature goes into `HDon/DSCKS/NBan`, which MUST be empty. If `HDon` has no `DSCKS`, the helper appends `<DSCKS><NBan>…</NBan></DSCKS>` as its last child.
+4. **Signature.** An XML signature [XMLDSIG] with `Id="seller"`, made of:
+   - `CanonicalizationMethod` Canonical XML 1.0 without comments [C14N] (`http://www.w3.org/TR/2001/REC-xml-c14n-20010315`);
+   - `SignatureMethod` `http://www.w3.org/2001/04/xmldsig-more#rsa-sha256` for RSA keys or `…#ecdsa-sha256` for P-256 keys [RFC6931]. An ECDSA `SignatureValue` is `r ‖ s`, as [XMLDSIG] specifies;
+   - a `Reference` with `URI="#"` followed by the `DLHDon` `Id`, the enveloped-signature transform and SHA-256 (`http://www.w3.org/2001/04/xmlenc#sha256`);
+   - a `Reference` with `URI="#SigningTime"` and SHA-256, to an `Object` with `Id="SigningTime"` holding `SignatureProperties/SignatureProperty` with `Target="#seller"` and a `SigningTime` element: the time the helper received the request, in Vietnam time (UTC+07:00), written `YYYY-MM-DDThh:mm:ss`;
+   - `KeyInfo/X509Data` with `X509SubjectName` (the subject as an [RFC4514] string) and `X509Certificate`.
+
+   Digests are computed with the signature in place, so that namespace declarations inherited from the document are canonicalized as a verifier will see them.
+5. **Refusals.** The helper MUST answer `400 bad_document`, before showing anything, when the document:
+   - is not well-formed UTF-8 XML, or has a document type declaration (DTDs and entities are never processed);
+   - does not meet items 1 and 3, or its `NBan` already has content;
+   - has more than one element of the same local name on the path to any value the helper shows, or has elements, comments or processing instructions inside such a value;
+   - has a shown value with control characters, default-ignorable characters (such as zero-width or bidirectional controls), or other characters outside letters, digits, combining marks, printable ASCII and common punctuation;
+   - has a total that is not a plain decimal number, a seller tax code that is not digits with an optional `-` and branch number, or a currency that is not three capital letters;
+   - already uses the `Id` values `seller` or `SigningTime`;
+   - has an `xml:` attribute on `HDon`, `DSCKS` or `NBan`. Implementations of Canonical XML 1.0 disagree on how such attributes are inherited, so a signature under them might not verify everywhere.
+
 ## 7. Signature formats
 
-The helper signs the digest it receives. It does not hash again.
+This section applies to `POST /v1/sign`; signatures made by `POST /v1/sign/xml` are described in [Section 6.4.1](#641-profile-vn-einvoice). The helper signs the digest it receives. It does not hash again.
 
 | `key` | Algorithm | `signature` contents |
 |---|---|---|
@@ -306,12 +370,14 @@ Every error response listed below, except `413`, has the body:
 |---|---|---|
 | 400 Bad Request | `bad_request` | The body is not valid JSON or a required member is missing or has the wrong type. |
 | 400 Bad Request | `bad_digest` | `digestAlg` is not `SHA-256`, or `digest` is not valid base64 or does not decode to exactly 32 bytes. |
+| 400 Bad Request | `unknown_profile` | `/v1/sign/xml`: the helper does not support the requested `profile`. |
+| 400 Bad Request | `bad_document` | `/v1/sign/xml`: the document cannot be signed under the profile ([Section 6.4.1](#641-profile-vn-einvoice)). |
 | 403 Forbidden | `origin_not_allowed` | See [Section 4.1](#41-origin-check). |
 | 403 Forbidden | `denied` | The user refused the signature. |
 | 403 Forbidden | `cancelled` | The request was abandoned before the user decided, for example because the helper is closing. |
 | 404 Not Found | `no_such_certificate` | `certId` does not match a certificate on a present token. |
 | 409 Conflict | `token_removed` | The token was unplugged between listing and signing, or during the approval. |
-| 413 Content Too Large | (no body defined) | The request body exceeds 64 KiB. |
+| 413 Content Too Large | (no body defined) | The request body exceeds 64 KiB (`/v1/sign`) or 4 MiB (`/v1/sign/xml`). |
 | 423 Locked [RFC4918] | `pin_locked` | The token's user PIN is locked. The helper MUST refuse without attempting a login, so no try is used. |
 | 500 Internal Server Error | `internal` | Any other failure. The helper MUST NOT include a PIN or other secret in any response. |
 
@@ -363,7 +429,8 @@ Clients MUST treat any `error` value they do not recognize as a failure. Helpers
 - **Origin checks and DNS rebinding.** Because the helper accepts requests only from allowed origins ([Section 4](#4-origins-consent-and-cors)), a page that rebinds its own host name to `127.0.0.1` still sends its own origin and is refused. Helpers MUST NOT trust the `Host` header or the request path in place of the `Origin` check. As a second layer, helpers SHOULD reject any request whose `Host` header is not `127.0.0.1:<port>` or `localhost:<port>` with `403 origin_not_allowed`.
 - **The `Origin` header is not authentication.** Browsers set `Origin` and pages cannot forge it, but any local program can. The origin check protects the user from websites, not from programs on the same computer. On a computer shared by several OS accounts, every account shares the loopback interface, so a program in another account can impersonate an allowed origin. For requests that need an approval this gains nothing, because the user still sees the dialog. A silent grant ([Section 9.3](#93-silent-grant)), however, could be used by such a program while it lasts. The notification would still appear. Helpers SHOULD offer silent grants only where this risk is acceptable. Checking which OS user owns the connecting process, and local HTTPS with pairing, are planned to close this gap.
 - **Port squatting.** Any local program, including one run by another OS account on a shared computer, can listen on `127.0.0.1:52080` before the helper starts and answer as if it were the helper. Clients try that port first ([Section 3.2](#32-ports-and-discovery)), so they would talk to the impostor. It would learn which sites the user signs on and the document descriptions and digests they send, and it could return false results. Version 1 gives clients no way to authenticate the helper, and clients and users need to be aware of this. Local HTTPS with pairing is planned to close this gap ([Appendix B](#appendix-b-planned-for-later-versions)).
-- **What you see is what you sign.** The helper sees only a digest and the description supplied by the client. A malicious but allowed origin could describe one document and send the digest of another. This is why a site should be allowed only if the user trusts it, and why built-in allowed origins should be few. Format-aware signing (XML, PDF), where the helper renders and hashes the document itself, is planned for later versions.
+- **What you see is what you sign.** The helper sees only a digest and the description supplied by the client. A malicious but allowed origin could describe one document and send the digest of another. This is why a site should be allowed only if the user trusts it, and why built-in allowed origins should be few. With format-aware signing ([Section 6.4](#64-post-v1signxml)) the helper reads the document itself and shows what it says, which closes this gap for the document types it supports. Clients SHOULD use it where a profile exists.
+- **Reading documents.** A helper that reads documents MUST NOT process DTDs or expand entities. It SHOULD refuse documents whose shown values could be read in more than one way, such as repeated elements, values split by comments, or invisible characters ([Section 6.4.1](#641-profile-vn-einvoice)), because another program could display such a document differently from the helper.
 - **Exactly 32 bytes.** Rejecting digests of any other length stops a client from using the RSA path to sign arbitrary `DigestInfo` structures or other data.
 - **Loopback only.** Listening on other interfaces would expose the token to the local network. Helpers MUST NOT do so, even as an option.
 - **No wildcard CORS.** A wildcard `Access-Control-Allow-Origin` would let every website read certificate lists.
@@ -396,6 +463,10 @@ This document has no IANA actions.
 - [FIPS180-4] NIST, "Secure Hash Standard (SHS)", FIPS 180-4.
 - [FIPS186-5] NIST, "Digital Signature Standard (DSS)", FIPS 186-5.
 - [PKCS11] OASIS, "PKCS #11 Specification Version 3.1".
+- [XMLDSIG] W3C, "XML Signature Syntax and Processing Version 1.1", https://www.w3.org/TR/xmldsig-core1/.
+- [C14N] W3C, "Canonical XML Version 1.0", https://www.w3.org/TR/2001/REC-xml-c14n-20010315.
+- [RFC4514] Zeilenga, K., "Lightweight Directory Access Protocol (LDAP): String Representation of Distinguished Names", RFC 4514.
+- [RFC6931] Eastlake 3rd, D., "Additional XML Security Uniform Resource Identifiers (URIs)", RFC 6931.
 
 ### Informative
 
@@ -405,6 +476,7 @@ This document has no IANA actions.
 - [LNA] WICG, "Local Network Access", https://wicg.github.io/local-network-access/.
 - [WEBCRYPTO] W3C, "Web Cryptography Level 2", https://w3c.github.io/webcrypto/.
 - [OPENAPI] OpenAPI Initiative, "OpenAPI Specification 3.1.0".
+- [TCT-1450] General Department of Taxation, Decision 1450/QĐ-TCT (2021) on the data of e-invoices, amended by Decision 1510/QĐ-TCT (2022).
 
 ## Appendix A. Example client
 
@@ -452,7 +524,7 @@ These items are not part of version 1. They are listed so that implementers can 
 
 - Local HTTPS on loopback, for browsers that do not treat `http://127.0.0.1` as trustworthy.
 - Pairing for desktop programs that cannot send an `Origin` header.
-- Format-aware signing: XML-DSig for e-invoices and tax filings, and PAdES for PDF, where the helper hashes and shows the document itself.
+- Format-aware signing for more document types: XML-DSig for tax filings, and PAdES for PDF. E-invoices are covered by [Section 6.4](#64-post-v1signxml).
 - Timestamps (RFC 3161) for format-aware signing. A request may name the TSA to use. Otherwise the helper uses the TSA the user configured, or its own default. A request that requires a timestamp fails if none can be obtained. With version 1, a client that needs a timestamp obtains it itself, over the returned `signature`.
 - Hash algorithms other than SHA-256, and key types other than RSA and P-256, if Vietnamese CAs require them.
 - Compatibility adapters that let OVNP answer existing vendor plugin protocols. These sit beside this protocol, not inside it.

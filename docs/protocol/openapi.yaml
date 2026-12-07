@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: OVNP Local Signing Protocol
   version: "1.0.0-draft"
-  summary: Loopback HTTP API for listing certificates and signing SHA-256 digests with a PKCS#11 token after user approval.
+  summary: Loopback HTTP API for listing certificates and signing SHA-256 digests or XML documents with a PKCS#11 token after user approval.
   description: |
     Machine-readable form of docs/protocol/ovnp-local-signing-protocol-v1.md.
     The prose document is normative; where they differ, the prose wins.
@@ -132,6 +132,72 @@ paths:
       responses:
         "204": { $ref: "#/components/responses/Preflight" }
         "403": { description: Origin blocked, or unknown while the helper is set to refuse. }
+  /v1/sign/xml:
+    parameters:
+      - $ref: "#/components/parameters/Origin"
+    post:
+      operationId: signXml
+      summary: Ask the user to approve one signature over a whole XML document, read by the helper.
+      description: |
+        The client sends the document itself. Everything the approval dialog says about it
+        is read from the document. The helper computes the digests, asks, signs, verifies
+        its own signature, and returns the signed document (protocol Section 6.4).
+        Checks run in this order before anything is shown: JSON and base64 (`bad_request`),
+        profile (`unknown_profile`), certificate (`no_such_certificate`), document
+        (`bad_document`). Clients should not time out in less than 5 minutes.
+        Request bodies over 4 MiB get 413.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/XmlSignRequest" }
+      responses:
+        "200":
+          description: Signed.
+          headers:
+            Access-Control-Allow-Origin: { $ref: "#/components/headers/AccessControlAllowOrigin" }
+            Vary: { $ref: "#/components/headers/Vary" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/XmlSignResult" }
+        "400":
+          description: "`bad_request`, `unknown_profile` or `bad_document`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: "`origin_not_allowed`, `denied` or `cancelled`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: "`no_such_certificate`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: "`token_removed`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413":
+          description: Request body larger than 4 MiB. No body is defined.
+        "423":
+          description: "`pin_locked`. Refused without attempting a login."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          $ref: "#/components/responses/Internal"
+          description: Also returned, with no document, when the token's signature does not verify against the certificate.
+    options:
+      operationId: preflightSignXml
+      summary: CORS preflight.
+      parameters:
+        - $ref: "#/components/parameters/AccessControlRequestPrivateNetwork"
+      responses:
+        "204": { $ref: "#/components/responses/Preflight" }
+        "403": { description: Origin blocked, or unknown while the helper is set to refuse. }
 components:
   parameters:
     Origin:
@@ -236,6 +302,28 @@ components:
         publicKey:
           $ref: "#/components/schemas/Base64"
           description: DER SubjectPublicKeyInfo.
+    XmlSignRequest:
+      type: object
+      required: [certId, profile, xml]
+      properties:
+        certId: { type: string }
+        profile:
+          type: string
+          description: "Document type and signing rules. `vn-einvoice`: GDT e-invoice signed by the seller (protocol Section 6.4.1). Unknown profiles get `unknown_profile`."
+          examples: [vn-einvoice]
+        xml:
+          $ref: "#/components/schemas/Base64"
+          description: The UTF-8 XML document. A leading byte order mark is ignored.
+    XmlSignResult:
+      type: object
+      required: [xml, certificate]
+      properties:
+        xml:
+          $ref: "#/components/schemas/Base64"
+          description: The signed UTF-8 document. Every byte outside the inserted signature is as the client sent it.
+        certificate:
+          $ref: "#/components/schemas/Base64"
+          description: DER X.509 signing certificate.
     Error:
       type: object
       required: [error]
@@ -243,4 +331,4 @@ components:
         error:
           type: string
           description: Error code. Clients must treat unknown codes as failures.
-          examples: [bad_request, bad_digest, origin_not_allowed, denied, cancelled, no_such_certificate, token_removed, pin_locked, internal]
+          examples: [bad_request, bad_digest, unknown_profile, bad_document, origin_not_allowed, denied, cancelled, no_such_certificate, token_removed, pin_locked, internal]

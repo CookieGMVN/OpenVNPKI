@@ -18,7 +18,7 @@ Giao thức này không gắn với OVNP. Phần mềm hỗ trợ ký của bấ
 
 ## Tình trạng của tài liệu
 
-Đây là bản dự thảo. Phiên bản 1 mô tả những gì bản triển khai tham chiếu OVNP thực hiện ở giai đoạn 1 (milestone 1). Các thay đổi được thảo luận trên trình theo dõi issue của kho mã. Những thay đổi phá vỡ tương thích sẽ được đưa vào một phiên bản chính mới (`/v2`); phiên bản 1 sẽ được giữ nguyên như đã viết sau khi không còn là dự thảo.
+Đây là bản dự thảo. Phiên bản 1 mô tả những gì bản triển khai tham chiếu OVNP thực hiện ở giai đoạn 1 (milestone 1), cùng với tính năng ký XML có nhận biết định dạng ([Mục 6.4](#64-post-v1signxml)), được bổ sung ở giai đoạn 2 dưới dạng phần mở rộng theo [Mục 10](#10-quản-lý-phiên-bản-và-phần-mở-rộng). Các thay đổi được thảo luận trên trình theo dõi issue của kho mã. Những thay đổi phá vỡ tương thích sẽ được đưa vào một phiên bản chính mới (`/v2`); phiên bản 1 sẽ được giữ nguyên như đã viết sau khi không còn là dự thảo.
 
 ## Bản quyền và giấy phép
 
@@ -92,7 +92,7 @@ Máy khách (https://site.example)    Phần mềm hỗ trợ ký (127.0.0.1:520
   |<-----------------------------------------|                                     |
 ```
 
-Máy khách tự tính giá trị băm. Phần mềm hỗ trợ ký không bao giờ nhận tài liệu, mà chỉ nhận giá trị băm SHA-256 của tài liệu và một mô tả ngắn để hiển thị cho người dùng.
+Với `POST /v1/sign`, máy khách tự tính giá trị băm, và phần mềm hỗ trợ ký không bao giờ nhận tài liệu, mà chỉ nhận giá trị băm SHA-256 của tài liệu và một mô tả ngắn để hiển thị cho người dùng. Với `POST /v1/sign/xml` ([Mục 6.4](#64-post-v1signxml)), máy khách gửi cả tài liệu XML. Phần mềm hỗ trợ ký hiển thị cho người dùng nội dung của tài liệu, ký rồi trả về tài liệu đã ký.
 
 ## 3. Truyền tải và phát hiện
 
@@ -293,9 +293,73 @@ Yêu cầu người dùng phê duyệt một chữ ký số trên một giá tr�
 
 **Thứ tự xử lý.** Phần mềm hỗ trợ ký PHẢI kiểm tra tính hợp lệ của yêu cầu (cấu trúc JSON, `digestAlg`, độ dài giá trị băm, mã định danh chứng thư số) trước khi hiển thị hộp thoại phê duyệt. Yêu cầu sai định dạng không bao giờ đến được hộp thoại phê duyệt. Việc kiểm tra nguồn gốc tại [Mục 4.1](#41-kiểm-tra-nguồn-gốc) diễn ra trước, nên với nguồn gốc chưa biết, phần mềm hỗ trợ ký CÓ THỂ hỏi người dùng xem nguồn gốc đó có được phép kết nối không ([Mục 4.2](#42-nguồn-gốc-được-phép-chưa-biết-và-bị-chặn)) trước khi kiểm tra thân yêu cầu. Lời hỏi đó không phải là hộp thoại phê duyệt: nó chỉ hỏi về nguồn gốc và không hiển thị gì từ thân yêu cầu.
 
+### 6.4 `POST /v1/sign/xml`
+
+Yêu cầu người dùng phê duyệt một chữ ký số trên toàn bộ một tài liệu XML, do chính phần mềm hỗ trợ ký đọc. Cần có nguồn gốc được phép. Thân yêu cầu KHÔNG ĐƯỢC vượt quá 4 MiB. Thân lớn hơn sẽ nhận `413 Content Too Large` [RFC9110].
+
+Khác với `/v1/sign`, máy khách gửi chính tài liệu chứ không gửi giá trị băm, và không gửi phần mô tả. Mọi thông tin về tài liệu hiển thị trong hộp thoại phê duyệt đều lấy từ chính tài liệu. Phần mềm hỗ trợ ký tự tính giá trị băm, hỏi người dùng, ký, rồi trả về tài liệu đã ký.
+
+**Yêu cầu:**
+
+```json
+{
+  "certId": "A1B2C3D4E5:01",
+  "profile": "vn-einvoice",
+  "xml": "PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiPz4K..."
+}
+```
+
+| Trường | Kiểu | Bắt buộc | Ý nghĩa |
+|---|---|---|---|
+| `certId` | string | có | Một giá trị `id` lấy từ `/v1/certificates`. |
+| `profile` | string | có | Cấu hình (profile): loại tài liệu và cách ký. Là một trong các cấu hình dưới đây. |
+| `xml` | string | có | Base64 của tài liệu, mã hóa UTF-8. Dấu thứ tự byte (BOM) ở đầu được bỏ qua. |
+
+| Cấu hình | Tài liệu |
+|---|---|
+| `vn-einvoice` | Hóa đơn điện tử theo định dạng của Tổng cục Thuế [TCT-1450], do người bán ký ([Mục 6.4.1](#641-cấu-hình-vn-einvoice)). |
+
+**Phản hồi `200`:**
+
+```json
+{
+  "xml": "PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiPz4K...",
+  "certificate": "MIIE..."
+}
+```
+
+| Trường | Kiểu | Ý nghĩa |
+|---|---|---|
+| `xml` | string | Base64 của tài liệu đã ký, mã hóa UTF-8. Mọi byte nằm ngoài chữ ký được chèn vào đều giữ nguyên như máy khách đã gửi. |
+| `certificate` | string | Chứng thư số dùng để ký, dạng DER mã hóa base64. |
+
+**Thứ tự xử lý.** Như với `/v1/sign`, không có gì đến được hộp thoại phê duyệt hay token cho đến khi yêu cầu đã được kiểm tra: cấu trúc JSON và base64 (`bad_request`), cấu hình (`unknown_profile`), chứng thư số (`no_such_certificate`), rồi đến tài liệu (`bad_document`). Trước khi trả về tài liệu đã ký, phần mềm hỗ trợ ký PHẢI xác minh tài liệu đó: cả hai giá trị băm và giá trị chữ ký, đối chiếu với chứng thư số. Nếu xác minh thất bại, phần mềm trả về `500 internal` và không trả về tài liệu nào.
+
+#### 6.4.1 Cấu hình `vn-einvoice`
+
+1. **Tài liệu.** Phần tử gốc PHẢI là `HDon`, không thuộc namespace nào, và có đúng một phần tử con `DLHDon`. `DLHDon` PHẢI có thuộc tính `Id` chỉ gồm chữ cái, chữ số, `_`, `-` và `.`, và không thuộc tính `Id`, `ID` hay `id` nào khác trong tài liệu được có cùng giá trị.
+2. **Những gì người dùng thấy.** Phần mềm hỗ trợ ký hiển thị các giá trị đọc từ bên trong `DLHDon`: tên, ký hiệu và số hóa đơn (`TTChung/THDon`, `TTChung/KHMSHDon` cùng `TTChung/KHHDon`, `TTChung/SHDon`), người mua (`NDHDon/NMua/Ten`, hoặc `NDHDon/NMua/HVTNMHang` khi không có tên), và tổng tiền (`NDHDon/TToan/TgTTTBSo` theo đơn vị tiền tệ `TTChung/DVTTe`, mặc định là VND). Phần mềm hỗ trợ ký cảnh báo người dùng khi mã số thuế của người bán (`NDHDon/NBan/MST`) không phải là mã số thuế trong chứng thư số dùng để ký.
+3. **Vị trí.** Chữ ký được đặt vào `HDon/DSCKS/NBan`, phần tử này PHẢI rỗng. Nếu `HDon` chưa có `DSCKS`, phần mềm hỗ trợ ký thêm `<DSCKS><NBan>…</NBan></DSCKS>` làm phần tử con cuối cùng của `HDon`.
+4. **Chữ ký.** Một chữ ký XML [XMLDSIG] có `Id="seller"`, gồm:
+   - `CanonicalizationMethod` là Canonical XML 1.0 không kèm chú thích [C14N] (`http://www.w3.org/TR/2001/REC-xml-c14n-20010315`);
+   - `SignatureMethod` là `http://www.w3.org/2001/04/xmldsig-more#rsa-sha256` với khóa RSA hoặc `…#ecdsa-sha256` với khóa P-256 [RFC6931]. `SignatureValue` của ECDSA là `r ‖ s`, đúng như [XMLDSIG] quy định;
+   - một `Reference` có `URI="#"` nối với giá trị `Id` của `DLHDon`, phép biến đổi enveloped-signature và SHA-256 (`http://www.w3.org/2001/04/xmlenc#sha256`);
+   - một `Reference` có `URI="#SigningTime"` và SHA-256, trỏ đến một `Object` có `Id="SigningTime"` chứa `SignatureProperties/SignatureProperty` với `Target="#seller"` và một phần tử `SigningTime`: thời điểm phần mềm hỗ trợ ký nhận yêu cầu, theo giờ Việt Nam (UTC+07:00), viết dạng `YYYY-MM-DDThh:mm:ss`;
+   - `KeyInfo/X509Data` gồm `X509SubjectName` (chủ thể của chứng thư dưới dạng chuỗi [RFC4514]) và `X509Certificate`.
+
+   Các giá trị băm được tính khi chữ ký đã nằm đúng vị trí, để các khai báo namespace kế thừa từ tài liệu được chuẩn hóa đúng như phía xác minh sẽ thấy.
+5. **Từ chối.** Phần mềm hỗ trợ ký PHẢI trả lời `400 bad_document`, trước khi hiển thị bất cứ thứ gì, khi tài liệu:
+   - không phải XML UTF-8 đúng cú pháp, hoặc có khai báo kiểu tài liệu (DTD và entity không bao giờ được xử lý);
+   - không đáp ứng mục 1 và 3, hoặc `NBan` đã có nội dung;
+   - có hơn một phần tử cùng tên cục bộ trên đường dẫn đến bất kỳ giá trị nào được hiển thị, hoặc có phần tử, chú thích hay chỉ thị xử lý nằm bên trong một giá trị như vậy;
+   - có giá trị được hiển thị chứa ký tự điều khiển, ký tự mặc định bị bỏ qua khi hiển thị (như ký tự độ rộng bằng 0 hoặc ký tự điều khiển hướng chữ), hoặc ký tự khác ngoài chữ cái, chữ số, dấu kết hợp, ký tự ASCII in được và các dấu câu thông dụng;
+   - có tổng tiền không phải số thập phân thuần, mã số thuế người bán không phải dãy chữ số kèm `-` và số chi nhánh (không bắt buộc), hoặc đơn vị tiền tệ không phải ba chữ cái in hoa;
+   - đã dùng các giá trị `Id` là `seller` hoặc `SigningTime`;
+   - có thuộc tính `xml:` trên `HDon`, `DSCKS` hoặc `NBan`. Các bản triển khai Canonical XML 1.0 xử lý việc kế thừa những thuộc tính này khác nhau, nên chữ ký nằm dưới chúng có thể không xác minh được ở mọi nơi.
+
 ## 7. Định dạng chữ ký số
 
-Phần mềm hỗ trợ ký ký trực tiếp giá trị băm nhận được. Phần mềm không băm lại.
+Mục này áp dụng cho `POST /v1/sign`; chữ ký do `POST /v1/sign/xml` tạo ra được mô tả tại [Mục 6.4.1](#641-cấu-hình-vn-einvoice). Phần mềm hỗ trợ ký ký trực tiếp giá trị băm nhận được. Phần mềm không băm lại.
 
 | `key` | Thuật toán | Nội dung `signature` |
 |---|---|---|
@@ -316,12 +380,14 @@ Mọi phản hồi lỗi được liệt kê dưới đây, trừ `413`, đều 
 |---|---|---|
 | 400 Bad Request | `bad_request` | Thân không phải JSON hợp lệ, hoặc thiếu một trường bắt buộc, hoặc một trường có kiểu sai. |
 | 400 Bad Request | `bad_digest` | `digestAlg` không phải `SHA-256`, hoặc `digest` không phải base64 hợp lệ hoặc không giải mã ra đúng 32 byte. |
+| 400 Bad Request | `unknown_profile` | `/v1/sign/xml`: phần mềm hỗ trợ ký không hỗ trợ cấu hình `profile` được yêu cầu. |
+| 400 Bad Request | `bad_document` | `/v1/sign/xml`: không thể ký tài liệu theo cấu hình đó ([Mục 6.4.1](#641-cấu-hình-vn-einvoice)). |
 | 403 Forbidden | `origin_not_allowed` | Xem [Mục 4.1](#41-kiểm-tra-nguồn-gốc). |
 | 403 Forbidden | `denied` | Người dùng từ chối ký. |
 | 403 Forbidden | `cancelled` | Yêu cầu bị bỏ dở trước khi người dùng quyết định, ví dụ vì phần mềm hỗ trợ ký đang đóng. |
 | 404 Not Found | `no_such_certificate` | `certId` không khớp với chứng thư số nào trên các token đang có mặt. |
 | 409 Conflict | `token_removed` | Token bị rút ra trong khoảng giữa lúc liệt kê và lúc ký, hoặc trong quá trình phê duyệt. |
-| 413 Content Too Large | (không định nghĩa thân) | Thân yêu cầu vượt quá 64 KiB. |
+| 413 Content Too Large | (không định nghĩa thân) | Thân yêu cầu vượt quá 64 KiB (`/v1/sign`) hoặc 4 MiB (`/v1/sign/xml`). |
 | 423 Locked [RFC4918] | `pin_locked` | Mã PIN người dùng (user PIN) của token đã bị khóa. Phần mềm hỗ trợ ký PHẢI từ chối mà không thử đăng nhập, nhờ đó không tốn lượt thử nào. |
 | 500 Internal Server Error | `internal` | Mọi lỗi khác. Phần mềm hỗ trợ ký KHÔNG ĐƯỢC đưa mã PIN hoặc bất kỳ bí mật nào khác vào bất kỳ phản hồi nào. |
 
@@ -373,7 +439,8 @@ Máy khách PHẢI coi mọi giá trị `error` mà mình không nhận ra là t
 - **Kiểm tra nguồn gốc và tấn công DNS rebinding.** Vì phần mềm hỗ trợ ký chỉ chấp nhận yêu cầu từ các nguồn gốc được phép ([Mục 4](#4-nguồn-gốc-sự-đồng-ý-và-cors)), một trang web trỏ lại (rebind) tên máy chủ của chính nó về `127.0.0.1` vẫn gửi nguồn gốc của chính nó và bị từ chối. Phần mềm hỗ trợ ký KHÔNG ĐƯỢC dựa vào header `Host` hoặc đường dẫn yêu cầu để thay cho việc kiểm tra `Origin`. Như một lớp bảo vệ thứ hai, phần mềm hỗ trợ ký NÊN từ chối bằng `403 origin_not_allowed` mọi yêu cầu có header `Host` không phải là `127.0.0.1:<port>` hoặc `localhost:<port>`.
 - **Header `Origin` không phải là cơ chế xác thực.** Trình duyệt đặt giá trị `Origin` và trang web không giả mạo được, nhưng bất kỳ chương trình cục bộ nào cũng giả mạo được. Việc kiểm tra nguồn gốc bảo vệ người dùng trước các website, chứ không bảo vệ trước các chương trình trên cùng máy tính. Trên một máy tính dùng chung bởi nhiều tài khoản hệ điều hành, mọi tài khoản đều dùng chung giao diện loopback, nên một chương trình trong tài khoản khác có thể mạo danh một nguồn gốc được phép. Với các yêu cầu cần phê duyệt, việc này không đem lại lợi ích gì, vì người dùng vẫn thấy hộp thoại. Tuy nhiên, chương trình đó có thể lợi dụng một cấp quyền ký không hỏi ([Mục 9.3](#93-cấp-quyền-ký-không-hỏi)) trong thời gian quyền này còn hiệu lực. Thông báo vẫn sẽ hiện ra. Phần mềm hỗ trợ ký NÊN chỉ cung cấp cấp quyền ký không hỏi ở những nơi rủi ro này là chấp nhận được. Việc kiểm tra tài khoản hệ điều hành nào sở hữu tiến trình đang kết nối, cùng với HTTPS cục bộ có ghép cặp, đã được dự kiến để khắc phục lỗ hổng này.
 - **Chiếm cổng trước (port squatting).** Bất kỳ chương trình cục bộ nào, kể cả chương trình chạy dưới một tài khoản hệ điều hành khác trên máy tính dùng chung, đều có thể lắng nghe trên `127.0.0.1:52080` trước khi phần mềm hỗ trợ ký khởi động và trả lời như thể chính nó là phần mềm hỗ trợ ký. Máy khách thử cổng này trước tiên ([Mục 3.2](#32-cổng-và-phát-hiện)), nên sẽ giao tiếp với kẻ mạo danh. Kẻ mạo danh sẽ biết người dùng ký trên những trang nào, xem được phần mô tả tài liệu và giá trị băm mà máy khách gửi, và có thể trả về kết quả sai. Phiên bản 1 không cho máy khách cách nào để xác thực phần mềm hỗ trợ ký, và máy khách cũng như người dùng cần biết điều này. HTTPS cục bộ có ghép cặp đã được dự kiến để khắc phục lỗ hổng này ([Phụ lục B](#phụ-lục-b-dự-kiến-cho-các-phiên-bản-sau)).
-- **Thấy gì ký nấy (what you see is what you sign).** Phần mềm hỗ trợ ký chỉ thấy giá trị băm và phần mô tả do máy khách cung cấp. Một nguồn gốc độc hại nhưng đã được phép có thể mô tả một tài liệu nhưng lại gửi giá trị băm của một tài liệu khác. Đây là lý do chỉ nên cho phép một trang web khi người dùng tin tưởng trang đó, và lý do các nguồn gốc được phép cài sẵn nên ít. Ký có nhận biết định dạng (XML, PDF), trong đó phần mềm hỗ trợ ký tự hiển thị và tự băm tài liệu, được dự kiến cho các phiên bản sau.
+- **Thấy gì ký nấy (what you see is what you sign).** Phần mềm hỗ trợ ký chỉ thấy giá trị băm và phần mô tả do máy khách cung cấp. Một nguồn gốc độc hại nhưng đã được phép có thể mô tả một tài liệu nhưng lại gửi giá trị băm của một tài liệu khác. Đây là lý do chỉ nên cho phép một trang web khi người dùng tin tưởng trang đó, và lý do các nguồn gốc được phép cài sẵn nên ít. Với tính năng ký có nhận biết định dạng ([Mục 6.4](#64-post-v1signxml)), phần mềm hỗ trợ ký tự đọc tài liệu và hiển thị nội dung của nó, nhờ đó khắc phục lỗ hổng này cho các loại tài liệu được hỗ trợ. Máy khách NÊN dùng tính năng này khi đã có cấu hình phù hợp.
+- **Đọc tài liệu.** Phần mềm hỗ trợ ký có đọc tài liệu KHÔNG ĐƯỢC xử lý DTD hay mở rộng entity. Phần mềm NÊN từ chối tài liệu có giá trị hiển thị có thể được đọc theo nhiều cách, chẳng hạn phần tử lặp lại, giá trị bị chú thích chia cắt, hoặc ký tự vô hình ([Mục 6.4.1](#641-cấu-hình-vn-einvoice)), vì một chương trình khác có thể hiển thị tài liệu đó khác với phần mềm hỗ trợ ký.
 - **Đúng 32 byte.** Việc từ chối giá trị băm có bất kỳ độ dài nào khác ngăn máy khách lợi dụng nhánh xử lý RSA để ký các cấu trúc `DigestInfo` tùy ý hoặc dữ liệu khác.
 - **Chỉ loopback.** Lắng nghe trên các giao diện khác sẽ làm lộ token ra mạng cục bộ. Phần mềm hỗ trợ ký KHÔNG ĐƯỢC làm vậy, kể cả dưới dạng một tùy chọn cấu hình.
 - **Không dùng wildcard trong CORS.** `Access-Control-Allow-Origin` dạng wildcard sẽ cho phép mọi website đọc danh sách chứng thư số.
@@ -406,6 +473,10 @@ Tài liệu này không có yêu cầu nào đối với IANA.
 - [FIPS180-4] NIST, "Secure Hash Standard (SHS)", FIPS 180-4.
 - [FIPS186-5] NIST, "Digital Signature Standard (DSS)", FIPS 186-5.
 - [PKCS11] OASIS, "PKCS #11 Specification Version 3.1".
+- [XMLDSIG] W3C, "XML Signature Syntax and Processing Version 1.1", https://www.w3.org/TR/xmldsig-core1/.
+- [C14N] W3C, "Canonical XML Version 1.0", https://www.w3.org/TR/2001/REC-xml-c14n-20010315.
+- [RFC4514] Zeilenga, K., "Lightweight Directory Access Protocol (LDAP): String Representation of Distinguished Names", RFC 4514.
+- [RFC6931] Eastlake 3rd, D., "Additional XML Security Uniform Resource Identifiers (URIs)", RFC 6931.
 
 ### Tài liệu tham khảo thêm
 
@@ -415,6 +486,7 @@ Tài liệu này không có yêu cầu nào đối với IANA.
 - [LNA] WICG, "Local Network Access", https://wicg.github.io/local-network-access/.
 - [WEBCRYPTO] W3C, "Web Cryptography Level 2", https://w3c.github.io/webcrypto/.
 - [OPENAPI] OpenAPI Initiative, "OpenAPI Specification 3.1.0".
+- [TCT-1450] Tổng cục Thuế, Quyết định 1450/QĐ-TCT (2021) quy định về thành phần chứa dữ liệu nghiệp vụ hóa đơn điện tử, được sửa đổi bởi Quyết định 1510/QĐ-TCT (2022).
 
 ## Phụ lục A. Máy khách mẫu
 
@@ -462,7 +534,7 @@ Các mục dưới đây không thuộc phiên bản 1. Chúng được liệt k
 
 - HTTPS cục bộ trên loopback, cho các trình duyệt không coi `http://127.0.0.1` là đáng tin cậy.
 - Ghép cặp cho các chương trình máy tính để bàn không gửi được header `Origin`.
-- Ký có nhận biết định dạng: XML-DSig cho hóa đơn điện tử và hồ sơ khai thuế, PAdES cho PDF, trong đó phần mềm hỗ trợ ký tự băm và hiển thị tài liệu.
+- Ký có nhận biết định dạng cho thêm loại tài liệu: XML-DSig cho hồ sơ khai thuế, PAdES cho PDF. Hóa đơn điện tử đã có tại [Mục 6.4](#64-post-v1signxml).
 - Dấu thời gian (RFC 3161) cho tính năng ký có nhận biết định dạng. Yêu cầu có thể chỉ định TSA cần dùng. Nếu không, phần mềm hỗ trợ ký dùng TSA do người dùng cấu hình, hoặc TSA mặc định của nó. Nếu yêu cầu bắt buộc có dấu thời gian mà không lấy được, yêu cầu đó thất bại. Với phiên bản 1, máy khách cần dấu thời gian thì tự lấy, dựa trên giá trị `signature` được trả về.
 - Thuật toán băm khác SHA-256, và loại khóa khác RSA và P-256, nếu các tổ chức cung cấp dịch vụ chứng thực chữ ký số của Việt Nam yêu cầu.
 - Các bộ chuyển đổi tương thích (adapter) cho phép OVNP đáp ứng các giao thức plugin hiện có của các nhà cung cấp. Các bộ chuyển đổi này nằm bên cạnh giao thức này, không nằm bên trong nó.
