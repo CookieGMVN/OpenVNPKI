@@ -1,0 +1,80 @@
+# A person must open and handle every issue and pull request (CONTRIBUTING.md).
+# This closes any whose "I am a person, not a bot or AI agent" box isn't
+# ticked, or whose author is a bot account. If the author ticks the box later,
+# it reopens what this workflow closed.
+#
+# Safety: pull_request_target runs with a write token, so this never checks out
+# or runs code from the pull request. Titles and bodies reach the script only
+# through env, never through ${{ }} inside `run`.
+name: Human check
+
+on:
+  issues:
+    types: [opened, edited, reopened]
+  pull_request_target:
+    types: [opened, edited, reopened]
+
+permissions: {}
+
+concurrency:
+  group: human-check-${{ github.event.issue.number || github.event.pull_request.number }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Check who opened it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          KIND: ${{ github.event_name == 'issues' && 'issue' || 'pr' }}
+          NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+          STATE: ${{ github.event.issue.state || github.event.pull_request.state }}
+          AUTHOR_TYPE: ${{ github.event.issue.user.type || github.event.pull_request.user.type }}
+          ACTION: ${{ github.event.action }}
+          BODY: ${{ github.event.issue.body || github.event.pull_request.body }}
+        run: |
+          set -euo pipefail
+          GUIDE="https://github.com/$GH_REPO/blob/main/CONTRIBUTING.md"
+
+          ticked=no
+          if printf '%s\n' "$BODY" | grep -Eiq '^[[:space:]]*[-*][[:space:]]+\[[xX]\][[:space:]]+I am a person, not a bot or AI agent'; then
+            ticked=yes
+          fi
+
+          if [ "$AUTHOR_TYPE" = User ] && [ "$ticked" = yes ]; then
+            # Reopen only what this workflow closed last, never what a maintainer closed.
+            if [ "$STATE" = closed ] && [ "$ACTION" = edited ]; then
+              last=$(gh api "repos/$GH_REPO/issues/$NUMBER/comments" --paginate \
+                       --jq '.[] | select(.user.login == "github-actions[bot]") | .body' \
+                     | grep -oE 'ovnp-human-check:(closed|reopened)' | tail -n 1 || true)
+              if [ "$last" = ovnp-human-check:closed ]; then
+                msg="<!-- ovnp-human-check:reopened -->
+          Reopened: the box is ticked now. Thanks.
+
+          Đã mở lại: ô đã được đánh dấu. Cảm ơn bạn."
+                gh "$KIND" reopen "$NUMBER"
+                gh "$KIND" comment "$NUMBER" --body "$msg"
+              fi
+            fi
+            exit 0
+          fi
+
+          [ "$STATE" = open ] || exit 0
+
+          msg="<!-- ovnp-human-check:closed -->
+          Closed automatically. In this project a person must open and handle every issue and pull request, not a bot or an AI agent. Code and commits may be AI-generated. See [CONTRIBUTING.md]($GUIDE).
+
+          If you are a person and opened this yourself, edit the description and tick the box \"I am a person, not a bot or AI agent\". It will reopen by itself.
+
+          Đã tự động đóng. Ở dự án này, mỗi issue và pull request phải do một người thật mở và theo dõi, không phải bot hay tác tử AI. Mã nguồn và commit có thể do AI tạo ra. Xem [CONTRIBUTING.vi.md](${GUIDE%.md}.vi.md).
+
+          Nếu bạn là người thật và tự mở mục này, hãy sửa phần mô tả và đánh dấu ô \"I am a person, not a bot or AI agent\". Nó sẽ tự mở lại."
+          if [ "$KIND" = issue ]; then
+            gh issue close "$NUMBER" --reason "not planned" --comment "$msg"
+          else
+            gh pr close "$NUMBER" --comment "$msg"
+          fi
