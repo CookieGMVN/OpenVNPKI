@@ -42,6 +42,17 @@ struct Options {
     notify_fails: bool,
     extra_sites: Vec<&'static str>,
     settings: Option<Settings>,
+    /// The session policy's clock (the system clock by default).
+    clock: Option<Arc<dyn ovnp_gateway::Clock>>,
+}
+
+/// A clock the test moves by hand.
+struct TestClock(Mutex<OffsetDateTime>);
+
+impl ovnp_gateway::Clock for TestClock {
+    fn now(&self) -> OffsetDateTime {
+        *self.0.lock().unwrap()
+    }
 }
 
 fn app() -> Fixture {
@@ -70,6 +81,9 @@ fn app_with(opts: Options) -> Fixture {
     } else {
         Runtime::detached(tokens, sites)
     };
+    if let Some(clock) = opts.clock {
+        rt.policy = Arc::new(Mutex::new(SessionPolicy::new(clock)));
+    }
     let modules = Arc::new(Mutex::new(Vec::new()));
     let m = Arc::clone(&modules);
     rt.set_modules = Arc::new(move |list| m.lock().unwrap().push(list));
@@ -532,6 +546,76 @@ fn settings_change_persists_and_applies() {
             .settings()
             .ask_unknown_sites
     );
+}
+
+#[test]
+fn a_shorter_remember_setting_limits_pins_already_held() {
+    if !wiring::LOCK_CLEARING {
+        return; // Remember PIN is held at Never here.
+    }
+    let clock = Arc::new(TestClock(Mutex::new(OffsetDateTime::now_utc())));
+    let mut f = app_with(Options {
+        clock: Some(clock.clone()),
+        settings: Some(Settings {
+            language: Language::En,
+            theme: ThemePref::Light,
+            remember_pin: RememberPin::UntilUnplug,
+            ..Settings::default()
+        }),
+        ..Options::default()
+    });
+    f.policy.lock().unwrap().remember_pin(
+        "S1",
+        zeroize::Zeroizing::new("1234".into()),
+        RememberPin::UntilUnplug,
+    );
+    let mut new = f.harness.state().store.settings().clone();
+    new.remember_pin = RememberPin::FiveMinutes;
+    f.harness.state_mut().save_settings(new);
+    *clock.0.lock().unwrap() += time::Duration::minutes(6);
+    assert!(f.policy.lock().unwrap().pin_for("S1").is_none());
+}
+
+#[test]
+fn tray_pause_is_off_without_a_gateway() {
+    let _l = crate::test_locale("en");
+    let f = app();
+    assert!(!f.harness.state().tray_view().pause_enabled);
+    let f = app_with(Options {
+        real_gateway: true,
+        ..Options::default()
+    });
+    assert!(f.harness.state().tray_view().pause_enabled);
+}
+
+#[test]
+fn the_pin_limit_applies_even_when_the_saved_setting_is_stale() {
+    // After a failed save the store still says FiveMinutes while
+    // UntilUnplug is in effect; choosing FiveMinutes again must still limit.
+    if !wiring::LOCK_CLEARING {
+        return; // Remember PIN is held at Never here.
+    }
+    let clock = Arc::new(TestClock(Mutex::new(OffsetDateTime::now_utc())));
+    let mut f = app_with(Options {
+        clock: Some(clock.clone()),
+        settings: Some(Settings {
+            language: Language::En,
+            theme: ThemePref::Light,
+            remember_pin: RememberPin::FiveMinutes,
+            ..Settings::default()
+        }),
+        ..Options::default()
+    });
+    *f.remember_mode.write().unwrap() = RememberPin::UntilUnplug;
+    f.policy.lock().unwrap().remember_pin(
+        "S1",
+        zeroize::Zeroizing::new("1234".into()),
+        RememberPin::UntilUnplug,
+    );
+    let same = f.harness.state().store.settings().clone();
+    f.harness.state_mut().save_settings(same);
+    *clock.0.lock().unwrap() += time::Duration::minutes(6);
+    assert!(f.policy.lock().unwrap().pin_for("S1").is_none());
 }
 
 #[test]

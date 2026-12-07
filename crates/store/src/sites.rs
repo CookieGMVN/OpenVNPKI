@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 use time::{Date, OffsetDateTime};
 use url::Url;
@@ -90,6 +92,49 @@ impl Sites {
         }
         self.blocked
             .retain(|b| !BUILTIN_ORIGINS.contains(&b.origin.as_str()));
+    }
+
+    /// Cleans up site lists read from disk, which may have been edited by
+    /// hand. An allowed origin counts only as written in normal form: one
+    /// that is not never matched a request, and rewriting it could undo a
+    /// block or turn `https://a.vn@evil.example` into an allowed site, so it
+    /// is dropped. Blocked origins are rewritten (blocking more is safe).
+    /// Duplicates merge, keeping "ask every time" and the user's denial.
+    /// A site both allowed and blocked stays allowed, as before.
+    pub fn normalize(&mut self) {
+        let mut allowed: Vec<AllowedSite> = Vec::new();
+        for a in std::mem::take(&mut self.allowed) {
+            if normalize_origin(&a.origin).as_deref() != Some(a.origin.as_str()) {
+                continue;
+            }
+            match allowed.iter_mut().find(|k| k.origin == a.origin) {
+                Some(k) => k.ask_every_time |= a.ask_every_time,
+                None => allowed.push(a),
+            }
+        }
+        let names: HashSet<String> = allowed.iter().map(|a| a.origin.clone()).collect();
+        let mut blocked: Vec<BlockedSite> = Vec::new();
+        for mut b in std::mem::take(&mut self.blocked) {
+            let Some(o) = normalize_origin(&b.origin) else {
+                continue;
+            };
+            if names.contains(&o) {
+                continue;
+            }
+            b.origin = o;
+            match blocked.iter_mut().find(|k| k.origin == b.origin) {
+                Some(k) => {
+                    k.user_denied |= b.user_denied;
+                    if b.last_attempt > k.last_attempt {
+                        k.last_attempt = b.last_attempt;
+                        k.document = b.document;
+                    }
+                }
+                None => blocked.push(b),
+            }
+        }
+        self.allowed = allowed;
+        self.blocked = blocked;
     }
 
     pub fn is_allowed(&self, origin: &str) -> bool {

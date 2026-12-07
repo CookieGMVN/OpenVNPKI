@@ -28,9 +28,14 @@ impl OvnpApp {
             .unwrap_or_else(|e| e.into_inner()) = remember(&new);
         self.ask_unknown
             .store(new.ask_unknown_sites, Ordering::SeqCst);
-        if remember(&new) == RememberPin::Never && remember(&old) != RememberPin::Never {
-            // The user stopped remembering PINs: drop the ones held now.
-            wiring::forget_all(&self.policy);
+        {
+            // A shorter setting applies to the PINs held now too. Every
+            // time: after a failed save `old` is not what is in effect, and
+            // limiting never lengthens a PIN's time.
+            self.policy
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .limit_to(remember(&new));
         }
         if new.start_at_login != old.start_at_login {
             self.apply_start_at_login(new.start_at_login);
@@ -332,6 +337,7 @@ impl OvnpApp {
             }),
             open: t!("tray.open").into_owned(),
             pause: pause.into_owned(),
+            pause_enabled: self.gateway.is_some(),
             quit: t!("tray.quit").into_owned(),
         }
     }

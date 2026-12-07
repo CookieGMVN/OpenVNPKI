@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use ovnp_core::LogEntry;
@@ -33,6 +33,17 @@ fn read_entries(path: &Path) -> Result<Vec<LogEntry>, StoreError> {
     }
 }
 
+/// Whether `f` is empty or its last byte is a newline.
+fn ends_with_newline(f: &mut fs::File) -> std::io::Result<bool> {
+    if f.metadata()?.len() == 0 {
+        return Ok(true);
+    }
+    let mut last = [0u8];
+    f.seek(SeekFrom::End(-1))?;
+    f.read_exact(&mut last)?;
+    Ok(last[0] == b'\n')
+}
+
 impl RequestLog {
     pub fn open(path: &Path) -> Result<RequestLog, StoreError> {
         let all = read_entries(path)?;
@@ -50,8 +61,25 @@ impl RequestLog {
         if let Some(dir) = self.path.parent() {
             secure_dir(dir)?;
         }
-        let mut f = owner_only(OpenOptions::new().create(true).append(true)).open(&self.path)?;
+        let readable =
+            owner_only(OpenOptions::new().create(true).read(true).append(true)).open(&self.path);
+        let (mut f, ends_clean) = match readable {
+            Ok(mut f) => {
+                let clean = ends_with_newline(&mut f).unwrap_or(false);
+                (f, clean)
+            }
+            // Cannot read it: append anyway.
+            Err(_) => (
+                owner_only(OpenOptions::new().create(true).append(true)).open(&self.path)?,
+                false,
+            ),
+        };
         tighten_file(&f, &self.path);
+        if !ends_clean {
+            // Maybe a torn last line: start a new one, or this entry joins
+            // it and is lost with it. An extra empty line is skipped on read.
+            line.insert(0, b'\n');
+        }
         f.write_all(&line)?;
         self.entries.push_back(e.clone());
         while self.entries.len() > self.memory_entries {
@@ -235,6 +263,36 @@ mod tests {
         fs::write(&p, bytes).unwrap();
         let log = RequestLog::open(&p).unwrap();
         assert_eq!(log.recent(10).len(), 2);
+    }
+
+    #[test]
+    fn an_entry_after_a_torn_line_is_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("requests.jsonl");
+        let t = OffsetDateTime::UNIX_EPOCH;
+        let mut bytes = serde_json::to_vec(&entry(t)).unwrap();
+        bytes.extend_from_slice(b"\n{\"at\":\"1970-01-0");
+        fs::write(&p, bytes).unwrap();
+        let mut log = RequestLog::open(&p).unwrap();
+        log.append(&entry(t + Duration::days(1))).unwrap();
+        let reopened = RequestLog::open(&p).unwrap();
+        assert_eq!(reopened.recent(10).len(), 2, "the new entry survives");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_write_only_log_still_takes_entries() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("requests.jsonl");
+        let t = OffsetDateTime::UNIX_EPOCH;
+        let mut log = RequestLog::open(&p).unwrap();
+        log.append(&entry(t)).unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o200)).unwrap();
+        let appended = log.append(&entry(t + Duration::days(1)));
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o600)).unwrap();
+        appended.unwrap();
+        assert_eq!(RequestLog::open(&p).unwrap().recent(10).len(), 2);
     }
 
     fn keys_have_pin(v: &serde_json::Value) -> bool {
