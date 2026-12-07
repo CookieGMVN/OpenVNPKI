@@ -1,6 +1,9 @@
 //! Reading PDFs, refusing what OVNP cannot sign safely, and (later) PAdES updates.
 
+pub mod appearance;
 mod decode;
+pub mod font;
+pub mod geometry;
 mod inspect;
 mod objects;
 pub mod xref;
@@ -8,6 +11,8 @@ pub mod xref;
 #[cfg(any(test, feature = "testpdf"))]
 pub mod testpdf;
 
+pub use appearance::BoxText;
+pub use geometry::{Placement, ViewedBox};
 pub use inspect::{Inspected, inspect};
 
 /// Cap on any one decompressed object or xref stream while loading.
@@ -39,6 +44,8 @@ pub enum PdfError {
     Certified(u8),
     #[error("the PDF has too many pages or objects")]
     TooBig,
+    #[error("the signer text has a character the font lacks: {0:?}")]
+    UnsupportedChar(char),
     #[error("bad page box: {0}")]
     BadBox(&'static str),
     #[error("internal error: {0}")]
