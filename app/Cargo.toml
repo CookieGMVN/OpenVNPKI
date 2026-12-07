@@ -31,6 +31,7 @@ notify-rust.workspace = true
 objc2.workspace = true
 objc2-foundation = { workspace = true, features = ["std", "NSNotification", "NSDistributedNotificationCenter", "NSString", "NSObject"] }
 objc2-app-kit = { workspace = true, features = ["std", "NSWorkspace"] }
+winit.workspace = true
 
 [dev-dependencies]
 egui_kittest = { workspace = true, features = ["eframe"] }

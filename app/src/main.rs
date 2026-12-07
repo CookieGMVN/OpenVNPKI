@@ -29,6 +29,24 @@ fn config_dir() -> std::path::PathBuf {
     ovnp_store::default_config_dir()
 }
 
+/// Window options. On macOS OVNP runs as an accessory app: no Dock icon
+/// and no menu bar of its own; it lives in the tray (menu bar extra).
+fn native_options(viewport: egui::ViewportBuilder) -> eframe::NativeOptions {
+    #[allow(unused_mut)]
+    let mut options = eframe::NativeOptions {
+        viewport,
+        ..Default::default()
+    };
+    #[cfg(target_os = "macos")]
+    {
+        options.event_loop_builder = Some(Box::new(|builder| {
+            use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+            builder.with_activation_policy(ActivationPolicy::Accessory);
+        }));
+    }
+    options
+}
+
 fn main() -> eframe::Result {
     // Before any other thread exists (see `init_local_offset`).
     app::init_local_offset();
@@ -62,10 +80,7 @@ fn main() -> eframe::Result {
         Ok(icon) => viewport = viewport.with_icon(icon),
         Err(e) => eprintln!("ovnp: bad embedded icon: {e}"),
     }
-    let options = eframe::NativeOptions {
-        viewport,
-        ..Default::default()
-    };
+    let options = native_options(viewport);
     eframe::run_native(
         "OpenVNPKI",
         options,
@@ -158,5 +173,16 @@ mod tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod dock_tests {
+    /// OVNP lives in the menu bar: on macOS it starts as an accessory app,
+    /// so it has no Dock icon (the window still opens from the tray).
+    #[test]
+    fn macos_starts_without_dock_icon() {
+        let options = super::native_options(egui::ViewportBuilder::default());
+        assert!(options.event_loop_builder.is_some());
     }
 }
