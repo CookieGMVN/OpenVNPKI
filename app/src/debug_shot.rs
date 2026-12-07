@@ -4,9 +4,11 @@
 //! - `OVNP_SHOT_PAGE=tokens|requests|sites|settings`,
 //!   `OVNP_SHOT_THEME=light|dark`, `OVNP_SHOT_LANG=en|vi`,
 //!   `OVNP_SHOT_WAITING=n` (the nav badge);
-//! - `OVNP_SHOT_PROMPT=approval|wrong_pin|connect|banner` stages a fake
-//!   prompt (its reply goes nowhere; nothing can be signed through it);
-//!   `OVNP_SHOT_SUMMARY=text` replaces its document summary;
+//! - `OVNP_SHOT_PROMPT=approval|wrong_pin|connect|banner|invoice` stages a
+//!   fake prompt (its reply goes nowhere; nothing can be signed through it);
+//!   `invoice` is an XML e-invoice as `POST /v1/sign/xml` shows it, with what
+//!   OVNP read from it and, with `OVNP_SHOT_MISMATCH=1`, a seller warning;
+//!   `OVNP_SHOT_SUMMARY=text` replaces the document summary;
 //! - `OVNP_SHOT_PAUSED=1` pauses the gateway (the status bar says so);
 //! - `OVNP_SHOT_ADD_SITE=text` opens the Add site dialog with `text`;
 //! - `OVNP_SHOT_HIDE=1` closes the window (which hides it) after 10 frames;
@@ -20,7 +22,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use egui::{Theme, ViewportCommand};
 use ovnp_core::{
-    CertId, CertInfo, DigestAlg, DocumentMeta, KeyKind, PinState, SignRequest, TokenInfo,
+    CertId, CertInfo, DetailLabel, DetailRow, DetailWarning, DigestAlg, DocumentDetails,
+    DocumentKind, DocumentMeta, KeyKind, PinState, SignRequest, TokenInfo,
 };
 use ovnp_gateway::{ApprovalDecision, ApprovalRequest, ConnectRequest};
 use time::OffsetDateTime;
@@ -143,6 +146,19 @@ impl Shot {
         let (reply, rx) = oneshot::channel();
         self.held_approvals.push(rx);
         let wrong = kind == "wrong_pin";
+        let document = if kind == "invoice" {
+            invoice_document()
+        } else {
+            DocumentMeta {
+                name: "Hóa đơn GTGT #000185".into(),
+                kind: "xml".into(),
+                summary: Some(
+                    std::env::var("OVNP_SHOT_SUMMARY")
+                        .unwrap_or_else(|_| "CÔNG TY CP XYZ · 12.540.000 ₫".into()),
+                ),
+                details: None,
+            }
+        };
         let req = ApprovalRequest {
             id: 1,
             request: SignRequest {
@@ -154,15 +170,7 @@ impl Shot {
                     0x80, 0x90, 0xa0, 0xb0, 0xc0, 0xd0, 0xe0, 0xf0, 0x01, 0x02, 0x03, 0x04, 0x05,
                     0x06, 0x07, 0x0b, 0xe4, 0xc2, 0x1e,
                 ],
-                document: DocumentMeta {
-                    name: "Hóa đơn GTGT #000185".into(),
-                    kind: "xml".into(),
-                    summary: Some(
-                        std::env::var("OVNP_SHOT_SUMMARY")
-                            .unwrap_or_else(|_| "CÔNG TY CP XYZ · 12.540.000 ₫".into()),
-                    ),
-                    details: None,
-                },
+                document,
             },
             cert,
             token_serial: serial,
@@ -220,6 +228,39 @@ impl Shot {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
         ctx.request_repaint();
+    }
+}
+
+/// The sample invoice from `crates/xmldsig/tests/data`, as the gateway
+/// describes it after reading it.
+fn invoice_document() -> DocumentMeta {
+    let name = "Hóa đơn giá trị gia tăng 1C26TAA #185";
+    let row = |label, value: &str| DetailRow {
+        label,
+        value: value.into(),
+    };
+    let warnings = if std::env::var_os("OVNP_SHOT_MISMATCH").is_some() {
+        vec![DetailWarning::SellerTaxCodeMismatch {
+            invoice: "0109998887".into(),
+            certificate: Some("0101234567".into()),
+        }]
+    } else {
+        Vec::new()
+    };
+    DocumentMeta {
+        name: name.into(),
+        kind: "xml".into(),
+        summary: None,
+        details: Some(DocumentDetails {
+            kind: DocumentKind::EInvoice,
+            size_bytes: 1299,
+            rows: vec![
+                row(DetailLabel::Document, name),
+                row(DetailLabel::Buyer, "CÔNG TY CP XYZ"),
+                row(DetailLabel::Amount, "12.540.000 ₫"),
+            ],
+            warnings,
+        }),
     }
 }
 
