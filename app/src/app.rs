@@ -263,6 +263,7 @@ impl OvnpApp {
         let now = Instant::now();
         // Read before any raise below takes effect.
         let focused = window_focused(ctx);
+        self.poll_change_pin(ctx);
         if self.drain_events() {
             self.raise(ctx);
         }
@@ -525,28 +526,44 @@ impl OvnpApp {
         }
     }
 
+    /// Takes the token's answer to a running PIN change. From `tick`, so it
+    /// is handled also while the window is hidden.
+    fn poll_change_pin(&mut self, ctx: &egui::Context) {
+        let Some(state) = self.change_pin.as_mut() else {
+            return;
+        };
+        let Some(rx) = &state.waiting else {
+            return;
+        };
+        let result = match rx.try_recv() {
+            Ok(r) => r,
+            Err(std_mpsc::TryRecvError::Empty) => return,
+            // The thread ended without an answer: the call may have run.
+            Err(std_mpsc::TryRecvError::Disconnected) => Err(
+                ovnp_core::OvnpError::PinChangeUnclear("the PIN change stopped".into()),
+            ),
+        };
+        // Whatever happened, the token answered (or may have taken the new
+        // PIN before failing): a remembered PIN and the silent grants made
+        // under it must not outlive the change.
+        wiring::forget_token(&self.policy, &state.serial);
+        change_pin::forget_fields(ctx, &state.serial);
+        state.finish(result);
+    }
+
+    /// Closes the Change PIN dialog and drops what egui kept of its fields.
+    fn close_change_pin(&mut self, ctx: &egui::Context) {
+        if let Some(state) = self.change_pin.take() {
+            change_pin::forget_fields(ctx, &state.serial);
+        }
+    }
+
     /// The Change PIN dialog. Like Add site, hidden while a prompt is on
     /// screen; a running change still finishes.
     fn change_pin_ui(&mut self, ctx: &egui::Context, pal: &Palette, tokens: &[TokenInfo]) {
         let Some(state) = self.change_pin.as_mut() else {
             return;
         };
-        if let Some(rx) = &state.waiting {
-            let result = match rx.try_recv() {
-                Ok(r) => Some(r),
-                Err(std_mpsc::TryRecvError::Empty) => None,
-                Err(std_mpsc::TryRecvError::Disconnected) => Some(Err(
-                    ovnp_core::OvnpError::Pkcs11("the PIN change stopped".into()),
-                )),
-            };
-            if let Some(r) = result {
-                // Whatever happened, the token answered (or may have taken
-                // the new PIN before failing): a remembered PIN and the
-                // silent grants made under it must not outlive the change.
-                wiring::forget_token(&self.policy, &state.serial);
-                state.finish(r);
-            }
-        }
         if !(self.prompts.is_empty() || self.prompts.is_set_aside()) {
             return;
         }
@@ -581,9 +598,9 @@ impl OvnpApp {
                     Err(e) => state.finish(Err(ovnp_core::OvnpError::Pkcs11(e.to_string()))),
                 }
             }
-            Some(ChangePinResult::Cancel | ChangePinResult::Close) => self.change_pin = None,
+            Some(ChangePinResult::Cancel | ChangePinResult::Close) => self.close_change_pin(ctx),
             // Escape or a click outside, but never while the token works.
-            None if r.should_close() && !busy => self.change_pin = None,
+            None if r.should_close() && !busy => self.close_change_pin(ctx),
             None => {}
         }
     }

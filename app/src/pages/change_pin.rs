@@ -45,6 +45,9 @@ pub struct ChangePin {
     pub waiting: Option<Receiver<Result<(), OvnpError>>>,
     /// The PIN was changed; only OK is left.
     pub done: bool,
+    /// The token may or may not hold the new PIN; only OK is left, so the
+    /// old PIN is never sent again by mistake.
+    pub unclear: bool,
 }
 
 pub enum ChangePinResult {
@@ -67,6 +70,7 @@ impl ChangePin {
             error: None,
             waiting: None,
             done: false,
+            unclear: false,
         }
     }
 
@@ -86,14 +90,34 @@ impl ChangePin {
                 self.done = true;
             }
             Err(e) => {
-                // A wrong current PIN is retyped; the new one stays.
-                if e == OvnpError::PinIncorrect {
+                if matches!(e, OvnpError::PinChangeUnclear(_)) {
+                    self.current.clear();
+                    self.new.clear();
+                    self.again.clear();
+                    self.unclear = true;
+                } else if e == OvnpError::PinIncorrect {
+                    // A wrong current PIN is retyped; the new one stays.
                     self.current.clear();
                 }
                 self.error = Some(error_text(&e));
             }
         }
     }
+}
+
+/// The widget id of field `i` (current, new, again) for token `serial`.
+pub fn field_id(serial: &str, i: usize) -> egui::Id {
+    egui::Id::unique(("ovnp-change-pin", serial, i))
+}
+
+/// Drops egui's text-edit state (cursor, undo history, which holds copies
+/// of what was typed) for the three fields.
+pub fn forget_fields(ctx: &egui::Context, serial: &str) {
+    ctx.data_mut(|d| {
+        for i in 0..3 {
+            d.remove::<egui::text_edit::TextEditState>(field_id(serial, i));
+        }
+    });
 }
 
 /// The checks made before anything is sent, with the message to show.
@@ -106,6 +130,9 @@ pub fn check(current: &str, new: &str, again: &str) -> Result<(), String> {
     }
     if new == current {
         return Err(t!("change_pin.same").into_owned());
+    }
+    if !new.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(t!("change_pin.ascii").into_owned());
     }
     if !(PIN_MIN_CHARS..=PIN_MAX_CHARS).contains(&new.chars().count()) {
         return Err(t!("change_pin.length").into_owned());
@@ -121,6 +148,7 @@ pub fn error_text(e: &OvnpError) -> String {
         OvnpError::PinNotAccepted => t!("change_pin.not_accepted"),
         OvnpError::TokenRemoved | OvnpError::NoSuchCert => t!("change_pin.removed"),
         OvnpError::Unsupported(_) => t!("change_pin.unsupported"),
+        OvnpError::PinChangeUnclear(_) => t!("change_pin.unclear"),
         OvnpError::Pkcs11(_) => t!("change_pin.failed", error = e.to_string()),
     }
     .into_owned()
@@ -158,7 +186,7 @@ pub fn change_pin_modal(
                     ui.label(weak(ui, t!("change_pin.device")));
                     ui.label(&state.device);
                     ui.end_row();
-                    if pin != PinState::Ok && !state.done {
+                    if pin != PinState::Ok && !state.done && !state.unclear {
                         let (text, color) = pin_state_label(pin, pal);
                         ui.label(weak(ui, t!("tokens.pin")));
                         ui.label(RichText::new(text).color(color));
@@ -168,6 +196,11 @@ pub fn change_pin_modal(
             ui.add_space(6.0);
             if state.done {
                 ui.label(RichText::new(t!("change_pin.done")).color(pal.text));
+                return;
+            }
+            if state.unclear {
+                let text = t!("change_pin.unclear");
+                ui.add(egui::Label::new(RichText::new(text).color(pal.warn)).wrap());
                 return;
             }
             ui.add(egui::Label::new(note(ui, t!("change_pin.explain"))).wrap());
@@ -183,12 +216,13 @@ pub fn change_pin_modal(
                         (t!("change_pin.new"), &mut state.new),
                         (t!("change_pin.again"), &mut state.again),
                     ];
-                    for (label, value) in fields {
+                    for (i, (label, value)) in fields.into_iter().enumerate() {
                         let label = ui.label(weak(ui, label));
                         let edit = ui
                             .add_enabled(
                                 enabled,
                                 TextEdit::singleline(&mut **value)
+                                    .id(field_id(&state.serial, i))
                                     .password(true)
                                     .char_limit(PIN_MAX_CHARS)
                                     .font(fonts::mono(theme::NOTE))
@@ -209,7 +243,13 @@ pub fn change_pin_modal(
                         ui.end_row();
                     }
                 });
-            if let Some(err) = &state.error {
+            // A wrong PIN that used the last try locked the token.
+            let message = if locked {
+                Some(t!("change_pin.locked").into_owned())
+            } else {
+                state.error.clone()
+            };
+            if let Some(err) = message {
                 ui.add(
                     egui::Label::new(RichText::new(err).size(theme::NOTE).color(pal.risk)).wrap(),
                 );
@@ -231,7 +271,7 @@ pub fn change_pin_modal(
                     egui::Button::new(RichText::new(text).size(theme::BODY))
                         .min_size(egui::vec2(0.0, 28.0))
                 };
-                if state.done {
+                if state.done || state.unclear {
                     if ui.add(button(t!("change_pin.ok"))).clicked() {
                         result = Some(ChangePinResult::Close);
                     }
@@ -304,8 +344,17 @@ mod tests {
             check("1234", &long, &long),
             Err(t!("change_pin.length").into_owned())
         );
-        // Characters, not bytes: four Vietnamese letters are enough.
-        assert_eq!(check("1234", "ăâđê", "ăâđê"), Ok(()));
+        // The same accented letter can be different bytes on another
+        // machine or keyboard: only printable ASCII, and no spaces.
+        assert_eq!(
+            check("1234", "ăâđê", "ăâđê"),
+            Err(t!("change_pin.ascii").into_owned())
+        );
+        assert_eq!(
+            check("1234", "12 34", "12 34"),
+            Err(t!("change_pin.ascii").into_owned())
+        );
+        assert_eq!(check("1234", "Ab#9-x", "Ab#9-x"), Ok(()));
     }
 
     #[test]
@@ -354,6 +403,37 @@ mod tests {
         d.finish(Err(OvnpError::PinNotAccepted));
         assert_eq!(d.current.as_str(), "1234");
         assert_eq!(d.error.as_deref(), Some(&*t!("change_pin.not_accepted")));
+    }
+
+    #[test]
+    fn an_unclear_outcome_offers_only_close() {
+        let _l = crate::test_locale("en");
+        let mut d = dialog();
+        d.current.push_str("1234");
+        d.new.push_str("5678");
+        d.again.push_str("5678");
+        d.finish(Err(OvnpError::PinChangeUnclear("timeout".into())));
+        assert!(d.current.is_empty() && d.new.is_empty() && d.again.is_empty());
+        let mut h = harness(d, PinState::Ok);
+        assert!(h.query_by_label(&t!("change_pin.unclear")).is_some());
+        assert_eq!(h.query_all_by_role(Role::PasswordInput).count(), 0);
+        assert!(
+            h.query_by_role_and_label(Role::Button, &t!("change_pin.change"))
+                .is_none(),
+            "it cannot be sent again"
+        );
+        click(&mut h, &t!("change_pin.ok"));
+        assert!(matches!(h.state().2, Some(ChangePinResult::Close)));
+    }
+
+    #[test]
+    fn a_wrong_pin_that_locked_the_token_says_locked() {
+        let _l = crate::test_locale("en");
+        let mut d = dialog();
+        d.finish(Err(OvnpError::PinIncorrect));
+        let h = harness(d, PinState::Locked);
+        assert!(h.query_by_label(&t!("change_pin.locked")).is_some());
+        assert!(h.query_by_label(&t!("change_pin.wrong")).is_none());
     }
 
     #[test]

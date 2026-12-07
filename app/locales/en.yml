@@ -202,6 +202,8 @@ change_pin:
   mismatch: "The two new PINs are different."
   same: "The new PIN is the same as the current one."
   length: "The new PIN must be 4 to 64 characters."
+  ascii: "Use only digits, letters without accents and common symbols, with no spaces."
+  unclear: "OVNP cannot tell whether the token took the new PIN. The next time you sign, try the new PIN first. If it is refused, the old one is still in use. Each refused PIN uses a try."
   wrong: "The current PIN is wrong. Check it and try again."
   locked: "The PIN is locked. Ask your certificate provider to unlock it."
   not_accepted: "The token did not accept the new PIN. Try a different one."

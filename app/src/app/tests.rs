@@ -1029,3 +1029,51 @@ fn the_remembered_pin_is_forgotten_before_the_token_is_asked() {
         app.change_pin.as_ref().is_some_and(|d| d.done)
     });
 }
+
+fn no_field_state(f: &Fixture) -> bool {
+    let ctx = f.harness.ctx.clone();
+    (0..3).all(|i| {
+        egui::text_edit::TextEditState::load(&ctx, crate::pages::change_pin::field_id("S1", i))
+            .is_none()
+    })
+}
+
+fn type_current_pin(f: &mut Fixture, text: &str) {
+    let first = f
+        .harness
+        .query_all_by_role(egui::accesskit::Role::PasswordInput)
+        .next()
+        .unwrap();
+    first.focus();
+    f.harness.run_steps(1);
+    f.harness
+        .query_all_by_role(egui::accesskit::Role::PasswordInput)
+        .next()
+        .unwrap()
+        .type_text(text);
+    f.harness.run_steps(2);
+}
+
+#[test]
+fn typed_pins_leave_no_undo_history_behind() {
+    let _l = crate::test_locale("en");
+    let mut f = app();
+    f.harness.state_mut().pin_changer = Arc::new(|_: &str, _: &str, _: &str| Ok(()));
+    open_change_pin(&mut f, "", "5678");
+    type_current_pin(&mut f, "1234");
+    assert!(!no_field_state(&f), "egui keeps state while typing");
+    button(&f.harness, &t!("change_pin.change")).click();
+    run_until(&mut f, |app| {
+        app.change_pin.as_ref().is_some_and(|d| d.done)
+    });
+    f.harness.run_steps(2);
+    assert!(no_field_state(&f), "gone once the token answered");
+
+    // Cancel too.
+    open_change_pin(&mut f, "", "5678");
+    type_current_pin(&mut f, "1234");
+    button(&f.harness, &t!("common.cancel")).click();
+    f.harness.run_steps(3);
+    assert!(f.harness.state().change_pin.is_none());
+    assert!(no_field_state(&f));
+}
