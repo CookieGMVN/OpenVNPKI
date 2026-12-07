@@ -199,7 +199,7 @@ pub fn change_pin_modal(
                 return;
             }
             if state.unclear {
-                // Set by `finish`, with the driver's answer in it.
+                // Set by `finish`, with the details in it.
                 let text = state.error.clone().unwrap_or_default();
                 ui.add(egui::Label::new(RichText::new(text).color(pal.warn)).wrap());
                 return;
@@ -379,7 +379,8 @@ mod tests {
         assert!(other.contains("CKR_DEVICE_ERROR"), "{other}");
     }
 
-    /// The driver's answer is the only clue to why a change went wrong.
+    /// The details (the driver's answer, or a timeout) are the only clue
+    /// to why a change went wrong.
     #[test]
     fn an_unclear_change_shows_the_drivers_answer() {
         for lang in ["en", "vi"] {

@@ -171,11 +171,7 @@ impl TokenHandle {
                 reply,
             })
             .map_err(|_| worker_gone())?;
-        // Once sent, a missing answer leaves the outcome unknown.
-        wait(&rx).map_err(|e| match e {
-            OvnpError::Pkcs11(m) => OvnpError::PinChangeUnclear(m),
-            other => other,
-        })
+        pin_change_reply(rx.recv_timeout(REPLY_TIMEOUT))
     }
 
     /// A new event stream; each call gets its own receiver.
@@ -200,6 +196,22 @@ fn wait<T>(rx: &Receiver<Result<T, OvnpError>>) -> Result<T, OvnpError> {
         Ok(r) => r,
         Err(RecvTimeoutError::Timeout) => Err(OvnpError::Pkcs11("timeout".into())),
         Err(RecvTimeoutError::Disconnected) => Err(worker_gone()),
+    }
+}
+
+/// The worker's answer to a PIN change. Once the request is sent, only a
+/// missing answer leaves the outcome unknown: the worker itself reports an
+/// unclear `C_SetPIN` as such, and its other failures come before the PIN
+/// is sent.
+fn pin_change_reply(
+    answer: Result<Result<(), OvnpError>, RecvTimeoutError>,
+) -> Result<(), OvnpError> {
+    match answer {
+        Ok(r) => r,
+        Err(RecvTimeoutError::Timeout) => Err(OvnpError::PinChangeUnclear("timeout".into())),
+        Err(RecvTimeoutError::Disconnected) => {
+            Err(OvnpError::PinChangeUnclear("token worker stopped".into()))
+        }
     }
 }
 
@@ -850,6 +862,27 @@ mod pin_change_tests {
         assert!(matches!(
             pin_change_allowed("S1", &read_only, 6),
             Err(OvnpError::Unsupported(_))
+        ));
+    }
+
+    /// Only a missing answer leaves the outcome unknown. The worker's own
+    /// failures before `C_SetPIN` (token info, opening the session) mean
+    /// the PIN was not sent, so the dialog must not say "try the new PIN".
+    #[test]
+    fn only_a_missing_answer_makes_a_pin_change_unclear() {
+        let before_send = OvnpError::Pkcs11("CKR_DEVICE_ERROR".into());
+        assert_eq!(
+            pin_change_reply(Ok(Err(before_send.clone()))),
+            Err(before_send)
+        );
+        assert_eq!(pin_change_reply(Ok(Ok(()))), Ok(()));
+        assert!(matches!(
+            pin_change_reply(Err(RecvTimeoutError::Timeout)),
+            Err(OvnpError::PinChangeUnclear(_))
+        ));
+        assert!(matches!(
+            pin_change_reply(Err(RecvTimeoutError::Disconnected)),
+            Err(OvnpError::PinChangeUnclear(_))
         ));
     }
 

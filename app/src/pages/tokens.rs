@@ -542,6 +542,21 @@ mod tests {
     }
 
     #[test]
+    fn a_disabled_change_pin_says_why() {
+        use egui_kittest::kittest::Queryable;
+        let _l = crate::test_locale("en");
+        let mut h = harness(TokenInfo {
+            write_protected: true,
+            ..token(PinState::Ok)
+        });
+        h.get_by_role_and_label(Role::Button, &t!("tokens.change_pin"))
+            .hover();
+        h.run_steps(30);
+        assert!(h.query_by_label(&t!("change_pin.unsupported")).is_some());
+        assert!(h.query_by_label(&t!("change_pin.locked_hint")).is_none());
+    }
+
+    #[test]
     fn warnings_from_expiry_and_pin_flags() {
         let _l = crate::test_locale("en");
         let c = crate::approval::tests::cert();
