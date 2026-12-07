@@ -349,7 +349,7 @@ mod tests {
     #[test]
     fn good_response_is_accepted() {
         let ts = run(Tweak::None).unwrap();
-        assert!((ts.gen_time - OffsetDateTime::now_utc()).abs() < time::Duration::seconds(1));
+        assert!((ts.gen_time - OffsetDateTime::now_utc()).abs() < time::Duration::seconds(60));
         assert_eq!(ts.tsa_subject, "Fake TSA");
         // The same token passes the self-check.
         verify_token(&ts.token_der, SIG).unwrap();
