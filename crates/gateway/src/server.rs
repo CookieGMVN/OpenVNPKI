@@ -65,7 +65,13 @@ pub(crate) struct App {
     pub(crate) blocked_log: Arc<Mutex<BlockedLog>>,
     /// A request body must arrive in full within this time.
     pub(crate) body_read_timeout: Duration,
+    /// Bounds how many XML documents are read at once, so parallel large
+    /// requests cannot take every core and a lot of memory.
+    pub(crate) xml_readers: Arc<Semaphore>,
 }
+
+/// Documents read at the same time by `POST /v1/sign/xml`.
+const XML_READERS: usize = 2;
 
 impl App {
     pub(crate) fn new(
@@ -82,6 +88,7 @@ impl App {
             stopping,
             blocked_log: Arc::new(Mutex::new(BlockedLog::default())),
             body_read_timeout,
+            xml_readers: Arc::new(Semaphore::new(XML_READERS)),
         }
     }
 

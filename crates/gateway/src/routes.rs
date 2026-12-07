@@ -1,5 +1,6 @@
 //! The `/v1` endpoints and the approval-and-sign flow.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::body::Bytes;
@@ -337,7 +338,7 @@ async fn sign(
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
-    match run_sign(&app, &req, Ok).await {
+    match run_sign(&app, &req, |r| std::future::ready(Ok(r))).await {
         Ok(r) => Json(SignJson::from(r)).into_response(),
         Err(e) => e.into_response(),
     }
@@ -346,11 +347,15 @@ async fn sign(
 /// Runs the approval-and-sign flow for `req` under the sign lock. `post`
 /// turns the token's result into the response value; when it fails, the
 /// request fails and that is the outcome logged.
-async fn run_sign<T>(
+async fn run_sign<T, Fut>(
     app: &App,
     req: &SignRequest,
-    post: impl Fn(SignResult) -> Result<T, OvnpError>,
-) -> Result<T, ApiError> {
+    post: impl Fn(SignResult) -> Fut + Send + Sync,
+) -> Result<T, ApiError>
+where
+    Fut: Future<Output = Result<T, OvnpError>> + Send,
+    T: Send,
+{
     // From here on exactly one outcome is logged: by `finish`, or as
     // Cancelled by the guard's drop if the client goes away first.
     let mut outcome = OutcomeGuard {
@@ -418,13 +423,21 @@ async fn sign_xml_flow(app: &App, body: &[u8], origin: String) -> Result<XmlJson
         return Err(ApiError::NO_SUCH_CERTIFICATE);
     };
     // The heavy part (parsing and canonicalizing a large document) runs off
-    // the async threads.
+    // the async threads, a few documents at a time.
+    let reading = app
+        .xml_readers
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|_| ApiError::INTERNAL)?;
     let prepared = tokio::task::spawn_blocking(move || {
+        let _reading = reading;
         ovnp_xmldsig::einvoice::prepare(&xml, &cert, OffsetDateTime::now_utc())
     })
     .await
     .map_err(|_| ApiError::INTERNAL)?
     .map_err(|_| ApiError::BAD_DOCUMENT)?;
+    let prepared = Arc::new(prepared);
     let req = SignRequest {
         origin,
         cert_id,
@@ -437,14 +450,26 @@ async fn sign_xml_flow(app: &App, body: &[u8], origin: String) -> Result<XmlJson
             details: Some(prepared.details.clone()),
         },
     };
+    // The self-check re-parses the whole document, so it runs off the
+    // async threads too.
     run_sign(app, &req, |r| {
-        let xml = prepared.finish(&r.signature).map_err(|_| {
-            OvnpError::Pkcs11("the token's signature did not verify against the certificate".into())
-        })?;
-        Ok(XmlJson {
-            xml: B64.encode(xml),
-            certificate: B64.encode(&r.certificate_der),
-        })
+        let prepared = Arc::clone(&prepared);
+        async move {
+            let unverified = || {
+                OvnpError::Pkcs11(
+                    "the token's signature did not verify against the certificate".into(),
+                )
+            };
+            let signature = r.signature.clone();
+            let xml = tokio::task::spawn_blocking(move || prepared.finish(&signature))
+                .await
+                .map_err(|_| unverified())?
+                .map_err(|_| unverified())?;
+            Ok(XmlJson {
+                xml: B64.encode(xml),
+                certificate: B64.encode(&r.certificate_der),
+            })
+        }
     })
     .await
 }
@@ -548,12 +573,16 @@ async fn fresh_pin_state(
 
 /// The approval-and-sign sequence. Runs under `sign_lock`. `post` runs on
 /// the token's result before the outcome is logged.
-async fn sign_flow<T>(
+async fn sign_flow<T, Fut>(
     app: &App,
     req: &SignRequest,
     outcome: &mut OutcomeGuard,
-    post: impl Fn(SignResult) -> Result<T, OvnpError>,
-) -> Result<T, ApiError> {
+    post: impl Fn(SignResult) -> Fut + Send + Sync,
+) -> Result<T, ApiError>
+where
+    Fut: Future<Output = Result<T, OvnpError>> + Send,
+    T: Send,
+{
     let Some((token, cert)) = find_cert(app, &req.cert_id).await? else {
         return Err(outcome.fail(OvnpError::NoSuchCert));
     };
@@ -591,7 +620,11 @@ async fn sign_flow<T>(
         // SilentSigned before signing. A closed channel (no UI) means no
         // silent sign; the dialog path below then ends as cancelled.
         if let Ok(permit) = app.state.events.reserve().await {
-            match sign_with(app, req, pin).await.and_then(&post) {
+            let signed = match sign_with(app, req, pin).await {
+                Ok(r) => post(r).await,
+                Err(e) => Err(e),
+            };
+            match signed {
                 Ok(r) => {
                     permit.send(GatewayEvent::SilentSigned {
                         origin: req.origin.clone(),
@@ -685,18 +718,19 @@ async fn sign_flow<T>(
         match sign_with(app, req, pin.clone()).await {
             Ok(r) => {
                 // The PIN was right whatever `post` says, so it is kept.
-                let mode = *app.state.remember_mode.read().expect("remember lock");
-                let mut policy = app.state.policy.lock().expect("policy lock");
-                // A remembered PIN keeps its original expiry: using it does
-                // not extend the time it is held.
-                if typed && remember && mode != RememberPin::Never {
-                    policy.remember_pin(&serial, pin, mode);
+                {
+                    let mode = *app.state.remember_mode.read().expect("remember lock");
+                    let mut policy = app.state.policy.lock().expect("policy lock");
+                    // A remembered PIN keeps its original expiry: using it
+                    // does not extend the time it is held.
+                    if typed && remember && mode != RememberPin::Never {
+                        policy.remember_pin(&serial, pin, mode);
+                    }
+                    if silent_10min {
+                        policy.grant_silent(&req.origin, &cert.id);
+                    }
                 }
-                if silent_10min {
-                    policy.grant_silent(&req.origin, &cert.id);
-                }
-                drop(policy);
-                return match post(r) {
+                return match post(r).await {
                     Ok(t) => {
                         outcome.finish(Outcome::Signed);
                         Ok(t)

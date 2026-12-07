@@ -242,6 +242,18 @@ async fn refuses_bad_requests_before_asking() {
         ),
         (body("vn-tax-return", INVOICE), "unknown_profile"),
         (body("vn-einvoice", "<TDiep/>"), "bad_document"),
+        // Deep enough to overflow a blocking thread's stack if it were
+        // canonicalized, which would abort the whole app.
+        (
+            body(
+                "vn-einvoice",
+                &INVOICE.replace(
+                    "<PBan>",
+                    &format!("{}{}<PBan>", "<a>".repeat(50_000), "</a>".repeat(50_000)),
+                ),
+            ),
+            "bad_document",
+        ),
         (
             json!({ "certId": cert_id().0, "profile": "vn-einvoice", "xml": B64.encode([0xff, 0xfe]) }),
             "bad_document",
