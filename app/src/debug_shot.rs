@@ -161,6 +161,7 @@ impl Shot {
                         .unwrap_or_else(|_| "CÔNG TY CP XYZ · 12.540.000 ₫".into()),
                 ),
                 details: None,
+                preview: None,
             }
         };
         let req = ApprovalRequest {
@@ -265,6 +266,7 @@ fn invoice_document() -> DocumentMeta {
             ],
             warnings,
         }),
+        preview: None,
     }
 }
 

@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
@@ -91,6 +92,10 @@ pub struct DocumentMeta {
     /// that the dialog shows.
     #[serde(default)]
     pub details: Option<DocumentDetails>,
+    /// The document's bytes for "Open in Preview" (PDF only; `None` for every
+    /// other request). Never serialized.
+    #[serde(skip)]
+    pub preview: Option<Arc<[u8]>>,
 }
 
 /// Values OVNP read from a document it parsed, for the approval dialog.
@@ -107,6 +112,8 @@ pub struct DocumentDetails {
 pub enum DocumentKind {
     /// An e-invoice in the General Department of Taxation format.
     EInvoice,
+    /// A PDF document (PAdES signature).
+    Pdf,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,10 +127,32 @@ pub enum DetailLabel {
     Document,
     Buyer,
     Amount,
+    /// PDF file name. Value: the file name as text.
+    FileName,
+    /// PDF title. Value: the title as text.
+    Title,
+    /// PDF page count and version. Value: `"{n}|{version}"`, e.g. `"12|1.7"`
+    /// (the size comes from `DocumentDetails::size_bytes`).
+    Pages,
+    /// Where the signature box goes. Value: `"{page}|{region-key}"`, with
+    /// region keys `top-left`, `top`, `top-right`, `left`, `center`, `right`,
+    /// `bottom-left`, `bottom`, `bottom-right`.
+    Appearance,
+    /// Timestamp authority requested by the site. Value: the TSA host; the
+    /// empty string means no timestamp.
+    Timestamp,
+    /// Timestamp authority used by default. Value: the default TSA host.
+    TimestampDefault,
+    /// SHA-256 of the document. Value: 64 uppercase hex digits.
+    Sha256,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DetailWarning {
+    /// The PDF already carries signatures; this one is added to them.
+    AlreadySigned { count: u32 },
+    /// The signature box covers an existing signature's box.
+    BoxOverlapsSignature,
     /// The seller's tax code in the invoice is not the one in the signing
     /// certificate (`None`: the certificate carries no tax code).
     SellerTaxCodeMismatch {
@@ -231,5 +260,20 @@ mod tests {
         let back: CertInfo = serde_json::from_str(&s).unwrap();
         assert_eq!(back.not_after, c.not_after);
         assert_eq!(back.id, c.id);
+    }
+
+    #[test]
+    fn preview_is_never_serialized() {
+        let meta = DocumentMeta {
+            name: "a.pdf".into(),
+            kind: "pdf".into(),
+            summary: None,
+            details: None,
+            preview: Some(std::sync::Arc::from(&b"%PDF-1.7"[..])),
+        };
+        let s = serde_json::to_string(&meta).unwrap();
+        assert!(!s.contains("preview"), "{s}");
+        let back: DocumentMeta = serde_json::from_str(&s).unwrap();
+        assert_eq!(back.preview, None);
     }
 }

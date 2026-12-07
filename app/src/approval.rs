@@ -677,6 +677,14 @@ fn detail_label(label: DetailLabel) -> String {
         DetailLabel::Document => t!("sign.document"),
         DetailLabel::Buyer => t!("sign.buyer"),
         DetailLabel::Amount => t!("sign.amount"),
+        // Placeholder until the PDF dialog (Task 10).
+        DetailLabel::FileName
+        | DetailLabel::Title
+        | DetailLabel::Pages
+        | DetailLabel::Appearance
+        | DetailLabel::Timestamp
+        | DetailLabel::TimestampDefault
+        | DetailLabel::Sha256 => t!("sign.document"),
     }
     .into_owned()
 }
@@ -695,11 +703,16 @@ fn document_format(d: &DocumentDetails) -> String {
     };
     match d.kind {
         DocumentKind::EInvoice => t!("sign.format_xml", size = size).into_owned(),
+        // Placeholder until the PDF dialog (Task 10).
+        DocumentKind::Pdf => format!("PDF, {size}"),
     }
 }
 
 fn warning_text(w: &DetailWarning) -> String {
     match w {
+        // Placeholders until the PDF dialog (Task 10).
+        DetailWarning::AlreadySigned { count } => format!("Already signed ({count})"),
+        DetailWarning::BoxOverlapsSignature => "Box overlaps a signature".to_owned(),
         DetailWarning::SellerTaxCodeMismatch {
             invoice,
             certificate,
@@ -1126,6 +1139,7 @@ pub mod tests {
                     kind: "xml".into(),
                     summary: None,
                     details: None,
+                    preview: None,
                 },
             },
             cert: cert(),

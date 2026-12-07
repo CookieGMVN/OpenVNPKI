@@ -316,6 +316,7 @@ fn parse_sign(body: &[u8], origin: String) -> Result<SignRequest, ApiError> {
             kind: b.document.kind,
             summary: b.document.summary,
             details: None,
+            preview: None,
         },
     })
 }
@@ -448,6 +449,7 @@ async fn sign_xml_flow(app: &App, body: &[u8], origin: String) -> Result<XmlJson
             kind: "xml".into(),
             summary: None,
             details: Some(prepared.details.clone()),
+            preview: None,
         },
     };
     // The self-check re-parses the whole document, so it runs off the
