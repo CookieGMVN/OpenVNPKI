@@ -546,4 +546,27 @@ mod tests {
         };
         assert_eq!(inspect(&bad).err(), Some(PdfError::Unreadable));
     }
+
+    #[test]
+    fn objstm_member_count_is_budgeted() {
+        let t = std::time::Instant::now();
+        assert_eq!(
+            inspect(&testpdf::objstm_declaring("600000")).err(),
+            Some(PdfError::TooBig)
+        );
+        assert_eq!(
+            inspect(&testpdf::objstm_declaring("+5")).err(),
+            Some(PdfError::BrokenXref)
+        );
+        assert_eq!(
+            inspect(&testpdf::objstm_declaring("1.5")).err(),
+            Some(PdfError::BrokenXref)
+        );
+        assert!(t.elapsed().as_secs() < 5);
+        // A small one passes the budget (lopdf may still reject the tiny stream).
+        assert_ne!(
+            inspect(&testpdf::objstm_declaring("1")).err(),
+            Some(PdfError::TooBig)
+        );
+    }
 }

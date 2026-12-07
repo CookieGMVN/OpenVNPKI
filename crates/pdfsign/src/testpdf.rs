@@ -352,3 +352,13 @@ pub fn xref_stream_with(w: &str, index: &str) -> Vec<u8> {
     out.extend_from_slice(format!("\nendstream\nendobj\nstartxref\n{off}\n%%EOF\n").as_bytes());
     out
 }
+
+/// A file with an object stream that declares `n` members (the stream is tiny).
+pub fn objstm_declaring(n: &str) -> Vec<u8> {
+    let mut o = Opts::pages(1);
+    o.extra_objects.push(
+        format!("<< /Type /ObjStm /N {n} /First 4 /Length 4 >>\nstream\n0 0 \nendstream")
+            .into_bytes(),
+    );
+    build(&o, Layout::Table)
+}

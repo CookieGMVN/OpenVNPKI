@@ -405,9 +405,55 @@ pub(crate) fn scan(pdf: &[u8]) -> Result<Scan, PdfError> {
             todo.push((x, true));
         }
     }
+    count_objstm_members(pdf, &mut budget)?;
     Ok(Scan {
         kind: kind.ok_or(PdfError::BrokenXref)?,
         startxref,
         encrypted,
     })
+}
+
+/// Sums `/N` of every `/Type /ObjStm` object in the file into `budget`.
+///
+/// lopdf parses all members of an object stream and keeps ones no xref entry
+/// lists, so every `N G obj` counts, not only the listed ones. A dictionary that
+/// cannot be parsed, or an object stream without a plain `/N`, is refused.
+fn count_objstm_members(pdf: &[u8], budget: &mut u64) -> Result<(), PdfError> {
+    let mut from = 0;
+    while let Some(p) = pdf[from..].windows(3).position(|w| w == b"obj") {
+        let p = from + p;
+        from = p + 3;
+        if p == 0 || !is_ws(pdf[p - 1]) || pdf.get(p + 3).is_some_and(|b| !is_delim(*b)) {
+            continue;
+        }
+        // Back over `N G `.
+        let mut i = p;
+        let mut ok = true;
+        for _ in 0..2 {
+            while i > 0 && is_ws(pdf[i - 1]) {
+                i -= 1;
+            }
+            let end = i;
+            while i > 0 && pdf[i - 1].is_ascii_digit() {
+                i -= 1;
+            }
+            if i == end {
+                ok = false;
+                break;
+            }
+        }
+        if !ok {
+            continue;
+        }
+        let at = skip_ws_comments(pdf, p + 3);
+        if !pdf[at..].starts_with(b"<<") {
+            continue;
+        }
+        let (d, _) = parse_dict_at(pdf, at, 0).ok_or(PdfError::BrokenXref)?;
+        if get(&d, b"Type") == Some(&Val::Name(b"ObjStm".to_vec())) {
+            let n = plain_uint(&d, b"N")?.ok_or(PdfError::BrokenXref)?;
+            *budget = budget.checked_sub(n).ok_or(PdfError::TooBig)?;
+        }
+    }
+    Ok(())
 }
