@@ -107,6 +107,15 @@ fn amounts_in_other_currencies_keep_their_code_and_decimals() {
 }
 
 #[test]
+fn line_breaks_in_shown_values_become_spaces() {
+    let xml = INVOICE.replace("CÔNG TY CP XYZ", "CÔNG TY CP\n      XYZ");
+    assert_eq!(
+        value(&prepared(&xml).unwrap(), DetailLabel::Buyer),
+        "CÔNG TY CP XYZ"
+    );
+}
+
+#[test]
 fn buyer_falls_back_to_the_person_named() {
     let xml = INVOICE.replace(
         "<Ten>CÔNG TY CP XYZ</Ten>",
@@ -272,6 +281,49 @@ fn refuses_documents_it_cannot_show_or_sign_safely() {
         (
             &INVOICE.replace("<HDon>", "<HDon xmlns=\"urn:x\">"),
             "not an e-invoice",
+        ),
+        // What the dialog shows must be all of what is signed.
+        (
+            &INVOICE.replace("<TgTTTBSo>12540000", "<TgTTTBSo>12<!-- -->540000"),
+            "TgTTTBSo",
+        ),
+        (
+            &INVOICE.replace("<TgTTTBSo>12540000", "<TgTTTBSo><b>12540000</b>"),
+            "TgTTTBSo",
+        ),
+        (
+            &INVOICE.replace("</TgTTTBSo>", "</TgTTTBSo><TgTTTBSo>1</TgTTTBSo>"),
+            "more than one TgTTTBSo",
+        ),
+        (
+            &INVOICE.replace(
+                "</TgTTTBSo>",
+                "</TgTTTBSo><x:TgTTTBSo xmlns:x=\"urn:x\">1</x:TgTTTBSo>",
+            ),
+            "more than one TgTTTBSo",
+        ),
+        (
+            &INVOICE.replace("</NMua>", "</NMua><NMua><Ten>Khác</Ten></NMua>"),
+            "more than one NMua",
+        ),
+        (
+            &INVOICE.replace("</TTChung>", "</TTChung><TTChung/>"),
+            "more than one TTChung",
+        ),
+        (
+            &INVOICE.replace(
+                "</DLHDon>",
+                "</DLHDon><x:DLHDon xmlns:x=\"urn:x\" Id=\"y\"/>",
+            ),
+            "more than one DLHDon",
+        ),
+        (
+            &INVOICE.replace("CÔNG TY CP XYZ", "CÔNG TY CP \u{202e}ZYX"),
+            "control",
+        ),
+        (
+            &INVOICE.replace("CÔNG TY CP XYZ", "CÔNG TY\u{200b} CP XYZ"),
+            "control",
         ),
     ];
     for (xml, why) in cases {

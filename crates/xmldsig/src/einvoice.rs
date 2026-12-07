@@ -87,7 +87,7 @@ pub fn prepare(
         }
     }
     let splice = seller_slot(xml, root)?;
-    let (name, details) = read_invoice(data, cert, xml.len());
+    let (name, details) = read_invoice(data, cert, xml.len())?;
 
     let (_, x509) = x509_parser::parse_x509_certificate(&cert.der)
         .map_err(|_| refused("the certificate cannot be read"))?;
@@ -164,18 +164,27 @@ fn is_plain(n: Node<'_, '_>, name: &str) -> bool {
     n.is_element() && n.tag_name().namespace().is_none() && n.tag_name().name() == name
 }
 
-/// The single child element `name` of `n`, if any.
+/// The single child element `name` of `n`, if any. Children are counted by
+/// local name, so a namespaced twin that another reader might pick is not
+/// silently ignored.
 fn only_child<'a, 'i>(
     n: Node<'a, 'i>,
     name: &str,
     too_many: &str,
 ) -> Result<Option<Node<'a, 'i>>, XmlError> {
-    let mut found = n.children().filter(|c| is_plain(*c, name));
+    let mut found = n
+        .children()
+        .filter(|c| c.is_element() && c.tag_name().name() == name);
     let first = found.next();
     if found.next().is_some() {
         return Err(refused(too_many));
     }
-    Ok(first)
+    match first {
+        Some(c) if c.tag_name().namespace().is_some() => {
+            Err(refused(format!("{name} is in an unexpected namespace")))
+        }
+        other => Ok(other),
+    }
 }
 
 fn plain_id(id: &str) -> bool {
@@ -435,30 +444,70 @@ fn escape_dn_value(v: &str) -> String {
     out
 }
 
-/// Trimmed, non-empty text of the element at `path` under `n`.
-fn text_at(n: Node<'_, '_>, path: &[&str]) -> Option<String> {
+/// The text of the element at `path` under `n`, as the dialog shows it, or
+/// `None` when the element is missing or empty.
+///
+/// What is shown must be all of what is signed, and not open to another
+/// reading: each step must name a single element (counted by local name,
+/// so a namespaced twin is not ignored), the leaf must hold plain text
+/// only, and characters that could hide or reorder text are refused.
+/// Runs of whitespace are shown as one space.
+fn field(n: Node<'_, '_>, path: &[&str]) -> Result<Option<String>, XmlError> {
     let mut cur = n;
     for name in path {
-        cur = cur.children().find(|c| is_plain(*c, name))?;
+        let mut found = cur
+            .children()
+            .filter(|c| c.is_element() && c.tag_name().name() == *name);
+        let Some(next) = found.next() else {
+            return Ok(None);
+        };
+        if found.next().is_some() {
+            return Err(refused(format!("more than one {name} element")));
+        }
+        if next.tag_name().namespace().is_some() {
+            return Err(refused(format!("{name} is in an unexpected namespace")));
+        }
+        cur = next;
     }
-    cur.text()
-        .map(str::trim)
-        .filter(|t| !t.is_empty())
-        .map(str::to_owned)
+    let name = path.last().copied().unwrap_or_default();
+    if cur.children().any(|c| !c.is_text()) {
+        return Err(refused(format!("{name} must hold plain text only")));
+    }
+    let text: String = cur.children().filter_map(|c| c.text()).collect();
+    if text.chars().any(hides_text) {
+        return Err(refused(format!(
+            "{name} contains invisible or direction control characters"
+        )));
+    }
+    let shown = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    Ok(Some(shown).filter(|t| !t.is_empty()))
+}
+
+/// Control characters (other than whitespace), zero-width characters and
+/// bidirectional controls.
+fn hides_text(c: char) -> bool {
+    (c.is_control() && !c.is_whitespace())
+        || matches!(c,
+            '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
 }
 
 /// The dialog's view of the invoice, all read from `DLHDon`.
-fn read_invoice(data: Node<'_, '_>, cert: &CertInfo, size: usize) -> (String, DocumentDetails) {
-    let common = |name: &str| text_at(data, &["TTChung", name]);
+fn read_invoice(
+    data: Node<'_, '_>,
+    cert: &CertInfo,
+    size: usize,
+) -> Result<(String, DocumentDetails), XmlError> {
+    let common = |name: &str| field(data, &["TTChung", name]);
     let series = format!(
         "{}{}",
-        common("KHMSHDon").unwrap_or_default(),
-        common("KHHDon").unwrap_or_default()
+        common("KHMSHDon")?.unwrap_or_default(),
+        common("KHHDon")?.unwrap_or_default()
     );
     let name_parts: Vec<String> = [
-        common("THDon"),
+        common("THDon")?,
         Some(series).filter(|s| !s.is_empty()),
-        common("SHDon").map(|n| format!("#{n}")),
+        common("SHDon")?.map(|n| format!("#{n}")),
     ]
     .into_iter()
     .flatten()
@@ -468,16 +517,17 @@ fn read_invoice(data: Node<'_, '_>, cert: &CertInfo, size: usize) -> (String, Do
     } else {
         name_parts.join(" ")
     };
-    let buyer = text_at(data, &["NDHDon", "NMua", "Ten"])
-        .or_else(|| text_at(data, &["NDHDon", "NMua", "HVTNMHang"]))
-        .unwrap_or_else(|| "—".to_owned());
-    let currency = common("DVTTe").unwrap_or_else(|| "VND".to_owned());
-    let amount = text_at(data, &["NDHDon", "TToan", "TgTTTBSo"])
+    let buyer = match field(data, &["NDHDon", "NMua", "Ten"])? {
+        Some(b) => b,
+        None => field(data, &["NDHDon", "NMua", "HVTNMHang"])?.unwrap_or_else(|| "—".to_owned()),
+    };
+    let currency = common("DVTTe")?.unwrap_or_else(|| "VND".to_owned());
+    let amount = field(data, &["NDHDon", "TToan", "TgTTTBSo"])?
         .map(|a| format_amount(&a, &currency))
         .unwrap_or_else(|| "—".to_owned());
 
     let mut warnings = Vec::new();
-    if let Some(seller) = text_at(data, &["NDHDon", "NBan", "MST"])
+    if let Some(seller) = field(data, &["NDHDon", "NBan", "MST"])?
         && cert.tax_code.as_deref() != Some(seller.as_str())
     {
         warnings.push(DetailWarning::SellerTaxCodeMismatch {
@@ -499,7 +549,7 @@ fn read_invoice(data: Node<'_, '_>, cert: &CertInfo, size: usize) -> (String, Do
         ],
         warnings,
     };
-    (name, details)
+    Ok((name, details))
 }
 
 /// `12540000` VND → `12.540.000 ₫`; `1234.50` USD → `1.234,50 USD`, the
