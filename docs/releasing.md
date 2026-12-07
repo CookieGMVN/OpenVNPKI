@@ -48,7 +48,7 @@ Add these to the `release` environment:
 
 `WINDOWS_RELEASE` is different: set it as a **repository** variable (Settings → Secrets and variables → Actions → Variables), not an environment one, because GitHub decides whether to run the Windows job before it opens the environment. Leave it unset until Windows builds; then set it to `true`.
 
-The macOS job refuses to sign unless `MACOS_SIGN_IDENTITY` starts with `Developer ID Application: StickUpz LLC (`, and it fails if Gatekeeper does not report a notarized StickUpz LLC app. The Windows job fails unless the signature is valid and its subject includes `O=StickUpz LLC`.
+The macOS job refuses to sign unless `MACOS_SIGN_IDENTITY` starts with `Developer ID Application: StickUpz LLC (`, and it fails if Gatekeeper does not report a notarized StickUpz LLC app. The Windows job fails unless the signature is valid and its subject includes `O=StickUpz LLC`. On Windows the build runs in a job with no access to Azure; a separate job that runs nothing from the repository downloads the built `.exe` and signs it, so a dependency's build script cannot get an Azure token.
 
 ## Making a release
 

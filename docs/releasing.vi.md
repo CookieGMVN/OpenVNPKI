@@ -50,7 +50,7 @@ Thêm các mục sau vào environment `release`:
 
 `WINDOWS_RELEASE` thì khác: đặt nó là biến của **repository** (Settings → Secrets and variables → Actions → Variables), không phải của environment, vì GitHub quyết định có chạy job Windows hay không trước khi mở environment. Để trống cho đến khi dựng được trên Windows; khi đó đặt thành `true`.
 
-Job macOS từ chối ký nếu `MACOS_SIGN_IDENTITY` không bắt đầu bằng `Developer ID Application: StickUpz LLC (`, và báo lỗi nếu Gatekeeper không xác nhận đây là ứng dụng của StickUpz LLC đã được công chứng. Job Windows báo lỗi nếu chữ ký không hợp lệ hoặc subject của chứng thư không có `O=StickUpz LLC`.
+Job macOS từ chối ký nếu `MACOS_SIGN_IDENTITY` không bắt đầu bằng `Developer ID Application: StickUpz LLC (`, và báo lỗi nếu Gatekeeper không xác nhận đây là ứng dụng của StickUpz LLC đã được công chứng. Job Windows báo lỗi nếu chữ ký không hợp lệ hoặc subject của chứng thư không có `O=StickUpz LLC`. Trên Windows, việc dựng chạy trong một job không có quyền truy cập Azure; một job riêng, không chạy gì từ repository, tải tệp `.exe` đã dựng về và ký, nên script dựng của một thư viện phụ thuộc không thể lấy được token Azure.
 
 ## Phát hành một phiên bản
 

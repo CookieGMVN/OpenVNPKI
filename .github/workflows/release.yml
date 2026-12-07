@@ -134,18 +134,16 @@ jobs:
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: macos
+          name: release-macos
           path: ${{ steps.package.outputs.dmg }}
           if-no-files-found: error
 
-  windows:
-    name: Windows (x64)
+  # Building runs code from the repository and its dependencies, so it gets no
+  # Azure access: no environment, no id-token. Only the job below can sign.
+  windows-build:
+    name: Windows (x64) build
     if: vars.WINDOWS_RELEASE == 'true'
     runs-on: windows-2025
-    environment: release
-    permissions:
-      contents: read
-      id-token: write # OIDC sign-in to Azure, no stored Azure secret
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -157,8 +155,7 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
 
-      - name: Build
-        id: build
+      - name: Test and build
         shell: bash
         run: |
           version=$(cargo pkgid -p ovnp)
@@ -171,6 +168,28 @@ jobs:
           cargo build -p ovnp --release --locked
           mkdir -p dist
           cp target/release/ovnp.exe "dist/OpenVNPKI-$version-windows-x64.exe"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-unsigned
+          path: dist/*.exe
+          if-no-files-found: error
+
+  # Signs the built .exe. No checkout: nothing from the repository runs while
+  # this job can get an Azure token.
+  windows:
+    name: Windows (x64) signing
+    needs: windows-build
+    runs-on: windows-2025
+    environment: release
+    permissions:
+      contents: read
+      id-token: write # OIDC sign-in to Azure, no stored Azure secret
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: windows-unsigned
+          path: dist
 
       - name: Azure sign-in
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3
@@ -203,7 +222,7 @@ jobs:
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: windows
+          name: release-windows
           path: dist/*.exe
           if-no-files-found: error
 
@@ -221,6 +240,7 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: dist
+          pattern: release-*
           merge-multiple: true
 
       - name: Checksums and draft release
