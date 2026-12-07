@@ -1,0 +1,145 @@
+/*
+ * ftcastle-parse.h: parsers for the Feitian "Castle" file layout on
+ * ePass2003 tokens (directory table EF 2003/6F01 and the object files in folder "pkcs11")
+ *
+ * Copyright (C) 2026 OpenVNPKI contributors
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2.1 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
+ *
+ * SPDX-License-Identifier: LGPL-2.1-or-later
+ *
+ * These functions are pure: they take a byte buffer read from the token
+ * and never touch a card, so they can be unit tested on their own. Every
+ * byte is treated as untrusted input.
+ */
+
+#ifndef OPENSC_FTCASTLE_PARSE_H
+#define OPENSC_FTCASTLE_PARSE_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Directory table (EF 2003/6F01): 30-byte entries */
+#define FTCASTLE_DIR_ENTRY_LEN		30
+#define FTCASTLE_DIR_FOLDER_LEN		10
+#define FTCASTLE_DIR_NAME_LEN		12
+#define FTCASTLE_DIR_MAX_ENTRIES	64
+#define FTCASTLE_FOLDER_FID		0xFFFFu
+#define FTCASTLE_PKCS11_FOLDER		"pkcs11"
+
+/* Return codes. Everything except FTCASTLE_OK means "do not use". */
+#define FTCASTLE_OK			0
+#define FTCASTLE_ERR_ARGS		-1 /* NULL pointer or similar */
+#define FTCASTLE_ERR_TRUNCATED		-2 /* header cut short */
+#define FTCASTLE_ERR_OVERRUN		-3 /* a length runs past the buffer */
+#define FTCASTLE_ERR_NO_CLASS		-4 /* CKA_CLASS missing */
+#define FTCASTLE_ERR_NO_VALUE		-5 /* certificate without CKA_VALUE */
+#define FTCASTLE_ERR_BAD_ATTR		-6 /* wrong size or duplicate attribute */
+#define FTCASTLE_ERR_NO_ENTRIES		-7 /* directory table has no usable entry */
+
+/* The PKCS#11 attribute and class values used here */
+#define FTCASTLE_CKA_CLASS			0x000u
+#define FTCASTLE_CKA_PRIVATE			0x002u
+#define FTCASTLE_CKA_LABEL			0x003u
+#define FTCASTLE_CKA_VALUE			0x011u
+#define FTCASTLE_CKA_CERTIFICATE_TYPE		0x080u
+#define FTCASTLE_CKA_CERTIFICATE_CATEGORY	0x087u
+#define FTCASTLE_CKA_ID				0x102u
+
+#define FTCASTLE_CKO_CERTIFICATE		1u
+#define FTCASTLE_CKO_PUBLIC_KEY			2u
+#define FTCASTLE_CKO_PRIVATE_KEY		3u
+#define FTCASTLE_CKC_X_509			0u
+#define FTCASTLE_CK_CERTIFICATE_CATEGORY_AUTHORITY 2u
+
+struct ftcastle_dir_entry {
+	unsigned int fid;			/* host order; 0xFFFF for a folder */
+	char folder[FTCASTLE_DIR_FOLDER_LEN + 1]; /* always NUL-terminated */
+	char name[FTCASTLE_DIR_NAME_LEN + 1];	/* always NUL-terminated */
+	unsigned char type;			/* byte 25: D0, DB, 93, ... */
+	unsigned int alloc_size;		/* bytes 26..27, little-endian */
+	unsigned int used_size;			/* bytes 28..29, little-endian */
+	int is_folder;
+};
+
+struct ftcastle_dir {
+	struct ftcastle_dir_entry entries[FTCASTLE_DIR_MAX_ENTRIES];
+	size_t count;	/* well-formed, non-empty entries kept */
+	size_t skipped;	/* dropped: malformed, past the cap, or a partial tail */
+};
+
+/*
+ * Parse a directory table. All-zero slots are unused and ignored.
+ * Malformed entries are skipped and counted in dir->skipped.
+ * Returns FTCASTLE_OK when at least one well-formed entry was found,
+ * FTCASTLE_ERR_NO_ENTRIES otherwise.
+ */
+int ftcastle_parse_dir(const unsigned char *buf, size_t len, struct ftcastle_dir *dir);
+
+/* True for a file (not folder) entry inside the "pkcs11" folder. */
+int ftcastle_entry_is_pkcs11_object(const struct ftcastle_dir_entry *entry);
+
+/* A view into the caller's buffer; ptr is NULL when absent. */
+struct ftcastle_bytes {
+	const unsigned char *ptr;
+	size_t len;
+};
+
+struct ftcastle_object {
+	int has_class;
+	uint32_t cls;			/* CKA_CLASS */
+	int has_cert_type;
+	uint32_t cert_type;		/* CKA_CERTIFICATE_TYPE */
+	int has_cert_category;
+	uint32_t cert_category;		/* CKA_CERTIFICATE_CATEGORY */
+	int has_private;
+	unsigned char is_private;	/* CKA_PRIVATE */
+	struct ftcastle_bytes value;	/* CKA_VALUE */
+	struct ftcastle_bytes id;	/* CKA_ID */
+	struct ftcastle_bytes label;	/* CKA_LABEL, UTF-8, maybe no NUL */
+};
+
+/*
+ * Parse an object file: repeated (u32 LE type, u32 LE length, value).
+ * Parsing stops at the end of the buffer, when fewer than 8 bytes remain,
+ * or at an all-0x00 / all-0xFF header (padding). The returned views
+ * point into buf, so buf must outlive obj.
+ *
+ * Errors: a length that runs past the buffer, a missing CKA_CLASS, a
+ * fixed-size attribute of the wrong size, a duplicate of an attribute we
+ * use, and a certificate without a non-empty CKA_VALUE.
+ */
+int ftcastle_parse_object(const unsigned char *buf, size_t len, struct ftcastle_object *obj);
+
+/* True for an X.509 certificate object with a non-empty value. */
+int ftcastle_object_is_x509_cert(const struct ftcastle_object *obj);
+
+/*
+ * Copy a CKA_LABEL into out (size outlen, > 0) as a NUL-terminated
+ * string. Stops at the first NUL in the label, replaces ASCII control
+ * characters with '?', and when it must truncate it never splits a UTF-8
+ * sequence. Returns the number of bytes written, not counting the NUL.
+ */
+size_t ftcastle_copy_label(const struct ftcastle_bytes *label, char *out, size_t outlen);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* OPENSC_FTCASTLE_PARSE_H */
