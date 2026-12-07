@@ -25,10 +25,11 @@ use crate::approval::{self, Gone, INPUT_GUARD, Prompt, Prompts, display_origin};
 use crate::dialogs::{DialogResult, Dialogs, SaveKind};
 use crate::nav::{NavAction, NavCounts};
 use crate::notify::{self, Notifier};
+use crate::pages::change_pin::{ChangePin, ChangePinResult, PinChanger};
 use crate::pages::requests::RequestsAction;
 use crate::pages::settings::SettingsAction;
 use crate::pages::sites::{AddSite, AddSiteResult, SitesAction};
-use crate::pages::{requests, settings, sites, tokens};
+use crate::pages::{change_pin, requests, settings, sites, tokens};
 use crate::theme::Palette;
 use crate::tray::{Tray, TrayAction, TrayView};
 use crate::wiring::{self, Gateway, GatewayStatus, LockWatch, ModuleSink, Runtime};
@@ -142,6 +143,10 @@ pub struct OvnpApp {
     prompts: Prompts,
     /// The Add site dialog, while open.
     add_site: Option<AddSite>,
+    /// The Change PIN dialog, while open.
+    change_pin: Option<ChangePin>,
+    /// Runs a PIN change on the token worker.
+    pin_changer: PinChanger,
     /// Request-log entries, newest first.
     pub recent: VecDeque<LogEntry>,
     /// Keyboard input to the dialogs is dropped until then: the window was
@@ -184,6 +189,10 @@ impl OvnpApp {
             ctx.send_viewport_cmd(ViewportCommand::Visible(true));
         }
         let (notify_failed_tx, notify_failed) = std_mpsc::channel();
+        let pin_changer: PinChanger = {
+            let tokens = rt.tokens.clone();
+            Arc::new(move |serial, old, new| tokens.change_pin(serial, old, new))
+        };
         let app = OvnpApp {
             page: Page::Tokens,
             store,
@@ -210,6 +219,8 @@ impl OvnpApp {
             notify_failed,
             prompts: Prompts::default(),
             add_site: None,
+            change_pin: None,
+            pin_changer,
             recent,
             guard_until: None,
             toasts: Vec::new(),
@@ -236,6 +247,9 @@ impl OvnpApp {
                     let sites = app.live_sites();
                     let error = sites::parse_site(&text, &sites).err();
                     app.add_site = Some(AddSite { text, error });
+                }
+                if let Some(look) = shot.change_pin.clone() {
+                    app.change_pin = Some(crate::debug_shot::change_pin(&look));
                 }
                 app.shot = Some(shot);
             }
@@ -390,6 +404,7 @@ impl OvnpApp {
 
         let ctx = ui.ctx().clone();
         self.add_site_ui(&ctx, &pal);
+        self.change_pin_ui(&ctx, &pal, &tokens);
         self.prompt_ui(&ctx, &pal);
         self.toasts_ui(&ctx, &pal);
     }
@@ -425,6 +440,11 @@ impl OvnpApp {
                                 cert.der.clone(),
                             );
                         }
+                        Some(tokens::TokensAction::ChangePin {
+                            serial,
+                            holder,
+                            device,
+                        }) => self.change_pin = Some(ChangePin::new(serial, holder, device)),
                         None => {}
                     }
                 }
@@ -501,6 +521,65 @@ impl OvnpApp {
             }
             Some(AddSiteResult::Cancel) => self.add_site = None,
             None if r.should_close() => self.add_site = None,
+            None => {}
+        }
+    }
+
+    /// The Change PIN dialog. Like Add site, hidden while a prompt is on
+    /// screen; a running change still finishes.
+    fn change_pin_ui(&mut self, ctx: &egui::Context, pal: &Palette, tokens: &[TokenInfo]) {
+        let Some(state) = self.change_pin.as_mut() else {
+            return;
+        };
+        if let Some(rx) = &state.waiting {
+            let result = match rx.try_recv() {
+                Ok(r) => Some(r),
+                Err(std_mpsc::TryRecvError::Empty) => None,
+                Err(std_mpsc::TryRecvError::Disconnected) => Some(Err(
+                    ovnp_core::OvnpError::Pkcs11("the PIN change stopped".into()),
+                )),
+            };
+            if let Some(r) = result {
+                // Whatever happened, the token answered (or may have taken
+                // the new PIN before failing): a remembered PIN and the
+                // silent grants made under it must not outlive the change.
+                wiring::forget_token(&self.policy, &state.serial);
+                state.finish(r);
+            }
+        }
+        if !(self.prompts.is_empty() || self.prompts.is_set_aside()) {
+            return;
+        }
+        let pin = tokens
+            .iter()
+            .find(|t| t.serial == state.serial)
+            .map_or(ovnp_core::PinState::Ok, |t| t.pin_state);
+        let busy = state.busy();
+        let r = Modal::new(Id::unique("ovnp-change-pin"))
+            .frame(approval::modal_frame(pal))
+            .show(ctx, |ui| change_pin::change_pin_modal(ui, state, pin, pal));
+        match r.inner {
+            Some(ChangePinResult::Submit) => {
+                let (tx, rx) = std_mpsc::channel();
+                let changer = Arc::clone(&self.pin_changer);
+                let serial = state.serial.clone();
+                let old = zeroize::Zeroizing::new(state.current.as_str().to_owned());
+                let new = zeroize::Zeroizing::new(state.new.as_str().to_owned());
+                let ctx = ctx.clone();
+                let spawned = std::thread::Builder::new()
+                    .name("ovnp-change-pin".into())
+                    .spawn(move || {
+                        let _ = tx.send(changer(&serial, &old, &new));
+                        ctx.request_repaint();
+                    });
+                match spawned {
+                    Ok(_) => state.waiting = Some(rx),
+                    Err(e) => state.finish(Err(ovnp_core::OvnpError::Pkcs11(e.to_string()))),
+                }
+            }
+            Some(ChangePinResult::Cancel | ChangePinResult::Close) => self.change_pin = None,
+            // Escape or a click outside, but never while the token works.
+            None if r.should_close() && !busy => self.change_pin = None,
             None => {}
         }
     }

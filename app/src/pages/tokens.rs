@@ -27,6 +27,12 @@ pub enum TokensAction {
     Deny,
     /// Save this certificate's DER to a file.
     Export(Box<CertInfo>),
+    /// Open the Change PIN dialog for this token.
+    ChangePin {
+        serial: String,
+        holder: String,
+        device: String,
+    },
 }
 
 /// A certificate with this many days left or fewer gets a warning.
@@ -321,12 +327,11 @@ fn cert_grid(
                 ui.label(value);
                 ui.end_row();
             };
-            let device = if token.label.is_empty() {
-                token.model.clone()
-            } else {
-                format!("{} ({})", token.model, token.label)
-            };
-            row(ui, t!("tokens.device").into_owned(), RichText::new(device));
+            row(
+                ui,
+                t!("tokens.device").into_owned(),
+                RichText::new(device_name(token)),
+            );
             if let Some(mst) = &cert.tax_code {
                 row(ui, t!("tokens.tax_code").into_owned(), mono(mst.clone()));
             } else if let Some(id) = &cert.personal_id {
@@ -381,9 +386,17 @@ fn cert_grid(
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     let button = |text| Button::new(text).min_size(vec2(0.0, 26.0));
-                    // Change PIN is M2.
-                    ui.add_enabled(false, button(t!("tokens.change_pin")))
-                        .on_disabled_hover_text(t!("common.coming_later"));
+                    let unlocked = token.pin_state != PinState::Locked;
+                    let change = ui
+                        .add_enabled(unlocked, button(t!("tokens.change_pin")))
+                        .on_disabled_hover_text(t!("change_pin.locked_hint"));
+                    if change.clicked() {
+                        action = Some(TokensAction::ChangePin {
+                            serial: token.serial.clone(),
+                            holder: cert.subject_cn.clone(),
+                            device: device_name(token),
+                        });
+                    }
                     if ui.add(button(t!("tokens.export_cert"))).clicked() {
                         action = Some(TokensAction::Export(Box::new(cert.clone())));
                     }
@@ -392,6 +405,15 @@ fn cert_grid(
             ui.end_row();
         });
     action
+}
+
+/// The token's model, with its label when it has one.
+fn device_name(token: &TokenInfo) -> String {
+    if token.label.is_empty() {
+        token.model.clone()
+    } else {
+        format!("{} ({})", token.model, token.label)
+    }
 }
 
 /// The suggested file name for exporting `cert`: its common name with
@@ -418,6 +440,80 @@ mod tests {
     #[test]
     fn serial_is_spaced_uppercase_pairs() {
         assert_eq!(spaced_serial("54010a7f3c"), "54 01 0A 7F 3C");
+    }
+
+    fn token(pin_state: PinState) -> TokenInfo {
+        TokenInfo {
+            slot_id: 0,
+            label: "OVNP PIN".into(),
+            manufacturer: "SoftHSM project".into(),
+            model: "SoftHSM v2".into(),
+            serial: "S1".into(),
+            module: "/x/libsofthsm2.so".into(),
+            pin_state,
+            certs: vec![crate::approval::tests::cert()],
+        }
+    }
+
+    type Shown = (Vec<TokenInfo>, Option<TokensAction>);
+
+    fn harness(t: TokenInfo) -> egui_kittest::Harness<'static, Shown> {
+        let mut h = egui_kittest::Harness::builder()
+            .with_size([700.0, 500.0])
+            .build_ui_state(
+                {
+                    let mut fonts_ready = false;
+                    move |ui, s: &mut Shown| {
+                        if !fonts_ready {
+                            // Fonts take effect from the next frame.
+                            crate::fonts::install_fonts(ui.ctx());
+                            theme::apply_theme(ui.ctx(), false);
+                            fonts_ready = true;
+                            return;
+                        }
+                        if let Some(a) = show(ui, &s.0, None, UtcOffset::UTC) {
+                            s.1 = Some(a);
+                        }
+                    }
+                },
+                (vec![t], None),
+            );
+        h.run_steps(3);
+        h
+    }
+
+    #[test]
+    fn change_pin_opens_for_the_token() {
+        use egui_kittest::kittest::Queryable;
+        let _l = crate::test_locale("en");
+        let mut h = harness(token(PinState::Ok));
+        h.get_by_role_and_label(Role::Button, &t!("tokens.change_pin"))
+            .click();
+        h.run_steps(2);
+        assert_eq!(
+            h.state().1,
+            Some(TokensAction::ChangePin {
+                serial: "S1".into(),
+                holder: "CÔNG TY TNHH GIẢI PHÁP ABC".into(),
+                device: "SoftHSM v2 (OVNP PIN)".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn change_pin_is_off_while_the_pin_is_locked() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let _l = crate::test_locale("en");
+        let mut h = harness(token(PinState::Locked));
+        // A warning keeps the section closed: open it.
+        h.get_by_role(Role::DisclosureTriangle).click();
+        h.run_steps(3);
+        let label = t!("tokens.change_pin");
+        let b = h.get_by_role_and_label(Role::Button, &label);
+        assert!(b.accesskit_node().is_disabled());
+        b.click();
+        h.run_steps(2);
+        assert_eq!(h.state().1, None);
     }
 
     #[test]

@@ -881,3 +881,126 @@ fn connect_block_revokes_silent_grants() {
     f.harness.run_steps(3);
     assert!(!f.policy.lock().unwrap().silent_allowed(origin, &cert, "S1"));
 }
+
+/// Opens the Change PIN dialog for token "S1" with the fields filled in.
+fn open_change_pin(f: &mut Fixture, current: &str, new: &str) {
+    use crate::pages::change_pin::ChangePin;
+    let mut d = ChangePin::new("S1".into(), "Holder".into(), "SoftHSM v2 (OVNP PIN)".into());
+    d.current.push_str(current);
+    d.new.push_str(new);
+    d.again.push_str(new);
+    f.harness.state_mut().change_pin = Some(d);
+    f.harness.run_steps(3);
+}
+
+fn remember_s1(f: &Fixture) {
+    f.policy.lock().unwrap().remember_pin(
+        "S1",
+        zeroize::Zeroizing::new("1234".into()),
+        RememberPin::UntilUnplug,
+    );
+}
+
+#[test]
+fn change_pin_runs_off_the_ui_thread_and_forgets_the_old_pin() {
+    let _l = crate::test_locale("en");
+    let mut f = app();
+    remember_s1(&f);
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&calls);
+    let ui_thread = std::thread::current().id();
+    f.harness.state_mut().pin_changer = Arc::new(move |serial: &str, old: &str, new: &str| {
+        assert_ne!(
+            std::thread::current().id(),
+            ui_thread,
+            "not on the UI thread"
+        );
+        seen.lock()
+            .unwrap()
+            .push((serial.to_owned(), old.to_owned(), new.to_owned()));
+        Ok(())
+    });
+    open_change_pin(&mut f, "1234", "5678");
+    button(&f.harness, &t!("change_pin.change")).click();
+    run_until(&mut f, |app| {
+        app.change_pin.as_ref().is_some_and(|d| d.done)
+    });
+    assert_eq!(
+        *calls.lock().unwrap(),
+        vec![("S1".to_owned(), "1234".to_owned(), "5678".to_owned())]
+    );
+    assert!(
+        f.policy.lock().unwrap().pin_for("S1").is_none(),
+        "old PIN forgotten"
+    );
+    f.harness.run_steps(2);
+    assert!(f.harness.query_by_label(&t!("change_pin.done")).is_some());
+    button(&f.harness, &t!("change_pin.ok")).click();
+    f.harness.run_steps(3);
+    assert!(f.harness.state().change_pin.is_none(), "OK closes");
+}
+
+#[test]
+fn change_pin_shows_why_it_failed() {
+    let _l = crate::test_locale("en");
+    // The real worker, with no token plugged in.
+    let mut f = app();
+    open_change_pin(&mut f, "1234", "5678");
+    button(&f.harness, &t!("change_pin.change")).click();
+    run_until(&mut f, |app| {
+        app.change_pin.as_ref().is_some_and(|d| d.error.is_some())
+    });
+    f.harness.run_steps(2);
+    assert!(
+        f.harness
+            .query_by_label(&t!("change_pin.removed"))
+            .is_some()
+    );
+    assert!(!f.harness.state().change_pin.as_ref().unwrap().done);
+}
+
+#[test]
+fn an_unclear_failure_still_forgets_the_remembered_pin() {
+    // The token may have taken the new PIN before the error: a remembered
+    // old PIN could then cost a try on the next silent signature.
+    let _l = crate::test_locale("en");
+    let mut f = app();
+    remember_s1(&f);
+    f.harness.state_mut().pin_changer =
+        Arc::new(|_: &str, _: &str, _: &str| Err(ovnp_core::OvnpError::Pkcs11("timeout".into())));
+    open_change_pin(&mut f, "1234", "5678");
+    button(&f.harness, &t!("change_pin.change")).click();
+    run_until(&mut f, |app| {
+        app.change_pin.as_ref().is_some_and(|d| d.error.is_some())
+    });
+    assert!(f.policy.lock().unwrap().pin_for("S1").is_none());
+}
+
+#[test]
+fn escape_does_not_close_change_pin_while_the_token_works() {
+    let _l = crate::test_locale("en");
+    let mut f = app();
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let wait = Mutex::new(wait);
+    f.harness.state_mut().pin_changer = Arc::new(move |_: &str, _: &str, _: &str| {
+        let _ = wait.lock().unwrap().recv();
+        Ok(())
+    });
+    open_change_pin(&mut f, "1234", "5678");
+    button(&f.harness, &t!("change_pin.change")).click();
+    run_until(&mut f, |app| {
+        app.change_pin.as_ref().is_some_and(|d| d.busy())
+    });
+    f.harness.key_press(egui::Key::Escape);
+    f.harness.run_steps(3);
+    assert!(f.harness.state().change_pin.is_some());
+    release.send(()).unwrap();
+    run_until(&mut f, |app| {
+        app.change_pin.as_ref().is_some_and(|d| d.done)
+    });
+
+    // Once done, Escape closes it.
+    f.harness.key_press(egui::Key::Escape);
+    f.harness.run_steps(3);
+    assert!(f.harness.state().change_pin.is_none());
+}
