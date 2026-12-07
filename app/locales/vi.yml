@@ -10,7 +10,7 @@ common:
 nav:
   tokens: "Token"
   requests: "Yêu cầu ký"
-  sites: "Trang web được phép"
+  sites: "Trang được phép"
   settings: "Cài đặt"
   theme: "Giao diện"
   version: "Phiên bản v%{version}"
