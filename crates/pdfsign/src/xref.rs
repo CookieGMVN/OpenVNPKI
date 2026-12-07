@@ -9,8 +9,8 @@ use std::collections::HashSet;
 
 const TAIL: usize = 2048;
 const MAX_SECTIONS: usize = 1024;
-/// How far past a section start we look for its dictionary.
-const DICT_WINDOW: usize = 256 * 1024;
+/// Most xref entries (and `/Size`) accepted: the object limit, checked before lopdf allocates.
+const MAX_ENTRIES: u64 = 500_000;
 
 pub(crate) struct Scan {
     pub kind: XrefKind,
@@ -30,10 +30,6 @@ fn is_ws(b: u8) -> bool {
 
 fn is_delim(b: u8) -> bool {
     is_ws(b) || matches!(b, b'/' | b'[' | b']' | b'<' | b'>' | b'(' | b')' | b'%')
-}
-
-fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
-    hay.windows(needle.len()).position(|w| w == needle)
 }
 
 fn rfind(hay: &[u8], needle: &[u8]) -> Option<usize> {
@@ -59,22 +55,164 @@ fn read_uint(s: &[u8], i: usize) -> Option<(u64, usize)> {
     Some((n, j))
 }
 
-/// Position just after `key` (like `/Prev`) when it appears as a whole name.
-fn find_key(text: &[u8], key: &[u8]) -> Option<usize> {
-    let mut from = 0;
-    while let Some(p) = find(&text[from..], key) {
-        let end = from + p + key.len();
-        if end >= text.len() || is_delim(text[end]) {
-            return Some(end);
+/// A parsed value; only what the chain check needs.
+#[derive(Debug, PartialEq)]
+enum Val {
+    Int(u64),
+    Name(Vec<u8>),
+    Other,
+}
+
+const MAX_DEPTH: usize = 32;
+
+fn skip_ws_comments(s: &[u8], mut i: usize) -> usize {
+    loop {
+        while i < s.len() && is_ws(s[i]) {
+            i += 1;
         }
-        from = end;
+        if i < s.len() && s[i] == b'%' {
+            while i < s.len() && s[i] != b'\n' && s[i] != b'\r' {
+                i += 1;
+            }
+        } else {
+            return i;
+        }
+    }
+}
+
+fn hex(b: u8) -> Option<u8> {
+    (b as char).to_digit(16).map(|d| d as u8)
+}
+
+/// Parses a name at `s[i] == '/'`, decoding `#xx`.
+fn parse_name(s: &[u8], mut i: usize) -> (Vec<u8>, usize) {
+    i += 1;
+    let mut out = Vec::new();
+    while i < s.len() && !is_delim(s[i]) {
+        if s[i] == b'#'
+            && let (Some(h), Some(l)) = (
+                s.get(i + 1).and_then(|b| hex(*b)),
+                s.get(i + 2).and_then(|b| hex(*b)),
+            )
+        {
+            out.push(h * 16 + l);
+            i += 3;
+        } else {
+            out.push(s[i]);
+            i += 1;
+        }
+    }
+    (out, i)
+}
+
+/// Skips a literal string at `s[i] == '('`, with nesting and escapes.
+fn skip_string(s: &[u8], mut i: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    while i < s.len() {
+        match s[i] {
+            b'\\' => i += 1,
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i + 1);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
     }
     None
 }
 
-fn uint_value(text: &[u8], key: &[u8]) -> Option<u64> {
-    let at = skip_ws(text, find_key(text, key)?);
-    read_uint(text, at).map(|(n, _)| n)
+/// Parses one object; dictionaries and arrays are walked and discarded.
+fn parse_value(s: &[u8], i: usize, depth: usize) -> Option<(Val, usize)> {
+    if depth > MAX_DEPTH {
+        return None;
+    }
+    let i = skip_ws_comments(s, i);
+    match *s.get(i)? {
+        b'<' if s.get(i + 1) == Some(&b'<') => {
+            let (_, end) = parse_dict_at(s, i, depth + 1)?;
+            Some((Val::Other, end))
+        }
+        b'<' => {
+            let end = i + s[i..].iter().position(|b| *b == b'>')?;
+            Some((Val::Other, end + 1))
+        }
+        b'[' => {
+            let mut j = i + 1;
+            loop {
+                j = skip_ws_comments(s, j);
+                if *s.get(j)? == b']' {
+                    return Some((Val::Other, j + 1));
+                }
+                j = parse_value(s, j, depth + 1)?.1;
+            }
+        }
+        b'(' => Some((Val::Other, skip_string(s, i)?)),
+        b'/' => {
+            let (n, end) = parse_name(s, i);
+            Some((Val::Name(n), end))
+        }
+        b']' | b'>' | b')' => None,
+        _ => {
+            let mut j = i;
+            while j < s.len() && !is_delim(s[j]) {
+                j += 1;
+            }
+            if j == i {
+                return None;
+            }
+            let Some((n, _)) = read_uint(&s[i..j], 0).filter(|(_, e)| *e == j - i) else {
+                return Some((Val::Other, j));
+            };
+            // `N G R` is a reference.
+            let k = skip_ws_comments(s, j);
+            if let Some((_, k2)) = read_uint(s, k) {
+                let k3 = skip_ws_comments(s, k2);
+                if s.get(k3) == Some(&b'R') && s.get(k3 + 1).is_none_or(|b| is_delim(*b)) {
+                    return Some((Val::Other, k3 + 1));
+                }
+            }
+            Some((Val::Int(n), j))
+        }
+    }
+}
+
+type Dict = Vec<(Vec<u8>, Val)>;
+
+/// Parses the dictionary at `s[i..]` (`<<`), returning its top-level entries.
+fn parse_dict_at(s: &[u8], i: usize, depth: usize) -> Option<(Dict, usize)> {
+    if depth > MAX_DEPTH || !s[i..].starts_with(b"<<") {
+        return None;
+    }
+    let mut j = i + 2;
+    let mut out = Vec::new();
+    loop {
+        j = skip_ws_comments(s, j);
+        if s[j.min(s.len())..].starts_with(b">>") {
+            return Some((out, j + 2));
+        }
+        if *s.get(j)? != b'/' {
+            return None;
+        }
+        let (key, k) = parse_name(s, j);
+        let (val, k) = parse_value(s, k, depth)?;
+        out.push((key, val));
+        j = k;
+    }
+}
+
+fn get<'a>(d: &'a Dict, key: &[u8]) -> Option<&'a Val> {
+    d.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+}
+
+fn get_uint(d: &Dict, key: &[u8]) -> Option<u64> {
+    match get(d, key) {
+        Some(Val::Int(n)) => Some(*n),
+        _ => None,
+    }
 }
 
 struct Section {
@@ -91,18 +229,35 @@ fn parse_section(pdf: &[u8], offset: u64) -> Result<Section, PdfError> {
     }
     let at = skip_ws(pdf, off);
     let rest = &pdf[at..];
-    let window = &rest[..rest.len().min(DICT_WINDOW)];
-    if rest.starts_with(b"xref") {
-        let t = find(window, b"trailer").ok_or(PdfError::BrokenXref)?;
-        let after = &window[t + 7..];
-        let end = find(after, b"startxref").unwrap_or(after.len());
-        let dict = &after[..end];
-        Ok(Section {
-            is_table: true,
-            prev: uint_value(dict, b"/Prev"),
-            xrefstm: uint_value(dict, b"/XRefStm"),
-            encrypted: find_key(dict, b"/Encrypt").is_some(),
-        })
+    let (is_table, dict) = if rest.starts_with(b"xref") {
+        // Subsections: `start count`, then `count` entry lines. Count the entries.
+        let mut i = 4;
+        let mut entries = 0u64;
+        loop {
+            i = skip_ws(rest, i);
+            if rest[i.min(rest.len())..].starts_with(b"trailer") {
+                i += 7;
+                break;
+            }
+            let (_, j) = read_uint(rest, i).ok_or(PdfError::BrokenXref)?;
+            let (count, j) = read_uint(rest, skip_ws(rest, j)).ok_or(PdfError::BrokenXref)?;
+            entries = entries.saturating_add(count);
+            if entries > MAX_ENTRIES {
+                return Err(PdfError::TooBig);
+            }
+            i = j;
+            for _ in 0..count {
+                i = skip_ws(rest, i);
+                let line_end = rest[i.min(rest.len())..]
+                    .iter()
+                    .position(|b| *b == b'\n' || *b == b'\r')
+                    .ok_or(PdfError::BrokenXref)?;
+                i += line_end;
+            }
+        }
+        let start = skip_ws_comments(rest, i);
+        let (d, _) = parse_dict_at(rest, start, 0).ok_or(PdfError::BrokenXref)?;
+        (true, d)
     } else {
         let (_num, i) = read_uint(rest, 0).ok_or(PdfError::BrokenXref)?;
         let i = skip_ws(rest, i);
@@ -111,23 +266,26 @@ fn parse_section(pdf: &[u8], offset: u64) -> Result<Section, PdfError> {
         if !rest[i..].starts_with(b"obj") {
             return Err(PdfError::BrokenXref);
         }
-        let body = &window[(i + 3).min(window.len())..];
-        let end = find(body, b"stream").unwrap_or(body.len());
-        let dict = &body[..end];
-        let ty = find_key(dict, b"/Type").ok_or(PdfError::BrokenXref)?;
-        let ty = skip_ws(dict, ty);
-        let is_xref =
-            dict[ty..].starts_with(b"/XRef") && dict.get(ty + 5).is_none_or(|b| is_delim(*b));
-        if !is_xref {
+        let start = skip_ws_comments(rest, i + 3);
+        let (d, _) = parse_dict_at(rest, start, 0).ok_or(PdfError::BrokenXref)?;
+        if get(&d, b"Type") != Some(&Val::Name(b"XRef".to_vec())) {
             return Err(PdfError::BrokenXref);
         }
-        Ok(Section {
-            is_table: false,
-            prev: uint_value(dict, b"/Prev"),
-            xrefstm: None,
-            encrypted: find_key(dict, b"/Encrypt").is_some(),
-        })
+        (false, d)
+    };
+    if get_uint(&dict, b"Size").is_some_and(|n| n > MAX_ENTRIES) {
+        return Err(PdfError::TooBig);
     }
+    Ok(Section {
+        is_table,
+        prev: get_uint(&dict, b"Prev"),
+        xrefstm: if is_table {
+            get_uint(&dict, b"XRefStm")
+        } else {
+            None
+        },
+        encrypted: get(&dict, b"Encrypt").is_some(),
+    })
 }
 
 pub(crate) fn scan(pdf: &[u8]) -> Result<Scan, PdfError> {

@@ -14,10 +14,11 @@ lopdf = { version = "0.48", default-features = false }
 sha2.workspace = true
 flate2 = "1"
 thiserror.workspace = true
+md-5 = { version = "0.11", optional = true }
 
 [features]
 # Generated PDF fixtures, in this crate and in dependants.
-testpdf = []
+testpdf = ["dep:md-5"]
 
 [dev-dependencies]
 # Runs the feature-gated fixture code in a plain `cargo test`.

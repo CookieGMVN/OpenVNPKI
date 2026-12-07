@@ -8,6 +8,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 pub const MAX_PAGES: usize = 2_000;
 pub const MAX_OBJECTS: usize = 500_000;
+/// Cap on any one decompressed object or xref stream while loading.
+const MAX_DECOMPRESSED: usize = 64 * 1024 * 1024;
 const MAX_TITLE_CHARS: usize = 200;
 const MAX_FIELD_NODES: usize = 100_000;
 
@@ -61,8 +63,18 @@ struct Details {
 }
 
 fn read(pdf: &[u8]) -> Result<(Document, Details), PdfError> {
-    let doc = Document::load_mem(pdf).map_err(|_| PdfError::Unreadable)?;
-    if doc.is_encrypted() || doc.trailer.has(b"Encrypt") {
+    #[cfg(test)]
+    if tests::FORCE_PANIC.with(|c| c.get()) {
+        panic!("forced panic");
+    }
+    // lopdf decrypts empty-password files on load and drops /Encrypt from the
+    // trailer, so only `was_encrypted` tells. The xref scan has refused the rest.
+    let opts = lopdf::LoadOptions {
+        max_decompressed_size: Some(MAX_DECOMPRESSED),
+        ..Default::default()
+    };
+    let doc = Document::load_mem_with_options(pdf, opts).map_err(|_| PdfError::Unreadable)?;
+    if doc.was_encrypted() || doc.is_encrypted() || doc.trailer.has(b"Encrypt") {
         return Err(PdfError::Encrypted);
     }
     if doc.objects.len() > MAX_OBJECTS {
@@ -117,12 +129,23 @@ fn dict_of<'a>(doc: &'a Document, obj: Option<&'a Object>) -> Option<&'a Diction
     }
 }
 
-/// The `/P` of the document's DocMDP certification, if there is one (default 2).
+/// The `/P` of the document's DocMDP certification, if there is one. Fails
+/// closed: anything unreadable, missing or out of range is 2.
 fn docmdp_p(doc: &Document, catalog: &Dictionary) -> Option<i64> {
-    let perms = dict_of(doc, catalog.get(b"Perms").ok())?;
-    let sig = dict_of(doc, perms.get(b"DocMDP").ok())?;
-    let refs = doc.dereference(sig.get(b"Reference").ok()?).ok()?.1;
-    for r in refs.as_array().ok()? {
+    let perms = catalog.get(b"Perms").ok()?;
+    let Some(perms) = dict_of(doc, Some(perms)) else {
+        return Some(2);
+    };
+    let docmdp = perms.get(b"DocMDP").ok()?;
+    let Some(sig) = dict_of(doc, Some(docmdp)) else {
+        return Some(2);
+    };
+    let refs = sig
+        .get(b"Reference")
+        .ok()
+        .and_then(|r| doc.dereference(r).ok())
+        .and_then(|(_, o)| o.as_array().ok());
+    for r in refs.into_iter().flatten() {
         let Some(r) = dict_of(doc, Some(r)) else {
             continue;
         };
@@ -135,10 +158,13 @@ fn docmdp_p(doc: &Document, catalog: &Dictionary) -> Option<i64> {
             let p = dict_of(doc, r.get(b"TransformParams").ok())
                 .and_then(|t| t.get(b"P").ok())
                 .and_then(|p| p.as_i64().ok());
-            return Some(p.unwrap_or(2));
+            return Some(match p {
+                Some(3) => 3,
+                Some(1) => 1,
+                _ => 2,
+            });
         }
     }
-    // A DocMDP entry without a readable reference: treat as the strictest.
     Some(2)
 }
 
@@ -327,11 +353,22 @@ mod tests {
         );
     }
 
+    thread_local! {
+        pub(super) static FORCE_PANIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
     #[test]
-    fn unwinds_are_caught() {
+    fn panics_inside_the_parser_are_caught() {
+        FORCE_PANIC.with(|c| c.set(true));
+        let r = inspect(&testpdf::simple(1));
+        FORCE_PANIC.with(|c| c.set(false));
+        assert!(matches!(r, Err(PdfError::Internal(_))));
+    }
+
+    #[test]
+    fn hostile_inputs_never_panic() {
         let pdf = testpdf::simple(1);
         assert!(inspect(&pdf[..200]).is_err());
-        // Every prefix and a few corruptions: an error or a value, never a panic.
         for n in (0..pdf.len()).step_by(7) {
             let _ = inspect(&pdf[..n]);
         }
@@ -340,20 +377,87 @@ mod tests {
             bad[i] = b'#';
             let _ = inspect(&bad);
         }
+        for pdf in [testpdf::hybrid(), testpdf::with_xref_stream()] {
+            for n in (0..pdf.len()).step_by(5) {
+                let _ = inspect(&pdf[..n]);
+            }
+        }
+    }
+
+    #[test]
+    fn empty_password_encryption_is_refused() {
+        // Control: lopdf really does open these (the review's finding).
+        let pdf = testpdf::encrypted_empty_password("", "/Encrypt");
+        assert_eq!(inspect(&pdf).err(), Some(PdfError::Encrypted));
+        // The same file with /Encrypt hidden from our scan must still be caught
+        // by lopdf's `was_encrypted`. Spelt with #xx our scan decodes it too, so
+        // call `read` directly to prove the second layer.
+        assert_eq!(read(&pdf).err(), Some(PdfError::Encrypted));
+    }
+
+    #[test]
+    fn hidden_encrypt_spellings_are_refused() {
+        for pdf in [
+            testpdf::encrypted_empty_password("", "/Encr#79pt"),
+            testpdf::encrypted_empty_password("/Z (startxref)", "/Encrypt"),
+            testpdf::encrypted_empty_password("/Z (a (nested) \\) b)", "/Encrypt"),
+        ] {
+            assert_eq!(inspect(&pdf).err(), Some(PdfError::Encrypted));
+        }
+    }
+
+    #[test]
+    fn nested_encrypt_in_a_string_is_accepted() {
+        let pdf = testpdf::with_trailer("/Meta << /Encrypt (x) /Prev (9) /Note (/Encrypt) >>");
+        assert!(inspect(&pdf).is_ok());
+    }
+
+    #[test]
+    fn hidden_prev_is_followed() {
+        for t in ["/Pr#65v 99999999", "/Z (startxref) /Prev 99999999"] {
+            let pdf = testpdf::with_update_trailer(t);
+            assert_eq!(inspect(&pdf).err(), Some(PdfError::BrokenXref), "{t}");
+        }
+        // A good /Prev chains.
+        let first = crate::xref::chain(&testpdf::simple(1)).unwrap().1;
+        let pdf = testpdf::with_update_trailer(&format!("/Pr#65v {first}"));
+        assert!(crate::xref::chain(&pdf).is_ok());
+    }
+
+    #[test]
+    fn oversized_xref_is_refused_before_lopdf() {
+        let pdf = testpdf::with_update_trailer("/Size 600000");
+        assert_eq!(inspect(&pdf).err(), Some(PdfError::TooBig));
+        let mut big = testpdf::simple(1);
+        let at = big.windows(6).position(|w| w == b"xref\n0").unwrap();
+        big.splice(at..at + 8, b"xref\n0 600000\n".iter().copied());
+        assert_eq!(inspect(&big).err(), Some(PdfError::TooBig));
+    }
+
+    #[test]
+    fn docmdp_fails_closed() {
+        for body in [
+            "<< /Type /Sig >>",
+            "<< /Type /Sig /Reference 5 >>",
+            "<< /Type /Sig /Reference [] >>",
+            "<< /Type /Sig /Reference [<< /TransformMethod /DocMDP /TransformParams << /P 9 >> >>] >>",
+        ] {
+            let pdf = testpdf::docmdp_raw(body);
+            assert_eq!(inspect(&pdf).err(), Some(PdfError::Certified(2)), "{body}");
+        }
+        // Perms pointing at a non-dictionary.
+        let pdf = testpdf::docmdp_raw("42");
+        assert_eq!(inspect(&pdf).err(), Some(PdfError::Certified(2)));
     }
 
     #[test]
     fn xref_loop_is_refused() {
-        let mut pdf = testpdf::simple(1);
-        let at = pdf.len() - 30;
-        let s = String::from_utf8_lossy(&pdf[at..]).to_string();
-        let off = pdf.len() - s.len() + s.find("startxref").unwrap();
-        pdf.truncate(off);
-        // Point /Prev of the (only) trailer at the same table: a loop.
+        // /Prev in the trailer only, pointing back at the same (valid) table.
+        // Following it lands on a good section, so only the loop guard can refuse.
         let (_, x) = crate::xref::chain(&testpdf::simple(1)).unwrap();
-        let text = String::from_utf8_lossy(&pdf).replace(">>\n", &format!("/Prev {x} >>\n"));
-        let mut pdf = text.into_bytes();
-        pdf.extend_from_slice(format!("startxref\n{x}\n%%EOF\n").as_bytes());
+        let pdf = testpdf::with_trailer(&format!("/Prev {x}"));
         assert_eq!(crate::xref::chain(&pdf), Err(PdfError::BrokenXref));
+        // The section it points at is fine on its own.
+        assert!(crate::xref::chain(&testpdf::simple(1)).is_ok());
     }
 }

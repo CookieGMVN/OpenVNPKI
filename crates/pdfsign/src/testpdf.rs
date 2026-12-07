@@ -237,3 +237,96 @@ pub fn broken_prev() -> Vec<u8> {
     o.trailer_extra = " /Prev 99999999".into();
     build(&o, Layout::Table)
 }
+
+/// A DocMDP signature dictionary that `/Perms` points to, with `sig_body` as its body.
+pub fn docmdp_raw(sig_body: &str) -> Vec<u8> {
+    let mut o = Opts::pages(1);
+    let sig = o.first_extra();
+    o.catalog_extra = format!(" /Perms << /DocMDP {sig} 0 R >>");
+    o.extra_objects.push(sig_body.as_bytes().to_vec());
+    build(&o, Layout::Table)
+}
+
+/// A document whose trailer carries `trailer_extra` verbatim.
+pub fn with_trailer(trailer_extra: &str) -> Vec<u8> {
+    let mut o = Opts::pages(1);
+    o.trailer_extra = format!(" {trailer_extra}");
+    build(&o, Layout::Table)
+}
+
+/// `simple(1)` plus an update whose empty xref section has this trailer text.
+pub fn with_update_trailer(trailer_extra: &str) -> Vec<u8> {
+    let mut pdf = simple(1);
+    let off = pdf.len();
+    let size = if trailer_extra.contains("/Size") {
+        ""
+    } else {
+        "/Size 4"
+    };
+    pdf.extend_from_slice(
+        format!(
+            "xref\n0 0\ntrailer\n<< {size} /Root 1 0 R {trailer_extra} >>\nstartxref\n{off}\n%%EOF\n"
+        )
+        .as_bytes(),
+    );
+    pdf
+}
+
+fn rc4(key: &[u8], data: &[u8]) -> Vec<u8> {
+    let mut s: Vec<u8> = (0..=255).collect();
+    let mut j = 0usize;
+    for i in 0..256 {
+        j = (j + s[i] as usize + key[i % key.len()] as usize) % 256;
+        s.swap(i, j);
+    }
+    let (mut i, mut j) = (0usize, 0usize);
+    data.iter()
+        .map(|b| {
+            i = (i + 1) % 256;
+            j = (j + s[i] as usize) % 256;
+            s.swap(i, j);
+            b ^ s[(s[i] as usize + s[j] as usize) % 256]
+        })
+        .collect()
+}
+
+fn hex_of(b: &[u8]) -> String {
+    b.iter().fold(String::new(), |mut s, x| {
+        let _ = write!(s, "{x:02X}");
+        s
+    })
+}
+
+/// Really encrypted (RC4 40-bit, standard handler) with an empty user password,
+/// which lopdf opens by itself. `name` is how the trailer spells `/Encrypt`;
+/// `before` is extra trailer text in front of it.
+pub fn encrypted_empty_password(before: &str, name: &str) -> Vec<u8> {
+    use md5::{Digest, Md5};
+    const PAD: [u8; 32] = [
+        0x28, 0xBF, 0x4E, 0x5E, 0x4E, 0x75, 0x8A, 0x41, 0x64, 0x00, 0x4E, 0x56, 0xFF, 0xFA, 0x01,
+        0x08, 0x2E, 0x2E, 0x00, 0xB6, 0xD0, 0x68, 0x3E, 0x80, 0x2F, 0x0C, 0xA9, 0xFE, 0x64, 0x53,
+        0x69, 0x7A,
+    ];
+    let id: Vec<u8> = (0..16).collect();
+    let p: i32 = -4;
+    let o = rc4(&Md5::digest(PAD)[..5], &PAD);
+    let mut k = PAD.to_vec();
+    k.extend_from_slice(&o);
+    k.extend_from_slice(&p.to_le_bytes());
+    k.extend_from_slice(&id);
+    let key = &Md5::digest(&k)[..5];
+    let u = rc4(key, &PAD);
+    let mut op = Opts::pages(1);
+    let n = op.first_extra();
+    let idh = hex_of(&id);
+    op.trailer_extra = format!(" /ID [<{idh}> <{idh}>] {before} {name} {n} 0 R");
+    op.extra_objects.push(
+        format!(
+            "<< /Filter /Standard /V 1 /R 2 /P -4 /O <{}> /U <{}> >>",
+            hex_of(&o),
+            hex_of(&u)
+        )
+        .into_bytes(),
+    );
+    build(&op, Layout::Table)
+}
