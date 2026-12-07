@@ -97,6 +97,12 @@ enum Request {
         cert: CertId,
         reply: Sender<Result<Vec<u8>, OvnpError>>,
     },
+    ChangePin {
+        serial: String,
+        old: Zeroizing<String>,
+        new: Zeroizing<String>,
+        reply: Sender<Result<(), OvnpError>>,
+    },
     SetModules(Vec<ModuleInfo>),
 }
 
@@ -150,6 +156,26 @@ impl TokenHandle {
             })
             .map_err(|_| worker_gone())?;
         wait(&rx)
+    }
+
+    /// Changes the user PIN of the token with this serial from `old` to
+    /// `new`. A wrong `old` costs one try, as a login would; a locked token
+    /// is refused without a call. Neither PIN is logged or stored.
+    pub fn change_pin(&self, serial: &str, old: &str, new: &str) -> Result<(), OvnpError> {
+        let (reply, rx) = mpsc::channel();
+        self.tx
+            .send(Request::ChangePin {
+                serial: serial.to_owned(),
+                old: Zeroizing::new(old.to_owned()),
+                new: Zeroizing::new(new.to_owned()),
+                reply,
+            })
+            .map_err(|_| worker_gone())?;
+        // Once sent, a missing answer leaves the outcome unknown.
+        wait(&rx).map_err(|e| match e {
+            OvnpError::Pkcs11(m) => OvnpError::PinChangeUnclear(m),
+            other => other,
+        })
     }
 
     /// A new event stream; each call gets its own receiver.
@@ -248,6 +274,18 @@ impl Worker {
                 }
                 Ok(Request::Export { cert, reply }) => {
                     let _ = reply.send(self.export(&cert));
+                }
+                Ok(Request::ChangePin {
+                    serial,
+                    old,
+                    new,
+                    reply,
+                }) => {
+                    let result = self.change_pin(&serial, &old, &new);
+                    // Fresh counters before the answer, whatever it is: a
+                    // change can lower them, or reset them.
+                    self.scan();
+                    let _ = reply.send(result);
                 }
                 Ok(Request::SetModules(m)) => {
                     self.set_modules(m);
@@ -412,6 +450,103 @@ impl Worker {
             certificate_der: info.der,
             public_key_spki: spki,
         })
+    }
+}
+
+/// What a fresh `C_GetTokenInfo` says, for the checks before `C_SetPIN`.
+pub struct FreshToken<'a> {
+    pub serial: &'a str,
+    pub user_pin_initialized: bool,
+    pub flags: PinFlags,
+    /// `ulMinPinLen` / `ulMaxPinLen` in bytes; 0 when the token does not say.
+    pub min_pin_len: usize,
+    pub max_pin_len: usize,
+}
+
+/// Whether a PIN change for token `asked` may be sent, with a new PIN of
+/// `new_len` bytes. Nothing that fails here reaches the token.
+pub fn pin_change_allowed(
+    asked: &str,
+    fresh: &FreshToken<'_>,
+    new_len: usize,
+) -> Result<(), OvnpError> {
+    if fresh.serial.trim() != asked {
+        return Err(OvnpError::TokenRemoved);
+    }
+    require_user_pin(fresh.user_pin_initialized)?;
+    precheck(pin_state_from_flags(fresh.flags))?;
+    let too_short = fresh.min_pin_len > 0 && new_len < fresh.min_pin_len;
+    let too_long = fresh.max_pin_len > 0 && new_len > fresh.max_pin_len;
+    if too_short || too_long {
+        return Err(OvnpError::PinNotAccepted);
+    }
+    Ok(())
+}
+
+impl Worker {
+    fn change_pin(&self, serial: &str, old: &str, new: &str) -> Result<(), OvnpError> {
+        let token = self
+            .shared
+            .lock()
+            .expect("shared lock")
+            .tokens
+            .iter()
+            .find(|t| t.serial == serial)
+            .cloned()
+            .ok_or(OvnpError::TokenRemoved)?;
+        let module = self
+            .modules
+            .iter()
+            .find(|m| m.info.path == token.module)
+            .ok_or(OvnpError::TokenRemoved)?;
+        let slot = Slot::try_from(token.slot_id).map_err(map_err)?;
+        let fresh = module.ctx.get_token_info(slot).map_err(map_err)?;
+        pin_change_allowed(
+            serial,
+            &FreshToken {
+                serial: fresh.serial_number(),
+                user_pin_initialized: fresh.user_pin_initialized(),
+                flags: PinFlags {
+                    count_low: fresh.user_pin_count_low(),
+                    final_try: fresh.user_pin_final_try(),
+                    locked: fresh.user_pin_locked(),
+                },
+                min_pin_len: fresh.min_pin_length(),
+                max_pin_len: fresh.max_pin_length(),
+            },
+            new.len(),
+        )?;
+        // No login: C_SetPIN in a public session changes the user PIN and
+        // checks the old one itself, so a wrong one costs a single try.
+        let session = module.ctx.open_rw_session(slot).map_err(map_err)?;
+        let old = AuthPin::from(Zeroizing::new(old.to_owned()).as_str());
+        let new = AuthPin::from(Zeroizing::new(new.to_owned()).as_str());
+        let result = session.set_pin(&old, &new).map_err(map_set_pin_err);
+        drop(session);
+        result
+    }
+}
+
+/// What a failed `C_SetPIN` means. Only answers that say the PIN was not
+/// changed are reported as such; anything else, unplugging included, may
+/// have come after the token took the new PIN.
+fn map_set_pin_err(e: P11Error) -> OvnpError {
+    match e {
+        P11Error::Pkcs11(RvError::PinIncorrect, _) => OvnpError::PinIncorrect,
+        P11Error::Pkcs11(RvError::PinLocked, _) => OvnpError::PinLocked,
+        P11Error::Pkcs11(RvError::PinLenRange | RvError::PinInvalid, _) => {
+            OvnpError::PinNotAccepted
+        }
+        // Refused before the PIN was looked at. Never fall back to logging
+        // in: that would be a second PIN check.
+        P11Error::Pkcs11(
+            RvError::FunctionNotSupported
+            | RvError::UserNotLoggedIn
+            | RvError::SessionReadOnly
+            | RvError::TokenWriteProtected,
+            _,
+        ) => OvnpError::Unsupported("this token's driver cannot change the PIN here".into()),
+        other => OvnpError::PinChangeUnclear(map_err(other).to_string()),
     }
 }
 
@@ -674,6 +809,102 @@ fn map_err(e: P11Error) -> OvnpError {
         },
         // Library-level failures carry no secrets, but keep the text short.
         other => OvnpError::Pkcs11(format!("{other}")),
+    }
+}
+
+#[cfg(test)]
+mod pin_change_tests {
+    use cryptoki::context::Function;
+
+    use super::*;
+
+    fn fresh() -> FreshToken<'static> {
+        FreshToken {
+            serial: "S1",
+            user_pin_initialized: true,
+            flags: PinFlags::default(),
+            min_pin_len: 4,
+            max_pin_len: 16,
+        }
+    }
+
+    #[test]
+    fn a_pin_change_is_sent_only_to_the_same_healthy_token() {
+        assert_eq!(pin_change_allowed("S1", &fresh(), 6), Ok(()));
+        assert_eq!(
+            pin_change_allowed("S2", &fresh(), 6),
+            Err(OvnpError::TokenRemoved)
+        );
+        let no_pin = FreshToken {
+            user_pin_initialized: false,
+            ..fresh()
+        };
+        assert!(matches!(
+            pin_change_allowed("S1", &no_pin, 6),
+            Err(OvnpError::Unsupported(_))
+        ));
+        let locked = FreshToken {
+            flags: PinFlags {
+                locked: true,
+                ..PinFlags::default()
+            },
+            ..fresh()
+        };
+        assert_eq!(
+            pin_change_allowed("S1", &locked, 6),
+            Err(OvnpError::PinLocked)
+        );
+        // A final try is still allowed: the user was warned in the dialog.
+        let last = FreshToken {
+            flags: PinFlags {
+                final_try: true,
+                ..PinFlags::default()
+            },
+            ..fresh()
+        };
+        assert_eq!(pin_change_allowed("S1", &last, 6), Ok(()));
+    }
+
+    #[test]
+    fn a_new_pin_outside_the_tokens_lengths_is_never_sent() {
+        assert_eq!(
+            pin_change_allowed("S1", &fresh(), 3),
+            Err(OvnpError::PinNotAccepted)
+        );
+        assert_eq!(
+            pin_change_allowed("S1", &fresh(), 17),
+            Err(OvnpError::PinNotAccepted)
+        );
+        // Zero means the token does not say.
+        let unknown = FreshToken {
+            min_pin_len: 0,
+            max_pin_len: 0,
+            ..fresh()
+        };
+        assert_eq!(pin_change_allowed("S1", &unknown, 40), Ok(()));
+    }
+
+    #[test]
+    fn set_pin_answers() {
+        let e = |rv| map_set_pin_err(P11Error::Pkcs11(rv, Function::SetPIN));
+        assert_eq!(e(RvError::PinIncorrect), OvnpError::PinIncorrect);
+        assert_eq!(e(RvError::PinLocked), OvnpError::PinLocked);
+        assert_eq!(e(RvError::PinLenRange), OvnpError::PinNotAccepted);
+        assert_eq!(e(RvError::PinInvalid), OvnpError::PinNotAccepted);
+        // Refusals that never reached the PIN: nothing changed.
+        for rv in [
+            RvError::FunctionNotSupported,
+            RvError::UserNotLoggedIn,
+            RvError::SessionReadOnly,
+            RvError::TokenWriteProtected,
+        ] {
+            assert!(matches!(e(rv), OvnpError::Unsupported(_)), "{rv:?}");
+        }
+        // Anything else, unplugging included, may have happened after
+        // the token took the new PIN.
+        for rv in [RvError::DeviceRemoved, RvError::DeviceError, RvError::GeneralError] {
+            assert!(matches!(e(rv), OvnpError::PinChangeUnclear(_)), "{rv:?}");
+        }
     }
 }
 

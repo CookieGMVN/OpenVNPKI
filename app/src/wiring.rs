@@ -346,7 +346,8 @@ fn forward_token_events(
     }
 }
 
-fn forget_token(policy: &Mutex<SessionPolicy>, serial: &str) {
+/// Forgets a token's remembered PIN and its silent grants.
+pub fn forget_token(policy: &Mutex<SessionPolicy>, serial: &str) {
     // A poisoned lock still holds the secrets; clear them anyway.
     let mut p = policy.lock().unwrap_or_else(|e| e.into_inner());
     p.forget_token(serial);

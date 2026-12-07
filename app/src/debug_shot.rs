@@ -11,6 +11,8 @@
 //!   `OVNP_SHOT_SUMMARY=text` replaces the document summary;
 //! - `OVNP_SHOT_PAUSED=1` pauses the gateway (the status bar says so);
 //! - `OVNP_SHOT_ADD_SITE=text` opens the Add site dialog with `text`;
+//! - `OVNP_SHOT_CHANGE_PIN=empty|mismatch|done` opens the Change PIN dialog
+//!   for a made-up token (pressing Change reaches no token);
 //! - `OVNP_SHOT_HIDE=1` closes the window (which hides it) after 10 frames;
 //! - `OVNP_SHOT_ON_PROMPT=1` waits for a real prompt to be on screen for 20
 //!   frames before saving (the hidden-window spike).
@@ -48,6 +50,7 @@ pub struct Shot {
     pub waiting: Option<usize>,
     pub paused: bool,
     pub add_site: Option<String>,
+    pub change_pin: Option<String>,
     prompt: Option<String>,
     hide: bool,
     on_prompt: bool,
@@ -92,6 +95,7 @@ impl Shot {
             waiting: var("OVNP_SHOT_WAITING").and_then(|n| n.parse().ok()),
             paused: var("OVNP_SHOT_PAUSED").is_some(),
             add_site: var("OVNP_SHOT_ADD_SITE"),
+            change_pin: var("OVNP_SHOT_CHANGE_PIN"),
             prompt: var("OVNP_SHOT_PROMPT"),
             hide: var("OVNP_SHOT_HIDE").is_some(),
             on_prompt: var("OVNP_SHOT_ON_PROMPT").is_some(),
@@ -280,4 +284,25 @@ fn sample_cert() -> CertInfo {
         sha256_fingerprint_hex: String::new(),
         der: Vec::new(),
     }
+}
+
+/// The Change PIN dialog for `OVNP_SHOT_CHANGE_PIN`, on a made-up token.
+pub fn change_pin(look: &str) -> crate::pages::change_pin::ChangePin {
+    use crate::pages::change_pin::{ChangePin, check};
+    let mut d = ChangePin::new(
+        "ovnp-shot".into(),
+        "CÔNG TY TNHH GIẢI PHÁP ABC".into(),
+        "SoftHSM v2 (OVNP Test)".into(),
+    );
+    match look {
+        "mismatch" => {
+            d.current.push_str("123456");
+            d.new.push_str("246810");
+            d.again.push_str("246801");
+            d.error = check(&d.current, &d.new, &d.again).err();
+        }
+        "done" => d.finish(Ok(())),
+        _ => {}
+    }
+    d
 }

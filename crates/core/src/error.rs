@@ -12,6 +12,13 @@ pub enum OvnpError {
     PinIncorrect,
     #[error("PIN locked")]
     PinLocked,
+    /// The token refused a new PIN (its length or characters).
+    #[error("the token did not accept the new PIN")]
+    PinNotAccepted,
+    /// A PIN change whose outcome is unknown: the token may or may not
+    /// hold the new PIN.
+    #[error("unclear whether the PIN changed: {0}")]
+    PinChangeUnclear(String),
     #[error("PKCS#11 error: {0}")]
     Pkcs11(String),
     #[error("unsupported: {0}")]

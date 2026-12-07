@@ -1,6 +1,7 @@
 //! The four pages behind the side navigation, plus the few text and rule
 //! helpers they share so headings and dividers match the canvas everywhere.
 
+pub mod change_pin;
 pub mod requests;
 pub mod settings;
 pub mod sites;
