@@ -143,7 +143,7 @@ async fn body_deadline(
 /// its body is buffered and keeps it until the response is built, so memory
 /// is bounded however many requests wait behind an open dialog.
 #[derive(Clone)]
-struct PdfSlot(#[allow(dead_code)] Arc<OwnedSemaphorePermit>);
+struct PdfSlot(Arc<OwnedSemaphorePermit>);
 
 /// Waits for a [`PdfSlot`], then reads the body as [`body_deadline`] does.
 /// The deadline covers the read only, not the wait for the slot.
@@ -622,7 +622,7 @@ fn upper_hex(bytes: &[u8]) -> String {
 async fn sign_pdf(
     State(app): State<App>,
     Extension(RequestOrigin(origin)): Extension<RequestOrigin>,
-    Extension(_slot): Extension<PdfSlot>,
+    Extension(slot): Extension<PdfSlot>,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
     let body = match body {
@@ -632,8 +632,9 @@ async fn sign_pdf(
         }
         Err(_) => return ApiError::BAD_REQUEST.into_response(),
     };
-    // `_slot` is held until the response is built.
-    match sign_pdf_flow(&app, body, origin).await {
+    // The slot is held until the response is built, and by any blocking work
+    // still running if the client goes away first.
+    match sign_pdf_flow(&app, body, origin, &slot.0).await {
         Ok(r) => Json(r).into_response(),
         Err(e) => e.into_response(),
     }
@@ -643,7 +644,12 @@ async fn sign_pdf(
 /// signed attributes, timestamps the signature if asked, and returns the
 /// signed file. Nothing reaches the user or the token until the PDF has been
 /// read. Never prints the request: `preview` holds the whole file.
-async fn sign_pdf_flow(app: &App, body: Bytes, origin: String) -> Result<PdfJson, ApiError> {
+async fn sign_pdf_flow(
+    app: &App,
+    body: Bytes,
+    origin: String,
+    slot: &Arc<OwnedSemaphorePermit>,
+) -> Result<PdfJson, ApiError> {
     let b: PdfBody = serde_json::from_slice(&body).map_err(|_| ApiError::BAD_REQUEST)?;
     drop(body);
     let PdfBody {
@@ -701,7 +707,13 @@ async fn sign_pdf_flow(app: &App, body: Bytes, origin: String) -> Result<PdfJson
     let bytes: Arc<[u8]> = bytes.into();
     let prepared = {
         let (bytes, cert_der) = (Arc::clone(&bytes), cert.der.clone());
-        tokio::task::spawn_blocking(move || ovnp_pdfsign::prepare(&bytes, &cert_der, &options, now))
+        // A detached blocking task outlives a dropped request, so it keeps
+        // the slot: parses in flight never exceed the slots.
+        let slot = Arc::clone(slot);
+        tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            ovnp_pdfsign::prepare(&bytes, &cert_der, &options, now)
+        })
     }
     .await
     .map_err(|_| ApiError::INTERNAL)?
@@ -786,12 +798,14 @@ async fn sign_pdf_flow(app: &App, body: Bytes, origin: String) -> Result<PdfJson
         },
     };
     let prepared = Arc::new(prepared);
+    let slot = Arc::clone(slot);
     let timestamper = Arc::clone(&app.state.timestamper);
     let stamp_failed = Arc::new(AtomicBool::new(false));
     let signed = run_sign(app, &req, |r| {
         let prepared = Arc::clone(&prepared);
         let timestamper = Arc::clone(&timestamper);
         let stamp_failed = Arc::clone(&stamp_failed);
+        let slot = Arc::clone(&slot);
         let site_url = site_url.clone();
         let stamp = tsa_target.is_some();
         async move {
@@ -827,11 +841,13 @@ async fn sign_pdf_flow(app: &App, body: Bytes, origin: String) -> Result<PdfJson
             let der = token.as_ref().map(|(t, _)| t.token_der.clone());
             // The self-check re-reads the whole file, so it runs off the
             // async threads too.
-            let pdf =
-                tokio::task::spawn_blocking(move || prepared.finish(&signature, der.as_deref()))
-                    .await
-                    .map_err(|_| unverified())?
-                    .map_err(|_| unverified())?;
+            let pdf = tokio::task::spawn_blocking(move || {
+                let _slot = slot;
+                prepared.finish(&signature, der.as_deref())
+            })
+            .await
+            .map_err(|_| unverified())?
+            .map_err(|_| unverified())?;
             let timestamp = token.map(|(t, host)| PdfTimestamp {
                 time: rfc3339_utc(t.gen_time),
                 tsa: host,
