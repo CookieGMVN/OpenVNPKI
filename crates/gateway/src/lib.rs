@@ -11,4 +11,6 @@ mod server;
 pub use backend::TokenBackend;
 pub use events::{ApprovalDecision, ApprovalRequest, ConnectRequest, GatewayEvent};
 pub use policy::{Clock, SessionPolicy, SystemClock};
-pub use server::{GatewayState, router, serve, serve_with_shutdown};
+pub use server::{
+    GatewayState, ServeLimits, router, serve, serve_with_limits, serve_with_shutdown,
+};

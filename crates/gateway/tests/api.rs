@@ -17,8 +17,8 @@ use ovnp_core::{
     TokenInfo,
 };
 use ovnp_gateway::{
-    ApprovalDecision, ApprovalRequest, GatewayEvent, GatewayState, SessionPolicy, SystemClock,
-    TokenBackend, router, serve, serve_with_shutdown,
+    ApprovalDecision, ApprovalRequest, GatewayEvent, GatewayState, ServeLimits, SessionPolicy,
+    SystemClock, TokenBackend, router, serve, serve_with_limits, serve_with_shutdown,
 };
 use ovnp_store::{RememberPin, RequestLog, SiteKind, Sites};
 use serde_json::{Value, json};
@@ -1507,4 +1507,98 @@ async fn reask_refreshes_state_and_stops_for_vanished_token() {
     assert_eq!(body["error"], "token_removed");
     assert!(no_approval(&h.drain()), "no dialog for a vanished token");
     assert_eq!(h.outcomes(), vec![Outcome::WrongPin, Outcome::TokenRemoved]);
+}
+
+/// Starts the real listener with `limits` on a free port.
+async fn serve_limited(
+    h: &Harness,
+    limits: ServeLimits,
+) -> (std::net::SocketAddr, oneshot::Sender<()>) {
+    let (stop, stop_rx) = oneshot::channel();
+    let (addr, _server) = serve_with_limits(h.state.clone(), 0, stop_rx, limits)
+        .await
+        .unwrap();
+    (addr, stop)
+}
+
+#[tokio::test]
+async fn slow_headers_are_dropped() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let h = harness(FakeBackend::new());
+    let limits = ServeLimits {
+        header_read_timeout: Duration::from_millis(200),
+        max_connections: 64,
+    };
+    let (addr, _stop) = serve_limited(&h, limits).await;
+    let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+    s.write_all(b"GET /v1/status HTTP/1.1\r\n").await.unwrap();
+    let mut buf = Vec::new();
+    timeout(HANG, s.read_to_end(&mut buf))
+        .await
+        .expect("a client sending headers slowly must be dropped")
+        .ok();
+    let text = String::from_utf8_lossy(&buf);
+    assert!(
+        text.is_empty() || text.starts_with("HTTP/1.1 408"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn connections_beyond_cap_wait_for_a_free_slot() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let h = harness(FakeBackend::new());
+    let limits = ServeLimits {
+        header_read_timeout: Duration::from_secs(5),
+        max_connections: 2,
+    };
+    let (addr, _stop) = serve_limited(&h, limits).await;
+    let a = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let _b = tokio::net::TcpStream::connect(addr).await.unwrap();
+    // Let the server accept A and B before C arrives.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut c = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let get = format!(
+        "GET /v1/status HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
+        addr.port()
+    );
+    c.write_all(get.as_bytes()).await.unwrap();
+    let mut first = [0u8; 1];
+    assert!(
+        timeout(Duration::from_millis(300), c.read(&mut first))
+            .await
+            .is_err(),
+        "a third connection was served while two were open"
+    );
+    drop(a);
+    let mut buf = Vec::new();
+    timeout(HANG, c.read_to_end(&mut buf))
+        .await
+        .expect("the waiting connection was never served")
+        .unwrap();
+    let text = String::from_utf8_lossy(&buf);
+    assert!(text.starts_with("HTTP/1.1 200"), "{text}");
+}
+
+#[tokio::test]
+async fn sign_waiting_longer_than_header_timeout_still_succeeds() {
+    let mut h = harness(FakeBackend::new());
+    let limits = ServeLimits {
+        header_read_timeout: Duration::from_millis(200),
+        max_connections: 64,
+    };
+    let (addr, _stop) = serve_limited(&h, limits).await;
+    let body = sign_body(&[7; 32]).to_string();
+    let post = format!(
+        "POST /v1/sign HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nOrigin: {ALLOWED}\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        addr.port(),
+        body.len()
+    );
+    let pending = tokio::spawn(raw_http(addr, post));
+    let a = h.next_approval().await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    a.reply.send(approve("123456")).ok().unwrap();
+    let text = pending.await.unwrap();
+    assert!(text.starts_with("HTTP/1.1 200"), "{text}");
 }

@@ -3,13 +3,14 @@
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
 
 use axum::Router;
 use ovnp_core::{Action, LogEntry, Outcome};
 use ovnp_store::{RememberPin, RequestLog, Sites};
 use time::OffsetDateTime;
 use tokio::net::TcpListener;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::backend::TokenBackend;
@@ -133,13 +134,44 @@ fn build(state: GatewayState, bound_port: Option<u16>, stopping: watch::Receiver
 /// How many ports after `first_port` to try.
 const PORT_ATTEMPTS: u16 = 10;
 
+/// Limits on connections to the listener.
+#[derive(Clone, Copy, Debug)]
+pub struct ServeLimits {
+    /// A client that has not sent its full request headers by then is
+    /// dropped. The approval wait inside `POST /v1/sign` happens after the
+    /// headers, so it is not affected.
+    pub header_read_timeout: Duration,
+    /// Connections open at once. Further connections wait in the OS accept
+    /// queue until one closes.
+    pub max_connections: usize,
+}
+
+impl Default for ServeLimits {
+    fn default() -> Self {
+        ServeLimits {
+            header_read_timeout: Duration::from_secs(10),
+            max_connections: 64,
+        }
+    }
+}
+
+/// Pause after a failed `accept` (for example, out of file descriptors), so
+/// the loop does not spin.
+const ACCEPT_ERROR_PAUSE: Duration = Duration::from_millis(50);
+
 /// Binds `127.0.0.1` on the first free port in `first_port..first_port + 10`
 /// and serves the API there until the returned task is aborted.
 pub async fn serve(
     state: GatewayState,
     first_port: u16,
 ) -> std::io::Result<(SocketAddr, JoinHandle<()>)> {
-    serve_until(state, first_port, std::future::pending()).await
+    serve_until(
+        state,
+        first_port,
+        std::future::pending(),
+        ServeLimits::default(),
+    )
+    .await
 }
 
 /// Like [`serve`], but stops when `shutdown` fires (or its sender is
@@ -152,9 +184,24 @@ pub async fn serve_with_shutdown(
     first_port: u16,
     shutdown: oneshot::Receiver<()>,
 ) -> std::io::Result<(SocketAddr, JoinHandle<()>)> {
-    serve_until(state, first_port, async {
-        let _ = shutdown.await;
-    })
+    serve_with_limits(state, first_port, shutdown, ServeLimits::default()).await
+}
+
+/// [`serve_with_shutdown`] with explicit [`ServeLimits`].
+pub async fn serve_with_limits(
+    state: GatewayState,
+    first_port: u16,
+    shutdown: oneshot::Receiver<()>,
+    limits: ServeLimits,
+) -> std::io::Result<(SocketAddr, JoinHandle<()>)> {
+    serve_until(
+        state,
+        first_port,
+        async {
+            let _ = shutdown.await;
+        },
+        limits,
+    )
     .await
 }
 
@@ -162,6 +209,7 @@ async fn serve_until(
     state: GatewayState,
     first_port: u16,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+    limits: ServeLimits,
 ) -> std::io::Result<(SocketAddr, JoinHandle<()>)> {
     let mut last_err = None;
     for offset in 0..PORT_ATTEMPTS {
@@ -177,18 +225,64 @@ async fn serve_until(
                     shutdown.await;
                     let _ = stop_tx.send(true);
                 };
-                let handle = tokio::spawn(async move {
-                    // Only returns on a listener error or after shutdown.
-                    let _ = axum::serve(listener, app)
-                        .with_graceful_shutdown(signal)
-                        .await;
-                });
+                let handle = tokio::spawn(accept_loop(listener, app, signal, limits));
                 return Ok((addr, handle));
             }
             Err(e) => last_err = Some(e),
         }
     }
     Err(last_err.unwrap_or_else(|| std::io::Error::other("no port available")))
+}
+
+/// Serves connections until `signal` fires: at most `max_connections` at
+/// once, each with a header read timeout. On shutdown the listener closes at
+/// once and the task ends when the last connection has finished.
+async fn accept_loop(
+    listener: TcpListener,
+    app: Router,
+    signal: impl std::future::Future<Output = ()> + Send + 'static,
+    limits: ServeLimits,
+) {
+    use hyper::server::conn::http1;
+    use hyper_util::rt::{TokioIo, TokioTimer};
+    use hyper_util::server::graceful::GracefulShutdown;
+    use hyper_util::service::TowerToHyperService;
+
+    let graceful = GracefulShutdown::new();
+    let slots = Arc::new(Semaphore::new(limits.max_connections.max(1)));
+    tokio::pin!(signal);
+    loop {
+        // Take a slot before accepting, so a full gateway leaves new
+        // connections waiting in the OS queue.
+        let slot = tokio::select! {
+            () = &mut signal => break,
+            s = Arc::clone(&slots).acquire_owned() => match s {
+                Ok(s) => s,
+                Err(_) => break,
+            },
+        };
+        let stream = tokio::select! {
+            () = &mut signal => break,
+            r = listener.accept() => match r {
+                Ok((stream, _)) => stream,
+                Err(_) => {
+                    tokio::time::sleep(ACCEPT_ERROR_PAUSE).await;
+                    continue;
+                }
+            },
+        };
+        let conn = http1::Builder::new()
+            .timer(TokioTimer::new())
+            .header_read_timeout(limits.header_read_timeout)
+            .serve_connection(TokioIo::new(stream), TowerToHyperService::new(app.clone()));
+        let conn = graceful.watch(conn);
+        tokio::spawn(async move {
+            let _ = conn.await;
+            drop(slot);
+        });
+    }
+    drop(listener);
+    graceful.shutdown().await;
 }
 
 #[cfg(test)]
