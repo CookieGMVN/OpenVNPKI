@@ -100,3 +100,5 @@ Kế hoạch giai đoạn 1 là tài liệu làm việc nội bộ cho quá trì
 ## Giấy phép
 
 Mã nguồn: [MIT](LICENSE). Đặc tả giao thức (`docs/protocol/`): [CC BY 4.0](docs/protocol/LICENSE.md). OpenSC và các trình điều khiển PKCS#11 của nhà cung cấp giữ giấy phép riêng của chúng. OVNP không đóng gói kèm trình điều khiển độc quyền của nhà cung cấp.
+
+Bộ chuyển đổi OpenSC trong [`adapters/opensc-castle/`](adapters/opensc-castle/) dùng giấy phép LGPL-2.1-or-later giống OpenSC, không phải MIT.

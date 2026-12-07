@@ -98,3 +98,5 @@ OVNP will ask whether `http://localhost:8000` may connect. Allow it, pick a cert
 ## License
 
 Code: [MIT](LICENSE). Protocol specification (`docs/protocol/`): [CC BY 4.0](docs/protocol/LICENSE.md). OpenSC and any vendor PKCS#11 drivers keep their own licenses. OVNP does not bundle proprietary vendor drivers.
+
+The OpenSC adapter in [`adapters/opensc-castle/`](adapters/opensc-castle/) is licensed under LGPL-2.1-or-later, like OpenSC, not MIT.
