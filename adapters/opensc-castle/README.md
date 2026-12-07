@@ -16,6 +16,7 @@ This directory adds a small PKCS#15 emulator for that layout to OpenSC 0.27.1 an
 - It defines one user PIN (4 to 16 characters). The token label is "Feitian Castle", and the serial number is the chip's own serial, read with the driver's GET DATA command.
 - Listing the token sends only SELECT FILE, READ BINARY and GET DATA. The PIN goes to the card only when you log in, through the `epass2003` driver's standard PIN check (GET CHALLENGE, then EXTERNAL AUTHENTICATE).
 - The number of PIN tries left cannot be read without the PIN, so it is always reported as unknown. OVNP therefore cannot warn you before your last try. Type the PIN carefully.
+- It cannot change the PIN, and the token is reported as write-protected, so OVNP does not offer Change PIN for it. Use your CA's own tool to change the PIN. OpenSC's `epass2003` PIN change reads a file (`3F00/5015/9F00`) that Castle tokens do not have, so it fails after checking the old PIN and before writing anything. Even if it worked, it would store the PIN the OpenSC way, and the CA's own driver might not accept the result.
 - The token stays write-protected. Once the token is bound, the driver is switched to an "MSCP mode" in which it signs with the key at file `0xA000 | key reference` and refuses to erase the card or write keys. These driver changes come from pull request #3835, by Manoel Neto.
 - Everything read from the token is treated as untrusted. Every length is checked, and a malformed object is skipped and logged.
 

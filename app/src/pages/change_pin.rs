@@ -148,7 +148,7 @@ pub fn error_text(e: &OvnpError) -> String {
         OvnpError::PinNotAccepted => t!("change_pin.not_accepted"),
         OvnpError::TokenRemoved | OvnpError::NoSuchCert => t!("change_pin.removed"),
         OvnpError::Unsupported(_) => t!("change_pin.unsupported"),
-        OvnpError::PinChangeUnclear(_) => t!("change_pin.unclear"),
+        OvnpError::PinChangeUnclear(answer) => t!("change_pin.unclear", error = answer),
         OvnpError::Pkcs11(_) => t!("change_pin.failed", error = e.to_string()),
     }
     .into_owned()
@@ -199,7 +199,8 @@ pub fn change_pin_modal(
                 return;
             }
             if state.unclear {
-                let text = t!("change_pin.unclear");
+                // Set by `finish`, with the details in it.
+                let text = state.error.clone().unwrap_or_default();
                 ui.add(egui::Label::new(RichText::new(text).color(pal.warn)).wrap());
                 return;
             }
@@ -378,6 +379,18 @@ mod tests {
         assert!(other.contains("CKR_DEVICE_ERROR"), "{other}");
     }
 
+    /// The details (the driver's answer, or a timeout) are the only clue
+    /// to why a change went wrong.
+    #[test]
+    fn an_unclear_change_shows_the_drivers_answer() {
+        for lang in ["en", "vi"] {
+            let _l = crate::test_locale(lang);
+            let text = error_text(&OvnpError::PinChangeUnclear("GeneralError".into()));
+            assert!(text.contains("GeneralError"), "{lang}: {text}");
+            assert!(!text.contains("%{"), "{lang}: {text}");
+        }
+    }
+
     #[test]
     fn a_wrong_current_pin_clears_only_that_field() {
         let _l = crate::test_locale("en");
@@ -415,7 +428,8 @@ mod tests {
         d.finish(Err(OvnpError::PinChangeUnclear("timeout".into())));
         assert!(d.current.is_empty() && d.new.is_empty() && d.again.is_empty());
         let mut h = harness(d, PinState::Ok);
-        assert!(h.query_by_label(&t!("change_pin.unclear")).is_some());
+        let shown = error_text(&OvnpError::PinChangeUnclear("timeout".into()));
+        assert!(h.query_by_label(&shown).is_some());
         assert_eq!(h.query_all_by_role(Role::PasswordInput).count(), 0);
         assert!(
             h.query_by_role_and_label(Role::Button, &t!("change_pin.change"))

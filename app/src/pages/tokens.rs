@@ -387,9 +387,17 @@ fn cert_grid(
                     ui.spacing_mut().item_spacing.x = 6.0;
                     let button = |text| Button::new(text).min_size(vec2(0.0, 26.0));
                     let unlocked = token.pin_state != PinState::Locked;
+                    let why_not = if token.write_protected {
+                        t!("change_pin.unsupported")
+                    } else {
+                        t!("change_pin.locked_hint")
+                    };
                     let change = ui
-                        .add_enabled(unlocked, button(t!("tokens.change_pin")))
-                        .on_disabled_hover_text(t!("change_pin.locked_hint"));
+                        .add_enabled(
+                            unlocked && !token.write_protected,
+                            button(t!("tokens.change_pin")),
+                        )
+                        .on_disabled_hover_text(why_not);
                     if change.clicked() {
                         action = Some(TokensAction::ChangePin {
                             serial: token.serial.clone(),
@@ -452,6 +460,7 @@ mod tests {
             module: "/x/libsofthsm2.so".into(),
             pin_state,
             certs: vec![crate::approval::tests::cert()],
+            write_protected: false,
         }
     }
 
@@ -514,6 +523,37 @@ mod tests {
         b.click();
         h.run_steps(2);
         assert_eq!(h.state().1, None);
+    }
+
+    #[test]
+    fn change_pin_is_off_on_a_write_protected_token() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let _l = crate::test_locale("en");
+        let mut h = harness(TokenInfo {
+            write_protected: true,
+            ..token(PinState::Ok)
+        });
+        let label = t!("tokens.change_pin");
+        let b = h.get_by_role_and_label(Role::Button, &label);
+        assert!(b.accesskit_node().is_disabled());
+        b.click();
+        h.run_steps(2);
+        assert_eq!(h.state().1, None);
+    }
+
+    #[test]
+    fn a_disabled_change_pin_says_why() {
+        use egui_kittest::kittest::Queryable;
+        let _l = crate::test_locale("en");
+        let mut h = harness(TokenInfo {
+            write_protected: true,
+            ..token(PinState::Ok)
+        });
+        h.get_by_role_and_label(Role::Button, &t!("tokens.change_pin"))
+            .hover();
+        h.run_steps(30);
+        assert!(h.query_by_label(&t!("change_pin.unsupported")).is_some());
+        assert!(h.query_by_label(&t!("change_pin.locked_hint")).is_none());
     }
 
     #[test]
