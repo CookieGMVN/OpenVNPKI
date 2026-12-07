@@ -355,6 +355,7 @@ impl Worker {
                         locked: ti.user_pin_locked(),
                     }),
                     certs: Vec::new(),
+                    write_protected: ti.write_protected(),
                 });
             }
         }
@@ -461,6 +462,8 @@ pub struct FreshToken<'a> {
     /// `ulMinPinLen` / `ulMaxPinLen` in bytes; 0 when the token does not say.
     pub min_pin_len: usize,
     pub max_pin_len: usize,
+    /// `CKF_WRITE_PROTECTED`. Changing the PIN is a write.
+    pub write_protected: bool,
 }
 
 /// Whether a PIN change for token `asked` may be sent, with a new PIN of
@@ -474,6 +477,9 @@ pub fn pin_change_allowed(
         return Err(OvnpError::TokenRemoved);
     }
     require_user_pin(fresh.user_pin_initialized)?;
+    if fresh.write_protected {
+        return Err(OvnpError::Unsupported("this token is write-protected".into()));
+    }
     precheck(pin_state_from_flags(fresh.flags))?;
     let too_short = fresh.min_pin_len > 0 && new_len < fresh.min_pin_len;
     let too_long = fresh.max_pin_len > 0 && new_len > fresh.max_pin_len;
@@ -513,6 +519,7 @@ impl Worker {
                 },
                 min_pin_len: fresh.min_pin_length(),
                 max_pin_len: fresh.max_pin_length(),
+                write_protected: fresh.write_protected(),
             },
             new.len(),
         )?;
@@ -825,7 +832,23 @@ mod pin_change_tests {
             flags: PinFlags::default(),
             min_pin_len: 4,
             max_pin_len: 16,
+            write_protected: false,
         }
+    }
+
+    /// OpenSC's Castle adapter marks its tokens read-only. A PIN change
+    /// there would check the PIN, then fail before writing; and a PIN
+    /// written by OpenSC may not work with the CA's own driver.
+    #[test]
+    fn a_write_protected_token_is_refused_before_the_pin_is_sent() {
+        let read_only = FreshToken {
+            write_protected: true,
+            ..fresh()
+        };
+        assert!(matches!(
+            pin_change_allowed("S1", &read_only, 6),
+            Err(OvnpError::Unsupported(_))
+        ));
     }
 
     #[test]
@@ -1157,6 +1180,7 @@ mod tests {
                 sha256_fingerprint_hex: String::new(),
                 der: vec![],
             }],
+            write_protected: false,
         }
     }
 

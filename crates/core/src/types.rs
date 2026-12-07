@@ -71,6 +71,9 @@ pub struct TokenInfo {
     pub module: PathBuf,
     pub pin_state: PinState,
     pub certs: Vec<CertInfo>,
+    /// `CKF_WRITE_PROTECTED`: OVNP does not offer to change the PIN.
+    #[serde(default)]
+    pub write_protected: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

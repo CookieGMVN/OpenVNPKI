@@ -139,6 +139,7 @@ fn token() -> TokenInfo {
         module: "/x/lib.so".into(),
         pin_state: PinState::Ok,
         certs: vec![cert()],
+        write_protected: false,
     }
 }
 
