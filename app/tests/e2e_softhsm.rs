@@ -58,6 +58,7 @@ async fn run(module: String) {
         RequestLog::open(&dir.path().join("requests.jsonl")).unwrap(),
     ));
     let state = GatewayState {
+        timestamper: Arc::new(ovnp_gateway::UnavailableTimestamper),
         backend: Arc::new(worker),
         sites: Arc::new(RwLock::new(sites)),
         ask_unknown: Arc::new(AtomicBool::new(true)),

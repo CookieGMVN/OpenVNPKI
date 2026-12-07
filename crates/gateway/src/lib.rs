@@ -7,6 +7,7 @@ mod origin;
 pub mod policy;
 mod routes;
 mod server;
+pub mod tsa;
 
 pub use backend::TokenBackend;
 pub use events::{ApprovalDecision, ApprovalRequest, ConnectRequest, GatewayEvent};
@@ -14,3 +15,4 @@ pub use policy::{Clock, SessionPolicy, SystemClock};
 pub use server::{
     GatewayState, ServeLimits, router, serve, serve_with_limits, serve_with_shutdown,
 };
+pub use tsa::{Timestamper, TsaCall, TsaError, UnavailableTimestamper};

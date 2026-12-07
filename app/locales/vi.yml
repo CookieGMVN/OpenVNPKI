@@ -148,6 +148,9 @@ settings:
   driver_remove: "Gỡ"
   no_drivers: "Chưa tìm thấy trình điều khiển PKCS#11. Hãy cài trình điều khiển của token, hoặc thêm thư viện bên dưới."
   library_filter: "Thư viện PKCS#11"
+  tsa: "Máy chủ dấu thời gian"
+  tsa_hint: "Để trống: CA Chính phủ (tsa.ca.gov.vn)"
+  tsa_invalid: "Không phải địa chỉ http(s)"
   port_invalid: "Chọn cổng từ 1024 đến 65535."
   port_restart: "Có hiệu lực sau khi cổng kết nối khởi động lại."
 

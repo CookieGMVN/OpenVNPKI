@@ -9,7 +9,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub use log::RequestLog;
-pub use settings::{Language, RememberPin, Settings, ThemePref};
+pub use settings::{Language, RememberPin, Settings, ThemePref, valid_tsa_url};
 pub use sites::{AllowedSite, BlockedSite, MAX_BLOCKED, SiteKind, Sites, normalize_origin};
 
 #[derive(Debug, thiserror::Error)]

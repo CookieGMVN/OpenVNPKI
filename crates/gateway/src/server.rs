@@ -45,6 +45,7 @@ pub struct GatewayState {
     pub policy: Arc<Mutex<SessionPolicy>>,
     pub events: mpsc::Sender<GatewayEvent>,
     pub log: Arc<Mutex<RequestLog>>,
+    pub timestamper: Arc<dyn crate::tsa::Timestamper>,
 }
 
 /// Router-internal state: the public state plus per-router bookkeeping.
@@ -330,6 +331,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (tx, _rx) = mpsc::channel(4);
         let state = GatewayState {
+            timestamper: Arc::new(crate::tsa::UnavailableTimestamper),
             backend: Arc::new(NoTokens),
             sites: Arc::new(RwLock::new(Sites::default())),
             ask_unknown: Arc::new(AtomicBool::new(true)),

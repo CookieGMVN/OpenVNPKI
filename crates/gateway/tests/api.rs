@@ -162,6 +162,7 @@ fn harness_with_capacity(backend: FakeBackend, capacity: usize) -> Harness {
     let (tx, rx) = mpsc::channel(capacity);
     let backend = Arc::new(backend);
     let state = GatewayState {
+        timestamper: Arc::new(ovnp_gateway::UnavailableTimestamper),
         backend: backend.clone(),
         sites: Arc::new(RwLock::new(sites)),
         ask_unknown: Arc::new(AtomicBool::new(true)),
