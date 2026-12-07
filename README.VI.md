@@ -67,7 +67,8 @@ sequenceDiagram
 
 - Tìm các token đang cắm qua OpenSC, qua trình điều khiển của nhà cung cấp cài ở các vị trí đã biết, hoặc qua bất kỳ thư viện PKCS#11 nào bạn thêm trong Cài đặt.
 - Hiển thị từng chứng thư số: chủ sở hữu, mã số thuế (MST) hoặc số định danh, tổ chức cấp, thời hạn và trạng thái PIN. Có thể xuất chứng thư ra tệp.
-- Cung cấp [Giao thức ký cục bộ OVNP](docs/protocol/ovnp-local-signing-protocol-v1.vi.md) tại `127.0.0.1:52080`: `GET /v1/status`, `GET /v1/certificates` và `POST /v1/sign` (RSA, hoặc ECDSA P-256, trên mã băm SHA-256).
+- Cung cấp [Giao thức ký cục bộ OVNP](docs/protocol/ovnp-local-signing-protocol-v1.vi.md) tại `127.0.0.1:52080`: `GET /v1/status`, `GET /v1/certificates`, `POST /v1/sign` (RSA, hoặc ECDSA P-256, trên mã băm SHA-256) và `POST /v1/sign/xml`.
+- Ký hóa đơn điện tử theo định dạng XML của Tổng cục Thuế với vai trò người bán. Trang web gửi cả hóa đơn; OVNP tự đọc hóa đơn, hiển thị số hóa đơn, người mua và tổng tiền trong hộp thoại phê duyệt, cảnh báo khi mã số thuế người bán không phải mã số thuế trong chứng thư số, rồi trả về hóa đơn đã ký. Tính năng này mới, chưa được đối chiếu với hóa đơn thật của cơ quan thuế.
 - Chạy trên thanh menu, bằng tiếng Việt hoặc tiếng Anh, với giao diện sáng và tối. Có thể tự mở khi bạn đăng nhập máy; tính năng này tắt cho đến khi bạn bật.
 
 ## Token
@@ -112,13 +113,15 @@ const res = await fetch(`${base}/v1/sign`, {
 const { signature, certificate } = await res.json();
 ```
 
+Với hóa đơn điện tử, hãy gửi chính hóa đơn đến `POST /v1/sign/xml` kèm `profile: "vn-einvoice"`. OVNP cho người dùng thấy nội dung của hóa đơn, chứ không phải lời mô tả của trang web, rồi trả về XML đã ký. Xem [Mục 6.4](docs/protocol/ovnp-local-signing-protocol-v1.vi.md#64-post-v1signxml) của đặc tả.
+
 - Đặc tả: [docs/protocol/ovnp-local-signing-protocol-v1.vi.md](docs/protocol/ovnp-local-signing-protocol-v1.vi.md) (bản gốc tiếng Anh: [ovnp-local-signing-protocol-v1.md](docs/protocol/ovnp-local-signing-protocol-v1.md))
 - OpenAPI 3.1: [docs/protocol/openapi.yaml](docs/protocol/openapi.yaml)
 - Ví dụ đầy đủ nằm ở Phụ lục A của đặc tả, và một trang thử chạy được nằm trong [tools/testpage/](tools/testpage/).
 
 ## Lộ trình
 
-- **Giai đoạn 2:** ký XML cho hóa đơn điện tử và tờ khai thuế, ký PDF, dấu thời gian từ dịch vụ TSA của CA Chính phủ, chứng chỉ HTTPS cục bộ (cho Safari), bộ JS SDK, và đổi PIN.
+- **Giai đoạn 2:** ký XML cho hóa đơn điện tử (đã xong, cần đối chiếu với hóa đơn thật) và tờ khai thuế, ký PDF, dấu thời gian từ dịch vụ TSA của CA Chính phủ, chứng chỉ HTTPS cục bộ (cho Safari), bộ JS SDK, và đổi PIN.
 - **Giai đoạn 3:** Windows và Linux, bộ cài đặt, ký mã nguồn và tự động cập nhật.
 - **Sau đó:** bộ chuyển đổi cho giao thức cục bộ của các plugin CA hiện có, để các trang web làm cho những plugin đó chạy được với OVNP mà không cần sửa.
 

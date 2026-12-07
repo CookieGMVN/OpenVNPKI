@@ -67,6 +67,21 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 Trang tự kiểm tra chữ ký và hiện "Signature valid" hoặc mã lỗi.
 
+Trang còn có mục "E-invoice (XML)", điền sẵn một hóa đơn mẫu do dự án tự tạo. Nút "Sign invoice" gửi cả hóa đơn đến `POST /v1/sign/xml`. Cửa sổ OVNP hiển thị số hóa đơn, người mua và tổng tiền mà OVNP đọc được từ hóa đơn. Với chứng thư RSA của SoftHSM, mã số thuế người bán khớp; với chứng thư EC, OVNP sẽ cảnh báo là không khớp. Sau khi bạn duyệt, trang cho tải về hóa đơn đã ký.
+
+## Kiểm tra chữ ký XML bằng một trình xác minh khác
+
+OVNP tự xác minh mọi chữ ký XML trước khi trả về. Để kiểm tra kết quả bằng một bản triển khai độc lập là signxml (lxml và libxml2):
+
+```sh
+python3 -m venv .venv-xml && .venv-xml/bin/pip install signxml
+mkdir -p .ovnp-test/xml
+OVNP_XMLDSIG_SAMPLES="$PWD/.ovnp-test/xml" cargo test -p ovnp-xmldsig --test einvoice write_samples
+.venv-xml/bin/python scripts/verify-xmldsig.py .ovnp-test/xml
+```
+
+Test này ghi ra bốn mẫu đã ký (RSA, EC, một hóa đơn có thêm namespace, và một hóa đơn không có `DSCKS`), đều từ dữ liệu tự tạo và khóa thử. Script in "valid" cho từng mẫu, hoặc lý do thất bại. Đường dẫn phải là đường dẫn tuyệt đối, vì cargo chạy test từ thư mục của crate.
+
 ## Thông báo trên macOS và ứng dụng dev
 
 Trên macOS, `cargo run` chạy một tệp thực thi trần mà macOS không coi là ứng dụng. Thông báo của nó được gửi dưới tên một ứng dụng khác, và OVNP không bao giờ hiện trong System Settings → Notifications.
@@ -105,6 +120,7 @@ Một số token ePass2003 của MATBAO-CA cần bản OpenSC riêng của OVNP.
 | `crates/gateway/` | cổng kết nối HTTP cục bộ, cùng chính sách kiểm tra nguồn gọi và duyệt ký |
 | `crates/pkcs11/` | tìm trình điều khiển, token worker, phân tích chứng thư và ký |
 | `crates/store/` | cài đặt, danh sách trang web được phép và nhật ký yêu cầu |
+| `crates/xmldsig/` | đọc và ký tài liệu XML: chuẩn hóa (canonicalization) và cấu hình hóa đơn điện tử |
 | `adapters/opensc-castle/` | trình giả lập OpenSC cho token Feitian Castle (giấy phép LGPL) |
 | `tools/testpage/` | trang web để thử giao thức |
 | `docs/protocol/` | đặc tả giao thức và mô tả OpenAPI |

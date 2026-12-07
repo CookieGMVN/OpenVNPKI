@@ -65,6 +65,21 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 The page checks the signature itself. It says "Signature valid" or shows the error code.
 
+The page also has an "E-invoice (XML)" section, filled with an invented sample invoice. "Sign invoice" sends the whole invoice to `POST /v1/sign/xml`. The OVNP window shows the invoice number, buyer and total it read from the invoice. With the SoftHSM RSA certificate, the seller's tax code matches; with the EC certificate, OVNP warns that it does not. After you approve, the page offers the signed invoice as a download.
+
+## Check XML signatures with another verifier
+
+OVNP verifies every XML signature itself before returning it. To check its output with an independent implementation, signxml (lxml and libxml2):
+
+```sh
+python3 -m venv .venv-xml && .venv-xml/bin/pip install signxml
+mkdir -p .ovnp-test/xml
+OVNP_XMLDSIG_SAMPLES="$PWD/.ovnp-test/xml" cargo test -p ovnp-xmldsig --test einvoice write_samples
+.venv-xml/bin/python scripts/verify-xmldsig.py .ovnp-test/xml
+```
+
+The test writes four signed samples (RSA, EC, an invoice with an extra namespace, and one without `DSCKS`), all from invented data and test keys. The script prints "valid" for each, or the reason it failed. The path must be absolute, because cargo runs tests from the crate's directory.
+
 ## macOS notifications and the dev app
 
 On macOS, `cargo run` starts a bare binary that macOS does not treat as an app. Its notifications go out under another app's name, and OVNP never appears in System Settings → Notifications.
@@ -103,6 +118,7 @@ Some MATBAO-CA ePass2003 tokens need OVNP's own OpenSC build. See [adapters/open
 | `crates/gateway/` | the localhost HTTP gateway and its origin and approval policy |
 | `crates/pkcs11/` | driver discovery, the token worker, certificate parsing and signing |
 | `crates/store/` | settings, allowed sites and the request log |
+| `crates/xmldsig/` | reading and signing XML documents: canonicalization and the e-invoice profile |
 | `adapters/opensc-castle/` | the OpenSC emulator for Feitian Castle tokens (LGPL) |
 | `tools/testpage/` | a browser page for trying the protocol |
 | `docs/protocol/` | the protocol specification and OpenAPI description |
