@@ -61,12 +61,28 @@ extern "C" {
 #define FTCASTLE_CKA_CERTIFICATE_TYPE		0x080u
 #define FTCASTLE_CKA_CERTIFICATE_CATEGORY	0x087u
 #define FTCASTLE_CKA_ID				0x102u
+#define FTCASTLE_CKA_KEY_TYPE			0x100u
+#define FTCASTLE_CKA_DECRYPT			0x105u
+#define FTCASTLE_CKA_SIGN			0x108u
+#define FTCASTLE_CKA_SIGN_RECOVER		0x109u
+#define FTCASTLE_CKA_MODULUS			0x120u
+/* Vendor attribute: the card's internal key handle (0xA0xx for private
+ * keys, 0x80xx for public keys), u32 little-endian. */
+#define FTCASTLE_CKA_VENDOR_KEY_HANDLE		0x80000100u
 
 #define FTCASTLE_CKO_CERTIFICATE		1u
 #define FTCASTLE_CKO_PUBLIC_KEY			2u
 #define FTCASTLE_CKO_PRIVATE_KEY		3u
 #define FTCASTLE_CKC_X_509			0u
 #define FTCASTLE_CK_CERTIFICATE_CATEGORY_AUTHORITY 2u
+#define FTCASTLE_CKK_RSA			0u
+
+/* Private key handles the ePass2003 driver can address in MSCP mode: it
+ * rebuilds the file ID as 0xA000 | key_ref (one byte), so only handles
+ * 0xA020..0xA0FF survive the round trip. Anything else would address a
+ * different key or none, so such keys are not published. */
+#define FTCASTLE_PRIV_HANDLE_MIN		0xA020u
+#define FTCASTLE_PRIV_HANDLE_MAX		0xA0FFu
 
 struct ftcastle_dir_entry {
 	unsigned int fid;			/* host order; 0xFFFF for a folder */
@@ -113,6 +129,17 @@ struct ftcastle_object {
 	struct ftcastle_bytes value;	/* CKA_VALUE */
 	struct ftcastle_bytes id;	/* CKA_ID */
 	struct ftcastle_bytes label;	/* CKA_LABEL, UTF-8, maybe no NUL */
+	int has_key_type;
+	uint32_t key_type;		/* CKA_KEY_TYPE */
+	int has_vendor_handle;
+	uint32_t vendor_handle;		/* FTCASTLE_CKA_VENDOR_KEY_HANDLE */
+	int has_sign;
+	unsigned char sign;		/* CKA_SIGN */
+	int has_sign_recover;
+	unsigned char sign_recover;	/* CKA_SIGN_RECOVER */
+	int has_decrypt;
+	unsigned char decrypt;		/* CKA_DECRYPT */
+	struct ftcastle_bytes modulus;	/* CKA_MODULUS, big-endian */
 };
 
 /*
@@ -129,6 +156,17 @@ int ftcastle_parse_object(const unsigned char *buf, size_t len, struct ftcastle_
 
 /* True for an X.509 certificate object with a non-empty value. */
 int ftcastle_object_is_x509_cert(const struct ftcastle_object *obj);
+
+/*
+ * True for an RSA private key that can be published: CKA_KEY_TYPE is RSA,
+ * the modulus has a non-zero byte, and the vendor key handle is in
+ * FTCASTLE_PRIV_HANDLE_MIN..FTCASTLE_PRIV_HANDLE_MAX.
+ */
+int ftcastle_object_is_rsa_private_key(const struct ftcastle_object *obj);
+
+/* Key size in bits from CKA_MODULUS, not counting leading zero bytes;
+ * 0 when there is no modulus. */
+size_t ftcastle_modulus_bits(const struct ftcastle_object *obj);
 
 /*
  * Copy a CKA_LABEL into out (size outlen, > 0) as a NUL-terminated

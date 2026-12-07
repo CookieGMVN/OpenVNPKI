@@ -149,6 +149,16 @@ take_u32(const unsigned char *v, uint32_t vlen, int *has, uint32_t *out)
 }
 
 static int
+take_bool(const unsigned char *v, uint32_t vlen, int *has, unsigned char *out)
+{
+	if (*has || vlen != 1)
+		return FTCASTLE_ERR_BAD_ATTR;
+	*has = 1;
+	*out = v[0] ? 1 : 0;
+	return FTCASTLE_OK;
+}
+
+static int
 take_bytes(const unsigned char *v, uint32_t vlen, struct ftcastle_bytes *out)
 {
 	if (out->ptr != NULL)
@@ -222,6 +232,24 @@ ftcastle_parse_object(const unsigned char *buf, size_t len, struct ftcastle_obje
 		case FTCASTLE_CKA_LABEL:
 			r = take_bytes(v, vlen, &obj->label);
 			break;
+		case FTCASTLE_CKA_KEY_TYPE:
+			r = take_u32(v, vlen, &obj->has_key_type, &obj->key_type);
+			break;
+		case FTCASTLE_CKA_VENDOR_KEY_HANDLE:
+			r = take_u32(v, vlen, &obj->has_vendor_handle, &obj->vendor_handle);
+			break;
+		case FTCASTLE_CKA_SIGN:
+			r = take_bool(v, vlen, &obj->has_sign, &obj->sign);
+			break;
+		case FTCASTLE_CKA_SIGN_RECOVER:
+			r = take_bool(v, vlen, &obj->has_sign_recover, &obj->sign_recover);
+			break;
+		case FTCASTLE_CKA_DECRYPT:
+			r = take_bool(v, vlen, &obj->has_decrypt, &obj->decrypt);
+			break;
+		case FTCASTLE_CKA_MODULUS:
+			r = take_bytes(v, vlen, &obj->modulus);
+			break;
 		default:
 			break;	/* not used; skipped */
 		}
@@ -244,6 +272,31 @@ ftcastle_object_is_x509_cert(const struct ftcastle_object *obj)
 	if (obj->has_cert_type && obj->cert_type != FTCASTLE_CKC_X_509)
 		return 0;
 	return obj->value.ptr != NULL && obj->value.len > 0;
+}
+
+size_t
+ftcastle_modulus_bits(const struct ftcastle_object *obj)
+{
+	size_t i;
+
+	if (obj == NULL || obj->modulus.ptr == NULL)
+		return 0;
+	for (i = 0; i < obj->modulus.len && obj->modulus.ptr[i] == 0; i++)
+		;
+	return (obj->modulus.len - i) * 8;
+}
+
+int
+ftcastle_object_is_rsa_private_key(const struct ftcastle_object *obj)
+{
+	if (obj == NULL || !obj->has_class || obj->cls != FTCASTLE_CKO_PRIVATE_KEY)
+		return 0;
+	if (!obj->has_key_type || obj->key_type != FTCASTLE_CKK_RSA)
+		return 0;
+	if (!obj->has_vendor_handle || obj->vendor_handle < FTCASTLE_PRIV_HANDLE_MIN
+			|| obj->vendor_handle > FTCASTLE_PRIV_HANDLE_MAX)
+		return 0;
+	return ftcastle_modulus_bits(obj) > 0;
 }
 
 size_t

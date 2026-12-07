@@ -29,11 +29,22 @@
  *   3F00/2003/xxxx   one EF per PKCS#11 object, entries in folder "pkcs11",
  *                    each a list of (u32 LE type, u32 LE length, value)
  *
- * This emulator exposes the X.509 certificates only. It defines no PIN
- * object and no private key object, and it sends only SELECT FILE, READ
- * BINARY and the driver's GET DATA (serial number). It never authenticates
- * to the card: how the Castle middleware presents the PIN is not known,
- * and every wrong guess would use up one of the token's few PIN tries.
+ * This emulator publishes the X.509 certificates, the RSA private keys and
+ * one user PIN. Binding sends only SELECT FILE, READ BINARY and the
+ * driver's GET DATA (serial number); the card is authenticated to only when
+ * a caller presents a PIN, through the ePass2003 driver's standard
+ * EXTERNAL AUTHENTICATE PIN check.
+ *
+ * The PIN and private key settings follow OpenSC pull request #3835 by
+ * Manoel Neto (https://github.com/OpenSC/OpenSC/pull/3835). Keys are
+ * addressed by their raw vendor handle: once binding succeeds the driver is
+ * switched to MSCP mode (SC_CARDCTL_ENTERSAFE_MSCP_MODE), in which it builds
+ * the key file ID as 0xA000 | key_reference and refuses erase and key
+ * writes. The token stays read-only: nothing here creates or changes
+ * objects on the card.
+ *
+ * The PIN tries left cannot be read without the PIN, so they are reported
+ * as unknown (-1).
  */
 
 #ifdef HAVE_CONFIG_H
@@ -53,7 +64,9 @@
 #define FTCASTLE_DIR_FID	"\x6F\x01"
 #define FTCASTLE_DF_NAME	"ENTERSAFE-ESPK"
 #define FTCASTLE_MAX_EF_SIZE	16384	/* a Castle EF bigger than this is not trusted */
-#define FTCASTLE_TOKEN_LABEL	"Feitian Castle (read-only)"
+#define FTCASTLE_TOKEN_LABEL	"Feitian Castle"
+#define FTCASTLE_PIN_AUTH_ID	"1"
+#define FTCASTLE_PIN_REFERENCE	1	/* card-epass2003.c's EXTERNAL AUTHENTICATE PIN */
 #define FTCASTLE_MANUFACTURER	"Feitian"
 
 /*
@@ -134,6 +147,25 @@ ftcastle_detect(sc_pkcs15_card_t *p15card)
 	return SC_SUCCESS;
 }
 
+/* Set id from CKA_ID, or from the file ID when there is none.
+ * Returns 0 when CKA_ID does not fit. */
+static int
+ftcastle_set_id(struct sc_pkcs15_id *id, const struct ftcastle_dir_entry *entry,
+		const struct ftcastle_object *o)
+{
+	if (o->id.len > sizeof(id->value))
+		return 0;
+	if (o->id.len > 0) {
+		memcpy(id->value, o->id.ptr, o->id.len);
+		id->len = o->id.len;
+	} else {
+		id->value[0] = (entry->fid >> 8) & 0xFF;
+		id->value[1] = entry->fid & 0xFF;
+		id->len = 2;
+	}
+	return 1;
+}
+
 /* Add one certificate. Returns 1 if added, 0 if skipped, < 0 on fatal error. */
 static int
 ftcastle_add_cert(sc_pkcs15_card_t *p15card, const struct ftcastle_dir_entry *entry,
@@ -148,19 +180,10 @@ ftcastle_add_cert(sc_pkcs15_card_t *p15card, const struct ftcastle_dir_entry *en
 	memset(&info, 0, sizeof(info));
 	memset(&obj, 0, sizeof(obj));
 
-	if (o->id.len > sizeof(info.id.value)) {
+	if (!ftcastle_set_id(&info.id, entry, o)) {
 		sc_log(ctx, "Castle: %04X: CKA_ID too long (%"SC_FORMAT_LEN_SIZE_T"u), skipped",
 				entry->fid, o->id.len);
 		return 0;
-	}
-	if (o->id.len > 0) {
-		memcpy(info.id.value, o->id.ptr, o->id.len);
-		info.id.len = o->id.len;
-	} else {
-		/* no CKA_ID: fall back to the file ID, which is stable */
-		info.id.value[0] = (entry->fid >> 8) & 0xFF;
-		info.id.value[1] = entry->fid & 0xFF;
-		info.id.len = 2;
 	}
 	info.authority = o->has_cert_category
 		&& o->cert_category == FTCASTLE_CK_CERTIFICATE_CATEGORY_AUTHORITY;
@@ -192,6 +215,83 @@ ftcastle_add_cert(sc_pkcs15_card_t *p15card, const struct ftcastle_dir_entry *en
 	return 1;
 }
 
+/* Add one RSA private key. Returns 1 if added, 0 if skipped, < 0 on fatal error. */
+static int
+ftcastle_add_prkey(sc_pkcs15_card_t *p15card, const struct ftcastle_dir_entry *entry,
+		const struct ftcastle_object *o)
+{
+	sc_context_t *ctx = p15card->card->ctx;
+	struct sc_pkcs15_prkey_info info;
+	struct sc_pkcs15_object obj;
+	int r;
+
+	memset(&info, 0, sizeof(info));
+	memset(&obj, 0, sizeof(obj));
+
+	if (!ftcastle_object_is_rsa_private_key(o)) {
+		sc_log(ctx, "Castle: %04X: private key not usable (not RSA, no modulus, or "
+				"key handle outside %04X..%04X), skipped", entry->fid,
+				FTCASTLE_PRIV_HANDLE_MIN, FTCASTLE_PRIV_HANDLE_MAX);
+		return 0;
+	}
+	if (!ftcastle_set_id(&info.id, entry, o)) {
+		sc_log(ctx, "Castle: %04X: CKA_ID too long (%"SC_FORMAT_LEN_SIZE_T"u), skipped",
+				entry->fid, o->id.len);
+		return 0;
+	}
+
+	info.native = 1;
+	/* the driver rebuilds the key file ID as 0xA000 | key_reference */
+	info.key_reference = (int)(o->vendor_handle & 0xFF);
+	info.modulus_length = ftcastle_modulus_bits(o);
+	if (o->has_sign && o->sign)
+		info.usage |= SC_PKCS15_PRKEY_USAGE_SIGN;
+	if (o->has_sign_recover && o->sign_recover)
+		info.usage |= SC_PKCS15_PRKEY_USAGE_SIGNRECOVER;
+	if (o->has_decrypt && o->decrypt)
+		info.usage |= SC_PKCS15_PRKEY_USAGE_DECRYPT;
+
+	if (ftcastle_copy_label(&o->label, obj.label, sizeof(obj.label)) == 0)
+		snprintf(obj.label, sizeof(obj.label), "Private key %04X", entry->fid);
+	sc_pkcs15_format_id(FTCASTLE_PIN_AUTH_ID, &obj.auth_id);
+	obj.flags = SC_PKCS15_CO_FLAG_PRIVATE;
+
+	r = sc_pkcs15emu_add_rsa_prkey(p15card, &obj, &info);
+	if (r < 0)
+		return r;
+	return 1;
+}
+
+static int
+ftcastle_add_pin(sc_pkcs15_card_t *p15card)
+{
+	struct sc_pkcs15_auth_info info;
+	struct sc_pkcs15_object obj;
+
+	memset(&info, 0, sizeof(info));
+	memset(&obj, 0, sizeof(obj));
+
+	info.auth_type = SC_PKCS15_PIN_AUTH_TYPE_PIN;
+	sc_pkcs15_format_id(FTCASTLE_PIN_AUTH_ID, &info.auth_id);
+	info.attrs.pin.reference = FTCASTLE_PIN_REFERENCE;
+	info.attrs.pin.flags = SC_PKCS15_PIN_FLAG_CASE_SENSITIVE
+		| SC_PKCS15_PIN_FLAG_INITIALIZED | SC_PKCS15_PIN_FLAG_NEEDS_PADDING;
+	/* the card does not restrict the PIN to digits */
+	info.attrs.pin.type = SC_PKCS15_PIN_TYPE_UTF8;
+	/* same limits as internal_sanitize_pin_info() in card-epass2003.c */
+	info.attrs.pin.min_length = 4;
+	info.attrs.pin.max_length = 16;
+	info.attrs.pin.stored_length = 16;
+	info.attrs.pin.pad_char = 0x00;
+	sc_format_path(FTCASTLE_DF_PATH, &info.path);
+	info.tries_left = -1;
+
+	strlcpy(obj.label, "PIN", sizeof(obj.label));
+	obj.flags = SC_PKCS15_CO_FLAG_PRIVATE;
+
+	return sc_pkcs15emu_add_pin_obj(p15card, &obj, &info);
+}
+
 static int
 ftcastle_init(sc_pkcs15_card_t *p15card)
 {
@@ -202,7 +302,7 @@ ftcastle_init(sc_pkcs15_card_t *p15card)
 	char serial_hex[2 * SC_MAX_SERIALNR + 1];
 	u8 *table = NULL;
 	size_t table_len = 0, i;
-	int r, added = 0;
+	int r, added = 0, prkeys = 0, mscp_on = 1;
 
 	LOG_FUNC_CALLED(ctx);
 
@@ -251,7 +351,21 @@ ftcastle_init(sc_pkcs15_card_t *p15card)
 		r = SC_ERROR_OUT_OF_MEMORY;
 		goto err;
 	}
+	/* Read-only: without it pkcs15-init could erase the card through the
+	 * ePass2003 driver, which knows nothing about the Castle layout. */
 	p15card->tokeninfo->flags = SC_PKCS15_TOKEN_READONLY;
+
+	sc_file_free(p15card->file_app);
+	p15card->file_app = sc_file_new();
+	if (p15card->file_app == NULL) {
+		r = SC_ERROR_OUT_OF_MEMORY;
+		goto err;
+	}
+	sc_format_path(FTCASTLE_DF_PATH, &p15card->file_app->path);
+
+	r = ftcastle_add_pin(p15card);
+	if (r < 0)
+		goto err;
 
 	for (i = 0; i < dir->count; i++) {
 		const struct ftcastle_dir_entry *e = &dir->entries[i];
@@ -278,20 +392,37 @@ ftcastle_init(sc_pkcs15_card_t *p15card)
 			free(data);
 			continue;
 		}
-		if (!ftcastle_object_is_x509_cert(&o)) {
-			/* public and private key descriptions are not exposed */
+		if (ftcastle_object_is_x509_cert(&o)) {
+			r = ftcastle_add_cert(p15card, e, &o);
+			free(data);
+			if (r < 0)
+				goto err;
+			added += r;
+		} else if (o.has_class && o.cls == FTCASTLE_CKO_PRIVATE_KEY) {
+			r = ftcastle_add_prkey(p15card, e, &o);
+			free(data);
+			if (r < 0)
+				goto err;
+			prkeys += r;
+		} else {
+			/* public keys are not needed: the certificates carry them */
 			sc_log(ctx, "Castle: %04X: class %u not exposed", e->fid, (unsigned)o.cls);
 			free(data);
-			continue;
 		}
-		r = ftcastle_add_cert(p15card, e, &o);
-		free(data);
-		if (r < 0)
-			goto err;
-		added += r;
 	}
 
-	sc_log(ctx, "Castle: %d certificate(s) exposed, read-only", added);
+	sc_log(ctx, "Castle: %d certificate(s), %d private key(s) exposed", added, prkeys);
+	if (prkeys == 0)
+		sc_log(ctx, "Castle: no usable private key; this token cannot sign");
+
+	/* Only now that binding succeeded: address RSA keys by their raw
+	 * vendor handle and refuse erase and key writes. */
+	r = sc_card_ctl(card, SC_CARDCTL_ENTERSAFE_MSCP_MODE, &mscp_on);
+	if (r < 0) {
+		sc_log(ctx, "Castle: cannot switch the driver to MSCP mode: %s", sc_strerror(r));
+		goto err;
+	}
+
 	free(dir);
 	LOG_FUNC_RETURN(ctx, SC_SUCCESS);
 

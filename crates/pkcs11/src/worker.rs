@@ -68,9 +68,9 @@ pub fn precheck(pin_state: PinState) -> Result<(), OvnpError> {
 }
 
 /// Refuse to send a PIN to a token that has no user PIN to check it against
-/// (`CKF_USER_PIN_INITIALIZED` clear), such as the read-only Feitian Castle
-/// emulation. Such a token cannot sign, and a PIN sent to an unknown login
-/// scheme could use up a try, so the sign path stops before `C_Login`.
+/// (`CKF_USER_PIN_INITIALIZED` clear), such as an emulation that exposes
+/// certificates only. Such a token cannot sign, and a PIN sent to an unknown
+/// login scheme could use up a try, so the sign path stops before `C_Login`.
 ///
 /// `Unsupported` rather than `NoSuchCert`: the certificate is there (it is
 /// listed and can be exported), only signing with it is not possible. The

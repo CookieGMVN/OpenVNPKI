@@ -625,6 +625,180 @@ test_label_absent_or_tiny_buffer(void **state)
 	assert_int_equal(ftcastle_copy_label(&label, out, 0), 0);
 }
 
+/* ---------- private keys ---------- */
+
+/* A private key description shaped like prvk0001 on the observed token.
+ * The modulus is made up; no key material is on the card file anyway. */
+static void
+build_prkey(struct buf *b, uint32_t handle, const unsigned char *mod, size_t modlen)
+{
+	b->len = 0;
+	put_attr_u32(b, FTCASTLE_CKA_CLASS, FTCASTLE_CKO_PRIVATE_KEY);
+	put_attr_bool(b, FTCASTLE_CKA_PRIVATE, 1);
+	put_attr_u32(b, FTCASTLE_CKA_KEY_TYPE, FTCASTLE_CKK_RSA);
+	put_attr(b, FTCASTLE_CKA_ID, fixture_id, sizeof(fixture_id) - 1);
+	put_attr_bool(b, 0x103, 1);		/* CKA_SENSITIVE */
+	put_attr_bool(b, FTCASTLE_CKA_DECRYPT, 1);
+	put_attr_bool(b, 0x107, 1);		/* CKA_UNWRAP */
+	put_attr_bool(b, FTCASTLE_CKA_SIGN, 1);
+	put_attr_bool(b, FTCASTLE_CKA_SIGN_RECOVER, 1);
+	if (mod)
+		put_attr(b, FTCASTLE_CKA_MODULUS, mod, modlen);
+	put_attr(b, 0x122, "\x01\x00\x01", 3);	/* CKA_PUBLIC_EXPONENT */
+	put_attr_bool(b, 0x162, 0);		/* CKA_EXTRACTABLE */
+	if (handle)
+		put_attr_u32(b, FTCASTLE_CKA_VENDOR_KEY_HANDLE, handle);
+}
+
+static void
+make_modulus(unsigned char *mod, size_t len)
+{
+	size_t i;
+
+	for (i = 0; i < len; i++)
+		mod[i] = (unsigned char)(0x80 | (i * 37));
+}
+
+static void
+test_prkey_good(void **state)
+{
+	struct buf b;
+	struct ftcastle_object obj;
+	unsigned char mod[256];
+
+	make_modulus(mod, sizeof(mod));
+	build_prkey(&b, 0xA020, mod, sizeof(mod));
+	assert_int_equal(ftcastle_parse_object(b.data, b.len, &obj), FTCASTLE_OK);
+	assert_true(ftcastle_object_is_rsa_private_key(&obj));
+	assert_false(ftcastle_object_is_x509_cert(&obj));
+	assert_int_equal(obj.vendor_handle, 0xA020);
+	assert_int_equal(obj.modulus.len, 256);
+	assert_int_equal(ftcastle_modulus_bits(&obj), 2048);
+	assert_true(obj.has_sign && obj.sign);
+	assert_true(obj.has_sign_recover && obj.sign_recover);
+	assert_true(obj.has_decrypt && obj.decrypt);
+	assert_int_equal(obj.id.len, sizeof(fixture_id) - 1);
+	assert_memory_equal(obj.id.ptr, fixture_id, sizeof(fixture_id) - 1);
+}
+
+/* Leading zero bytes do not count towards the key size. */
+static void
+test_prkey_modulus_leading_zero(void **state)
+{
+	struct buf b;
+	struct ftcastle_object obj;
+	unsigned char mod[257];
+
+	mod[0] = 0x00;
+	make_modulus(mod + 1, 256);
+	build_prkey(&b, 0xA040, mod, sizeof(mod));
+	assert_int_equal(ftcastle_parse_object(b.data, b.len, &obj), FTCASTLE_OK);
+	assert_true(ftcastle_object_is_rsa_private_key(&obj));
+	assert_int_equal(ftcastle_modulus_bits(&obj), 2048);
+}
+
+/* Only handles 0xA020..0xA0FF survive the driver's 0xA000 | key_ref
+ * round trip; anything else would address a different key or none. */
+static void
+test_prkey_unusable(void **state)
+{
+	struct buf b;
+	struct ftcastle_object obj;
+	unsigned char mod[256];
+	static const uint32_t bad_handles[] = { 0xA120, 0x8000, 0xA010, 0xA000, 0xB020, 0x0000A0FF + 1 };
+	size_t i;
+
+	make_modulus(mod, sizeof(mod));
+	for (i = 0; i < sizeof(bad_handles) / sizeof(bad_handles[0]); i++) {
+		build_prkey(&b, bad_handles[i], mod, sizeof(mod));
+		assert_int_equal(ftcastle_parse_object(b.data, b.len, &obj), FTCASTLE_OK);
+		assert_false(ftcastle_object_is_rsa_private_key(&obj));
+	}
+	build_prkey(&b, 0xA0FF, mod, sizeof(mod));
+	assert_int_equal(ftcastle_parse_object(b.data, b.len, &obj), FTCASTLE_OK);
+	assert_true(ftcastle_object_is_rsa_private_key(&obj));
+
+	/* no vendor handle */
+	build_prkey(&b, 0, mod, sizeof(mod));
+	assert_int_equal(ftcastle_parse_object(b.data, b.len, &obj), FTCASTLE_OK);
+	assert_false(ftcastle_object_is_rsa_private_key(&obj));
+
+	/* no modulus, or one of zero bytes only */
+	build_prkey(&b, 0xA020, NULL, 0);
+	assert_int_equal(ftcastle_parse_object(b.data, b.len, &obj), FTCASTLE_OK);
+	assert_false(ftcastle_object_is_rsa_private_key(&obj));
+	memset(mod, 0, sizeof(mod));
+	build_prkey(&b, 0xA020, mod, sizeof(mod));
+	assert_int_equal(ftcastle_parse_object(b.data, b.len, &obj), FTCASTLE_OK);
+	assert_false(ftcastle_object_is_rsa_private_key(&obj));
+	assert_int_equal(ftcastle_modulus_bits(&obj), 0);
+
+	/* not RSA (CKK_EC = 3) */
+	make_modulus(mod, sizeof(mod));
+	b.len = 0;
+	put_attr_u32(&b, FTCASTLE_CKA_CLASS, FTCASTLE_CKO_PRIVATE_KEY);
+	put_attr_u32(&b, FTCASTLE_CKA_KEY_TYPE, 3);
+	put_attr(&b, FTCASTLE_CKA_MODULUS, mod, sizeof(mod));
+	put_attr_u32(&b, FTCASTLE_CKA_VENDOR_KEY_HANDLE, 0xA020);
+	assert_int_equal(ftcastle_parse_object(b.data, b.len, &obj), FTCASTLE_OK);
+	assert_false(ftcastle_object_is_rsa_private_key(&obj));
+
+	/* key type missing */
+	b.len = 0;
+	put_attr_u32(&b, FTCASTLE_CKA_CLASS, FTCASTLE_CKO_PRIVATE_KEY);
+	put_attr(&b, FTCASTLE_CKA_MODULUS, mod, sizeof(mod));
+	put_attr_u32(&b, FTCASTLE_CKA_VENDOR_KEY_HANDLE, 0xA020);
+	assert_int_equal(ftcastle_parse_object(b.data, b.len, &obj), FTCASTLE_OK);
+	assert_false(ftcastle_object_is_rsa_private_key(&obj));
+
+	/* a public key with the same fields is not a private key */
+	build_prkey(&b, 0xA020, mod, sizeof(mod));
+	b.data[8] = FTCASTLE_CKO_PUBLIC_KEY;	/* CLASS value, first attribute */
+	assert_int_equal(ftcastle_parse_object(b.data, b.len, &obj), FTCASTLE_OK);
+	assert_false(ftcastle_object_is_rsa_private_key(&obj));
+}
+
+static void
+test_prkey_bad_sizes_and_duplicates(void **state)
+{
+	struct buf b;
+	struct ftcastle_object obj;
+	unsigned char mod[256];
+
+	make_modulus(mod, sizeof(mod));
+
+	/* vendor handle must be 4 bytes */
+	build_prkey(&b, 0, mod, sizeof(mod));
+	put_attr(&b, FTCASTLE_CKA_VENDOR_KEY_HANDLE, "\x20\xA0", 2);
+	assert_int_equal(ftcastle_parse_object(b.data, b.len, &obj), FTCASTLE_ERR_BAD_ATTR);
+
+	/* duplicate vendor handle */
+	build_prkey(&b, 0xA020, mod, sizeof(mod));
+	put_attr_u32(&b, FTCASTLE_CKA_VENDOR_KEY_HANDLE, 0xA040);
+	assert_int_equal(ftcastle_parse_object(b.data, b.len, &obj), FTCASTLE_ERR_BAD_ATTR);
+
+	/* duplicate modulus */
+	build_prkey(&b, 0xA020, mod, sizeof(mod));
+	put_attr(&b, FTCASTLE_CKA_MODULUS, mod, sizeof(mod));
+	assert_int_equal(ftcastle_parse_object(b.data, b.len, &obj), FTCASTLE_ERR_BAD_ATTR);
+
+	/* key type must be 4 bytes */
+	b.len = 0;
+	put_attr_u32(&b, FTCASTLE_CKA_CLASS, FTCASTLE_CKO_PRIVATE_KEY);
+	put_attr(&b, FTCASTLE_CKA_KEY_TYPE, "\x00", 1);
+	assert_int_equal(ftcastle_parse_object(b.data, b.len, &obj), FTCASTLE_ERR_BAD_ATTR);
+
+	/* booleans are one byte */
+	b.len = 0;
+	put_attr_u32(&b, FTCASTLE_CKA_CLASS, FTCASTLE_CKO_PRIVATE_KEY);
+	put_attr(&b, FTCASTLE_CKA_SIGN, "\x01\x00", 2);
+	assert_int_equal(ftcastle_parse_object(b.data, b.len, &obj), FTCASTLE_ERR_BAD_ATTR);
+
+	/* NULL is never a private key */
+	assert_false(ftcastle_object_is_rsa_private_key(NULL));
+	assert_int_equal(ftcastle_modulus_bits(NULL), 0);
+}
+
 int
 main(void)
 {
@@ -651,6 +825,10 @@ main(void)
 		cmocka_unit_test(test_label_with_nul_and_controls),
 		cmocka_unit_test(test_label_truncation_keeps_utf8),
 		cmocka_unit_test(test_label_absent_or_tiny_buffer),
+		cmocka_unit_test(test_prkey_good),
+		cmocka_unit_test(test_prkey_modulus_leading_zero),
+		cmocka_unit_test(test_prkey_unusable),
+		cmocka_unit_test(test_prkey_bad_sizes_and_duplicates),
 	};
 
 	return cmocka_run_group_tests(tests, NULL, NULL);
