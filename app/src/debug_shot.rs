@@ -4,10 +4,12 @@
 //! - `OVNP_SHOT_PAGE=tokens|requests|sites|settings`,
 //!   `OVNP_SHOT_THEME=light|dark`, `OVNP_SHOT_LANG=en|vi`,
 //!   `OVNP_SHOT_WAITING=n` (the nav badge);
-//! - `OVNP_SHOT_PROMPT=approval|wrong_pin|connect|banner|invoice` stages a
+//! - `OVNP_SHOT_PROMPT=approval|wrong_pin|connect|banner|invoice|pdf` stages a
 //!   fake prompt (its reply goes nowhere; nothing can be signed through it);
 //!   `invoice` is an XML e-invoice as `POST /v1/sign/xml` shows it, with what
 //!   OVNP read from it and, with `OVNP_SHOT_MISMATCH=1`, a seller warning;
+//!   `pdf` is a made-up PDF as `POST /v1/sign/pdf` shows it, with a few
+//!   bytes for the Open in Preview button (pressing it opens that file);
 //!   `OVNP_SHOT_SUMMARY=text` replaces the document summary;
 //! - `OVNP_SHOT_PAUSED=1` pauses the gateway (the status bar says so);
 //! - `OVNP_SHOT_ADD_SITE=text` opens the Add site dialog with `text`;
@@ -152,6 +154,8 @@ impl Shot {
         let wrong = kind == "wrong_pin";
         let document = if kind == "invoice" {
             invoice_document()
+        } else if kind == "pdf" {
+            pdf_document()
         } else {
             DocumentMeta {
                 name: "Hóa đơn GTGT #000185".into(),
@@ -267,6 +271,38 @@ fn invoice_document() -> DocumentMeta {
             warnings,
         }),
         preview: None,
+    }
+}
+
+/// A made-up contract, as the gateway describes a PDF after reading it.
+fn pdf_document() -> DocumentMeta {
+    let row = |label, value: &str| DetailRow {
+        label,
+        value: value.into(),
+    };
+    DocumentMeta {
+        name: "hop-dong-12.pdf".into(),
+        kind: "pdf".into(),
+        summary: None,
+        details: Some(DocumentDetails {
+            kind: DocumentKind::Pdf,
+            size_bytes: 319_488,
+            rows: vec![
+                row(DetailLabel::FileName, "hop-dong-12.pdf"),
+                row(DetailLabel::Title, "Hợp đồng mua bán số 12/2026"),
+                row(DetailLabel::Pages, "4|1.7"),
+                row(DetailLabel::Appearance, "1|bottom-right"),
+                row(DetailLabel::TimestampDefault, "tsa.ca.gov.vn"),
+                row(
+                    DetailLabel::Sha256,
+                    "9F2C4B1D7A0E33C85F6A91B2D4E7C0183A5B6C7D8E9F001122334455667741AB",
+                ),
+            ],
+            warnings: vec![DetailWarning::AlreadySigned { count: 1 }],
+        }),
+        preview: Some(Arc::from(
+            &b"%PDF-1.7\n% made-up sample for a screenshot\n"[..],
+        )),
     }
 }
 

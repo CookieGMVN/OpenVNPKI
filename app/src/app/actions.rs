@@ -135,14 +135,7 @@ impl OvnpApp {
                 self.toast(text, false);
             }
             Gone::Failed(outcome) => {
-                let text = match outcome {
-                    Outcome::TokenRemoved => t!("toast.token_removed"),
-                    Outcome::Error(e) if e == ovnp_core::OvnpError::PinLocked.to_string() => {
-                        t!("toast.pin_locked")
-                    }
-                    _ => t!("toast.failed"),
-                };
-                self.toast(text.into_owned(), true);
+                self.toast(approval::failure_text(&outcome), true);
             }
         }
     }
