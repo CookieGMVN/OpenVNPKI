@@ -15,4 +15,6 @@ pub use policy::{Clock, SessionPolicy, SystemClock};
 pub use server::{
     GatewayState, ServeLimits, router, serve, serve_with_limits, serve_with_shutdown,
 };
-pub use tsa::{HttpTimestamper, Timestamper, TsaCall, TsaError, UnavailableTimestamper, is_public};
+pub use tsa::{
+    HttpTimestamper, Stamped, Timestamper, TsaCall, TsaError, UnavailableTimestamper, is_public,
+};

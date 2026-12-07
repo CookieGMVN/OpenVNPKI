@@ -53,15 +53,26 @@ pub enum TsaError {
     Timeout,
 }
 
+/// A timestamp server's answer, and who gave it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stamped {
+    /// The raw response body.
+    pub der: Vec<u8>,
+    /// The host that actually answered: the fallback's, if that is the
+    /// server that replied.
+    pub host: String,
+}
+
 /// Gets an RFC 3161 timestamp token.
 ///
 /// The server is `call.url` if present, else the setting, else the default.
-/// The answer is the raw response body; the caller checks its contents.
+/// The answer is the raw response body and the host that gave it; the
+/// caller checks its contents.
 pub trait Timestamper: Send + Sync {
     fn stamp(
         &self,
         req: TsaCall,
-    ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, TsaError>> + Send>>;
+    ) -> Pin<Box<dyn Future<Output = Result<Stamped, TsaError>> + Send>>;
 
     /// The host a request carrying `url` would ask, and whether that is the
     /// built-in default server. For the approval dialog, which must name the
@@ -76,7 +87,7 @@ impl Timestamper for UnavailableTimestamper {
     fn stamp(
         &self,
         _req: TsaCall,
-    ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, TsaError>> + Send>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Stamped, TsaError>> + Send>> {
         Box::pin(async { Err(TsaError::Unreachable) })
     }
 
@@ -152,17 +163,19 @@ fn select_url(
     }
 }
 
+/// The host part of `u`, without IPv6 brackets; `u` itself if it has none.
+fn host_of(u: &str) -> String {
+    Url::parse(u)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.trim_matches(['[', ']']).to_string()))
+        .unwrap_or_else(|| u.to_string())
+}
+
 /// The host that will be asked, and whether it is the built-in default, for
 /// the approval dialog.
 pub(crate) fn tsa_target(call: &TsaCall, setting: Option<&str>) -> (String, bool) {
     match select_url(call, setting, DEFAULT_TSA) {
-        Ok((u, is_default)) => {
-            let host = Url::parse(&u)
-                .ok()
-                .and_then(|u| u.host_str().map(|h| h.trim_matches(['[', ']']).to_string()))
-                .unwrap_or(u);
-            (host, is_default)
-        }
+        Ok((u, is_default)) => (host_of(&u), is_default),
         Err(_) => (
             call.url
                 .as_deref()
@@ -221,7 +234,7 @@ impl Timestamper for HttpTimestamper {
     fn stamp(
         &self,
         req: TsaCall,
-    ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, TsaError>> + Send>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Stamped, TsaError>> + Send>> {
         let limits = self.limits.clone();
         let setting = self
             .setting
@@ -230,16 +243,21 @@ impl Timestamper for HttpTimestamper {
             .clone();
         Box::pin(async move {
             let (url, is_default) = select_url(&req, setting.as_deref(), &limits.default_url)?;
-            match attempt(&url, &req.request_der, &limits).await {
+            let (answered, result) = match attempt(&url, &req.request_der, &limits).await {
                 // The fallback is for a default that could not be reached;
                 // never after a request went out, never after a refusal.
-                Err(Failure { connect: true, .. }) if is_default => {
-                    attempt(&limits.fallback_url, &req.request_der, &limits)
-                        .await
-                        .map_err(|f| f.error)
-                }
-                other => other.map_err(|f| f.error),
-            }
+                Err(Failure { connect: true, .. }) if is_default => (
+                    &limits.fallback_url,
+                    attempt(&limits.fallback_url, &req.request_der, &limits).await,
+                ),
+                other => (&url, other),
+            };
+            result
+                .map(|der| Stamped {
+                    der,
+                    host: host_of(answered),
+                })
+                .map_err(|f| f.error)
         })
     }
 
@@ -607,7 +625,7 @@ mod tests {
         let body = [0x30, 0x03, 0x02, 0x01, 0x00];
         let srv = serve(ok_reply(&body)).await;
         let r = unused().stamp(call(Some(&srv.url))).await;
-        assert_eq!(r, Ok(body.to_vec()));
+        assert_eq!(r.unwrap().der, body.to_vec());
         assert_eq!(srv.hits(), 1);
     }
 
@@ -615,7 +633,7 @@ mod tests {
     async fn exactly_64_kib_is_accepted() {
         let srv = serve(ok_reply(&vec![7u8; MAX_RESPONSE])).await;
         let r = unused().stamp(call(Some(&srv.url))).await.unwrap();
-        assert_eq!(r.len(), MAX_RESPONSE);
+        assert_eq!(r.der.len(), MAX_RESPONSE);
     }
 
     #[tokio::test]
@@ -687,8 +705,14 @@ mod tests {
     #[tokio::test]
     async fn default_refused_falls_back() {
         let fallback = serve(ok_reply(b"from fallback")).await;
-        let t = local(test_limits(&refused_url(), &fallback.url));
-        assert_eq!(t.stamp(call(None)).await, Ok(b"from fallback".to_vec()));
+        // The default is named `localhost`, the fallback `127.0.0.1`.
+        let default = refused_url().replace("127.0.0.1", "localhost");
+        let t = local(test_limits(&default, &fallback.url));
+        let got = t.stamp(call(None)).await.unwrap();
+        assert_eq!(got.der, b"from fallback".to_vec());
+        // The host that answered, not the default's.
+        assert_eq!(got.host, "127.0.0.1");
+        assert_ne!(got.host, "localhost");
         assert_eq!(fallback.hits(), 1);
     }
 

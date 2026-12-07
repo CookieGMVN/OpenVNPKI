@@ -21,7 +21,7 @@ use ovnp_core::{
 use ovnp_store::RememberPin;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
-use tokio::sync::oneshot;
+use tokio::sync::{OwnedSemaphorePermit, oneshot};
 use zeroize::Zeroizing;
 
 use crate::events::{ApprovalDecision, ApprovalRequest, GatewayEvent};
@@ -94,7 +94,13 @@ pub(crate) fn build(app: App) -> Router {
             "/v1/sign/pdf",
             post(sign_pdf)
                 .route_layer(DefaultBodyLimit::max(PDF_BODY_LIMIT))
-                .route_layer(deadline(PDF_BODY_LIMIT))
+                .route_layer(from_fn_with_state(
+                    BodyDeadline {
+                        app: app.clone(),
+                        limit: PDF_BODY_LIMIT,
+                    },
+                    pdf_slot,
+                ))
                 .route_layer(gate(Action::Sign)),
         )
         .layer(from_fn_with_state(app.clone(), origin::preflight))
@@ -131,6 +137,26 @@ async fn body_deadline(
                 .await
         }
     }
+}
+
+/// One of the few PDFs OVNP holds at once. A request takes its slot before
+/// its body is buffered and keeps it until the response is built, so memory
+/// is bounded however many requests wait behind an open dialog.
+#[derive(Clone)]
+struct PdfSlot(#[allow(dead_code)] Arc<OwnedSemaphorePermit>);
+
+/// Waits for a [`PdfSlot`], then reads the body as [`body_deadline`] does.
+/// The deadline covers the read only, not the wait for the slot.
+async fn pdf_slot(
+    State(state): State<BodyDeadline>,
+    mut req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let Ok(permit) = state.app.pdf_readers.clone().acquire_owned().await else {
+        return ApiError::INTERNAL.into_response();
+    };
+    req.extensions_mut().insert(PdfSlot(Arc::new(permit)));
+    body_deadline(State(state), req, next).await
 }
 
 fn is_length_limit(e: &axum::Error) -> bool {
@@ -549,6 +575,19 @@ fn clean_text(s: &str, max: usize) -> String {
     s.chars().filter(|c| !c.is_control()).take(max).collect()
 }
 
+use ovnp_xmldsig::einvoice::default_ignorable;
+
+/// The file name as shown, or `None` if it is empty. Refused when, without
+/// control characters, it is over 255 characters or holds invisible or
+/// direction characters (the rule the XML dialog applies).
+fn file_name_text(name: &str) -> Result<Option<String>, ApiError> {
+    let name: String = name.chars().filter(|c| !c.is_control()).collect();
+    if name.chars().count() > FILE_NAME_CHARS || name.chars().any(default_ignorable) {
+        return Err(ApiError::BAD_REQUEST);
+    }
+    Ok(Some(name).filter(|n| !n.is_empty()))
+}
+
 /// The response for a PDF the library refused.
 fn pdf_error(e: &ovnp_pdfsign::PdfError) -> ApiError {
     use ovnp_pdfsign::PdfError;
@@ -583,6 +622,7 @@ fn upper_hex(bytes: &[u8]) -> String {
 async fn sign_pdf(
     State(app): State<App>,
     Extension(RequestOrigin(origin)): Extension<RequestOrigin>,
+    Extension(_slot): Extension<PdfSlot>,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
     let body = match body {
@@ -592,7 +632,8 @@ async fn sign_pdf(
         }
         Err(_) => return ApiError::BAD_REQUEST.into_response(),
     };
-    match sign_pdf_flow(&app, &body, origin).await {
+    // `_slot` is held until the response is built.
+    match sign_pdf_flow(&app, body, origin).await {
         Ok(r) => Json(r).into_response(),
         Err(e) => e.into_response(),
     }
@@ -602,14 +643,24 @@ async fn sign_pdf(
 /// signed attributes, timestamps the signature if asked, and returns the
 /// signed file. Nothing reaches the user or the token until the PDF has been
 /// read. Never prints the request: `preview` holds the whole file.
-async fn sign_pdf_flow(app: &App, body: &[u8], origin: String) -> Result<PdfJson, ApiError> {
-    let b: PdfBody = serde_json::from_slice(body).map_err(|_| ApiError::BAD_REQUEST)?;
-    let bytes = B64.decode(&b.pdf).map_err(|_| ApiError::BAD_REQUEST)?;
+async fn sign_pdf_flow(app: &App, body: Bytes, origin: String) -> Result<PdfJson, ApiError> {
+    let b: PdfBody = serde_json::from_slice(&body).map_err(|_| ApiError::BAD_REQUEST)?;
+    drop(body);
+    let PdfBody {
+        cert_id,
+        pdf,
+        file_name,
+        appearance,
+        timestamp,
+    } = b;
+    let bytes = B64.decode(&pdf).map_err(|_| ApiError::BAD_REQUEST)?;
+    // Neither the request nor its base64 text is needed any more.
+    drop(pdf);
     if bytes.len() > PDF_MAX {
         return Err(ApiError::TOO_LARGE);
     }
     // The site's choice of timestamp server is checked before anything else.
-    let (stamp, site_url) = match b.timestamp {
+    let (stamp, site_url) = match timestamp {
         None | Some(TimestampOpt::Flag(true)) => (true, None),
         Some(TimestampOpt::Flag(false)) => (false, None),
         Some(TimestampOpt::Site { url }) => {
@@ -621,29 +672,23 @@ async fn sign_pdf_flow(app: &App, body: &[u8], origin: String) -> Result<PdfJson
         }
     };
     let tsa_target = stamp.then(|| app.state.timestamper.target(site_url.as_deref()));
-    let viewed_box = b.appearance.map(|a| ovnp_pdfsign::ViewedBox {
+    let viewed_box = appearance.map(|a| ovnp_pdfsign::ViewedBox {
         page: a.page,
         x: a.x as f32,
         y: a.y as f32,
         width: a.width as f32,
         height: a.height as f32,
     });
-    let file_name = b
-        .file_name
-        .map(|n| clean_text(&n, FILE_NAME_CHARS))
-        .filter(|n| !n.is_empty());
-    let cert_id = CertId(b.cert_id);
+    let file_name = match file_name {
+        Some(n) => file_name_text(&n)?,
+        None => None,
+    };
+    let cert_id = CertId(cert_id);
     let Some((_, cert)) = find_cert(app, &cert_id).await? else {
         return Err(ApiError::NO_SUCH_CERTIFICATE);
     };
     // The heavy part (parsing, laying out, hashing) runs off the async
-    // threads, a few files at a time.
-    let reading = app
-        .pdf_readers
-        .clone()
-        .acquire_owned()
-        .await
-        .map_err(|_| ApiError::INTERNAL)?;
+    // threads; the request's slot already limits how many run at once.
     let now = OffsetDateTime::now_utc().to_offset(app.state.local_offset);
     let options = ovnp_pdfsign::SignOptions {
         appearance: viewed_box,
@@ -656,10 +701,7 @@ async fn sign_pdf_flow(app: &App, body: &[u8], origin: String) -> Result<PdfJson
     let bytes: Arc<[u8]> = bytes.into();
     let prepared = {
         let (bytes, cert_der) = (Arc::clone(&bytes), cert.der.clone());
-        tokio::task::spawn_blocking(move || {
-            let _reading = reading;
-            ovnp_pdfsign::prepare(&bytes, &cert_der, &options, now)
-        })
+        tokio::task::spawn_blocking(move || ovnp_pdfsign::prepare(&bytes, &cert_der, &options, now))
     }
     .await
     .map_err(|_| ApiError::INTERNAL)?
@@ -669,7 +711,12 @@ async fn sign_pdf_flow(app: &App, body: &[u8], origin: String) -> Result<PdfJson
     let title = info
         .title
         .as_deref()
-        .map(|t| clean_text(t, usize::MAX))
+        .map(|t| {
+            clean_text(t, usize::MAX)
+                .chars()
+                .filter(|c| !default_ignorable(*c))
+                .collect::<String>()
+        })
         .filter(|t| !t.is_empty());
     let mut rows = Vec::new();
     if let Some(name) = &file_name {
@@ -746,7 +793,7 @@ async fn sign_pdf_flow(app: &App, body: &[u8], origin: String) -> Result<PdfJson
         let timestamper = Arc::clone(&timestamper);
         let stamp_failed = Arc::clone(&stamp_failed);
         let site_url = site_url.clone();
-        let tsa_host = tsa_target.as_ref().map(|(h, _)| h.clone());
+        let stamp = tsa_target.is_some();
         async move {
             let unverified = || {
                 OvnpError::Pkcs11(
@@ -758,21 +805,23 @@ async fn sign_pdf_flow(app: &App, body: &[u8], origin: String) -> Result<PdfJson
                 OvnpError::Pkcs11(format!("timestamp failed: {why}"))
             };
             let mut token = None;
-            if let Some(host) = tsa_host {
+            if stamp {
                 let value = prepared
                     .signature_value_for_tsa(&r.signature)
                     .map_err(|_| unverified())?;
                 let ts_req = ovnp_cms::ts_request(&value);
-                let resp = timestamper
+                let answer = timestamper
                     .stamp(crate::tsa::TsaCall {
                         request_der: ts_req.der.clone(),
                         url: site_url,
                     })
                     .await
                     .map_err(|e| failed_stamp(format!("{e:?}")))?;
-                let stamp = ovnp_cms::check_ts_response(&resp, &ts_req, OffsetDateTime::now_utc())
-                    .map_err(|e| failed_stamp(e.to_string()))?;
-                token = Some((stamp, host));
+                let stamp =
+                    ovnp_cms::check_ts_response(&answer.der, &ts_req, OffsetDateTime::now_utc())
+                        .map_err(|e| failed_stamp(e.to_string()))?;
+                // The host that answered, not the one the dialog named.
+                token = Some((stamp, answer.host));
             }
             let signature = r.signature.clone();
             let der = token.as_ref().map(|(t, _)| t.token_der.clone());

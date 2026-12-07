@@ -19,8 +19,8 @@ use ovnp_core::{
     OvnpError, PinState, SignResult, TokenInfo,
 };
 use ovnp_gateway::{
-    ApprovalDecision, ApprovalRequest, GatewayEvent, GatewayState, SessionPolicy, SystemClock,
-    Timestamper, TokenBackend, TsaCall, TsaError, router,
+    ApprovalDecision, ApprovalRequest, GatewayEvent, GatewayState, SessionPolicy, Stamped,
+    SystemClock, Timestamper, TokenBackend, TsaCall, TsaError, router,
 };
 use ovnp_pdfsign::testpdf;
 use ovnp_store::{RememberPin, RequestLog, SiteKind, Sites};
@@ -109,6 +109,8 @@ struct FakeTimestamper {
     tweak: Tweak,
     fail: Option<TsaError>,
     host: String,
+    /// The host `stamp` reports; `host` is only what the dialog is told.
+    answered_by: String,
     is_default: bool,
     seen: Mutex<Vec<Option<String>>>,
 }
@@ -120,6 +122,7 @@ impl FakeTimestamper {
             tweak: Tweak::None,
             fail: None,
             host: "tsa.test.example".into(),
+            answered_by: "tsa.test.example".into(),
             is_default: false,
             seen: Mutex::new(Vec::new()),
         }
@@ -130,11 +133,14 @@ impl Timestamper for FakeTimestamper {
     fn stamp(
         &self,
         req: TsaCall,
-    ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, TsaError>> + Send>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Stamped, TsaError>> + Send>> {
         self.seen.lock().unwrap().push(req.url.clone());
         let out = match &self.fail {
             Some(e) => Err(e.clone()),
-            None => Ok(self.tsa.respond(&req.request_der, self.tweak)),
+            None => Ok(Stamped {
+                der: self.tsa.respond(&req.request_der, self.tweak),
+                host: self.answered_by.clone(),
+            }),
         };
         Box::pin(async move { out })
     }
@@ -627,4 +633,107 @@ async fn body_over_22_mib_is_refused() {
     )
     .await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test]
+async fn tsa_in_the_response_is_the_host_that_answered() {
+    let mut tsa = FakeTimestamper::new();
+    tsa.host = "tsa.ca.gov.vn".into();
+    tsa.is_default = true;
+    tsa.answered_by = "ca.gov.vn".into();
+    let mut h = harness_with(tsa, "Nguyễn Văn A");
+    let (status, resp) = h.sign(body(&testpdf::simple(1))).await;
+    assert_eq!(status, StatusCode::OK, "{resp}");
+    assert_eq!(resp["timestamp"]["tsa"], "ca.gov.vn");
+}
+
+#[tokio::test]
+async fn file_name_rules() {
+    let mut h = harness();
+    let long = "a".repeat(256);
+    let exact = "a".repeat(255);
+    for bad in [
+        long.as_str(),
+        "x\u{202E}fdp.exe",
+        "a\u{200B}b.pdf",
+        "a\u{FEFF}.pdf",
+    ] {
+        let mut b = body(&testpdf::simple(1));
+        b["fileName"] = json!(bad);
+        let (status, resp) = call(h.app.clone(), req(&b)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad:?}");
+        assert_eq!(resp["error"], "bad_request", "{bad:?}");
+    }
+    assert!(h.events.try_recv().is_err(), "the user is never asked");
+    // 255 characters after dropping control characters is fine.
+    let mut b = body(&testpdf::simple(1));
+    b["fileName"] = json!(format!("{exact}\u{7}"));
+    let pending = tokio::spawn(call(h.app.clone(), req(&b)));
+    let a = h.next_approval().await;
+    let d = a.request.document.details.clone().unwrap();
+    assert_eq!(d.rows[0].label, DetailLabel::FileName);
+    assert_eq!(d.rows[0].value, exact);
+    a.reply.send(ApprovalDecision::Deny).ok().unwrap();
+    pending.await.unwrap();
+}
+
+#[tokio::test]
+async fn invisible_characters_are_removed_from_the_title() {
+    let mut h = harness();
+    let pdf = testpdf::titled("Hợp\u{202E} đồng\u{200B}");
+    let pending = tokio::spawn(call(h.app.clone(), req(&body(&pdf))));
+    let a = h.next_approval().await;
+    let doc = &a.request.document;
+    assert_eq!(doc.name, "Hợp đồng");
+    let d = doc.details.as_ref().unwrap();
+    assert_eq!(d.rows[0].value, "Hợp đồng");
+    a.reply.send(approve()).ok().unwrap();
+    let (status, _) = pending.await.unwrap();
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(h.outcomes()[0].0.as_deref(), Some("Hợp đồng"));
+}
+
+/// A request whose body notes when it is first polled.
+fn watched_request(b: &Value, read: Arc<AtomicBool>) -> Request<Body> {
+    use http_body_util::{BodyExt, Full};
+    let bytes = axum::body::Bytes::from(serde_json::to_vec(b).unwrap());
+    let body = Full::new(bytes).map_frame(move |f| {
+        read.store(true, Ordering::SeqCst);
+        f
+    });
+    Request::post("/v1/sign/pdf")
+        .header("host", HOST)
+        .header("origin", ALLOWED)
+        .header("content-type", "application/json")
+        .body(Body::new(body))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_third_pdf_waits_for_a_slot_before_its_body_is_read() {
+    let mut h = harness();
+    let b = body(&testpdf::simple(1));
+    // Two requests hold both slots: the first in its dialog, the second
+    // behind it on the sign lock.
+    let first = tokio::spawn(call(h.app.clone(), req(&b)));
+    let a1 = h.next_approval().await;
+    let second = tokio::spawn(call(h.app.clone(), req(&b)));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let read = Arc::new(AtomicBool::new(false));
+    let third = tokio::spawn(call(h.app.clone(), watched_request(&b, read.clone())));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        !read.load(Ordering::SeqCst),
+        "the third body was read while both slots were taken"
+    );
+    // Finishing the first frees a slot; the third is read after that.
+    a1.reply.send(ApprovalDecision::Deny).ok().unwrap();
+    first.await.unwrap();
+    let a2 = h.next_approval().await;
+    a2.reply.send(ApprovalDecision::Deny).ok().unwrap();
+    second.await.unwrap();
+    let a3 = h.next_approval().await;
+    assert!(read.load(Ordering::SeqCst));
+    a3.reply.send(ApprovalDecision::Deny).ok().unwrap();
+    third.await.unwrap();
 }
