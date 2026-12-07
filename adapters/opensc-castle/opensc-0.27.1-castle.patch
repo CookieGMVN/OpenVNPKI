@@ -1,0 +1,144 @@
+OpenSC 0.27.1: build the read-only Feitian Castle PKCS#15 emulator
+
+Adds pkcs15-ftcastle.c and ftcastle-parse.c (copied in by build.sh from
+adapters/opensc-castle/src/) to libopensc, registers the "ftcastle"
+builtin emulator, adds its cmocka unit test, and builds an extra PKCS#11
+module, opensc-castle-pkcs11.so, that links libopensc statically.
+
+Copyright (C) 2026 OpenVNPKI contributors
+SPDX-License-Identifier: LGPL-2.1-or-later
+
+This patch is free software; you can redistribute it and/or modify it
+under the terms of the GNU Lesser General Public License as published by
+the Free Software Foundation; either version 2.1 of the License, or (at
+your option) any later version.
+
+diff --git a/src/libopensc/Makefile.am b/src/libopensc/Makefile.am
+index 53d4491..18462e6 100644
+--- a/src/libopensc/Makefile.am
++++ b/src/libopensc/Makefile.am
+@@ -14,7 +14,7 @@ noinst_HEADERS = cards.h ctbcs.h internal.h muscle.h muscle-filesystem.h \
+ 	pace.h cwa14890.h cwa-dnie.h card-gids.h aux-data.h \
+ 	jpki.h sc-ossl-compat.h card-npa.h card-openpgp.h \
+ 	card-eoi.h card-dtrust.h ccid-types.h reader-tr03119.h \
+-	card-cac-common.h card-cardos-common.h
++	card-cac-common.h card-cardos-common.h ftcastle-parse.h
+ 
+ AM_CPPFLAGS = -D'OPENSC_CONF_PATH="$(sysconfdir)/opensc.conf"' \
+      -D'DEFAULT_SM_MODULE_PATH="$(DEFAULT_SM_MODULE_PATH)"' \
+@@ -58,7 +58,8 @@ libopensc_la_SOURCES_BASE = \
+ 	pkcs15-oberthur.c pkcs15-itacns.c pkcs15-gemsafeV1.c pkcs15-sc-hsm.c \
+ 	pkcs15-coolkey.c pkcs15-din-66291.c pkcs15-idprime.c pkcs15-nqApplet.c \
+ 	pkcs15-dnie.c pkcs15-gids.c pkcs15-iasecc.c pkcs15-jpki.c pkcs15-esteid2018.c \
+-	pkcs15-starcos-esign.c pkcs15-skeid.c pkcs15-eoi.c pkcs15-dtrust.c compression.c sm.c \
++	pkcs15-starcos-esign.c pkcs15-skeid.c pkcs15-eoi.c pkcs15-dtrust.c \
++	pkcs15-ftcastle.c ftcastle-parse.c compression.c sm.c \
+ 	aux-data.c
+ 
+ if ENABLE_CRYPTOTOKENKIT
+@@ -99,11 +100,11 @@ mylibdir=$(libdir)
+ mylib_DATA=.libs/@WIN_LIBPREFIX@opensc-@OPENSC_LT_OLDEST@.dll.def
+ .libs/@WIN_LIBPREFIX@opensc-@OPENSC_LT_OLDEST@.dll.def:	libopensc.la
+ 
+-if ENABLE_MINIDRIVER
+-noinst_LTLIBRARIES = libopensc_static.la
+-endif
+ endif
+ 
++# Also used for opensc-castle-pkcs11.so, which embeds its own copy of libopensc
++noinst_LTLIBRARIES = libopensc_static.la
++
+ TIDY_FLAGS = $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CFLAGS) $(CFLAGS)
+ TIDY_FILES = \
+ 	sc.c ctx.c errors.c \
+diff --git a/src/libopensc/Makefile.mak b/src/libopensc/Makefile.mak
+index 026fe52..5da9bdd 100644
+--- a/src/libopensc/Makefile.mak
++++ b/src/libopensc/Makefile.mak
+@@ -37,6 +37,7 @@ OBJECTS			= \
+ 	pkcs15-dnie.obj pkcs15-gids.obj pkcs15-iasecc.obj pkcs15-jpki.obj \
+ 	pkcs15-esteid2018.obj pkcs15-esteid2025.obj pkcs15-idprime.obj pkcs15-nqApplet.obj \
+ 	pkcs15-starcos-esign.obj pkcs15-skeid.obj pkcs15-eoi.obj pkcs15-dtrust.obj \
++	pkcs15-ftcastle.obj ftcastle-parse.obj \
+ 	compression.obj sm.obj aux-data.obj \
+ 	$(TOPDIR)\win32\versioninfo.res
+ LIBS = $(TOPDIR)\src\scconf\scconf.lib \
+diff --git a/src/libopensc/pkcs15-syn.c b/src/libopensc/pkcs15-syn.c
+index 45d28eb..7f24e52 100644
+--- a/src/libopensc/pkcs15-syn.c
++++ b/src/libopensc/pkcs15-syn.c
+@@ -63,6 +63,7 @@ struct sc_pkcs15_emulator_handler builtin_emulators[] = {
+ 	{ "esign",      sc_pkcs15emu_starcos_esign_init_ex },
+ 	{ "eOI",        sc_pkcs15emu_eoi_init_ex },
+ 	{ "dtrust",     sc_pkcs15emu_dtrust_init_ex },
++	{ "ftcastle",   sc_pkcs15emu_ftcastle_init_ex },
+ 	{ NULL, NULL }
+ };
+ 
+diff --git a/src/libopensc/pkcs15-syn.h b/src/libopensc/pkcs15-syn.h
+index ed144b8..4716819 100644
+--- a/src/libopensc/pkcs15-syn.h
++++ b/src/libopensc/pkcs15-syn.h
+@@ -58,6 +58,7 @@ int sc_pkcs15emu_starcos_esign_init_ex(sc_pkcs15_card_t *p15card, struct sc_aid
+ int sc_pkcs15emu_skeid_init_ex(sc_pkcs15_card_t *p15card, struct sc_aid *);
+ int sc_pkcs15emu_eoi_init_ex(sc_pkcs15_card_t *p15card, struct sc_aid *);
+ int sc_pkcs15emu_dtrust_init_ex(sc_pkcs15_card_t *p15card, struct sc_aid *);
++int sc_pkcs15emu_ftcastle_init_ex(sc_pkcs15_card_t *p15card, struct sc_aid *);
+ 
+ struct sc_pkcs15_emulator_handler {
+ 	const char *name;
+diff --git a/src/pkcs11/Makefile.am b/src/pkcs11/Makefile.am
+index 97b039e..f9a8e59 100644
+--- a/src/pkcs11/Makefile.am
++++ b/src/pkcs11/Makefile.am
+@@ -4,7 +4,7 @@ MAINTAINERCLEANFILES = $(srcdir)/Makefile.in
+ EXTRA_DIST = Makefile.mak versioninfo-pkcs11.rc versioninfo-pkcs11-spy.rc opensc-pkcs11.pc.in opensc.module.in
+ 
+ if ENABLE_SHARED
+-lib_LTLIBRARIES = opensc-pkcs11.la pkcs11-spy.la
++lib_LTLIBRARIES = opensc-pkcs11.la pkcs11-spy.la opensc-castle-pkcs11.la
+ else
+ noinst_LTLIBRARIES = libopensc-pkcs11.la
+ endif
+@@ -104,3 +104,15 @@ TIDY_FILES = \
+ 
+ check-local:
+ 	if [ -x "$(CLANGTIDY)" ]; then clang-tidy -config='' --checks='$(TIDY_CHECKS)' --warnings-as-errors='$(TIDY_CHECKS)' -header-filter=.* $(addprefix $(srcdir)/,$(TIDY_FILES)) -- $(TIDY_FLAGS); fi
++
++# opensc-castle-pkcs11.so: the same PKCS#11 module, but with libopensc linked
++# in statically, so it can be loaded next to another OpenSC build in one
++# process without sharing (or clashing with) that build's libopensc dylib.
++opensc_castle_pkcs11_la_SOURCES = $(OPENSC_PKCS11_SRC) $(OPENSC_PKCS11_INC)
++opensc_castle_pkcs11_la_CFLAGS = $(OPENSC_PKCS11_CFLAGS)
++opensc_castle_pkcs11_la_LIBADD = \
++	$(top_builddir)/src/libopensc/libopensc_static.la \
++	$(OPENPACE_LIBS) $(OPTIONAL_OPENSSL_LIBS) $(PTHREAD_LIBS)
++opensc_castle_pkcs11_la_LDFLAGS = $(AM_LDFLAGS) \
++	-export-symbols "$(srcdir)/pkcs11.exports" \
++	-module -shared -avoid-version -no-undefined
+diff --git a/src/tests/unittests/Makefile.am b/src/tests/unittests/Makefile.am
+index 96ace28..d6576a1 100644
+--- a/src/tests/unittests/Makefile.am
++++ b/src/tests/unittests/Makefile.am
+@@ -16,10 +16,10 @@ endif
+ 
+ noinst_PROGRAMS = asn1 simpletlv cachedir pkcs15filter openpgp-tool hextobin \
+ 	decode_ecdsa_signature check_macro_reference_loop strip_pkcs1_2_padding \
+-	base64 parse_pkcs11_uri
++	base64 parse_pkcs11_uri ftcastle
+ TESTS = asn1 simpletlv cachedir pkcs15filter openpgp-tool hextobin \
+ 	decode_ecdsa_signature check_macro_reference_loop strip_pkcs1_2_padding \
+-	base64 parse_pkcs11_uri
++	base64 parse_pkcs11_uri ftcastle
+ 
+ noinst_HEADERS = torture.h
+ 
+@@ -46,6 +46,8 @@ check_macro_reference_loop_SOURCES = check_macro_reference_loop.c
+ strip_pkcs1_2_padding_SOURCES = strip_pkcs1_2_padding.c
+ base64_SOURCES = base64.c
+ parse_pkcs11_uri_SOURCES = parse_pkcs11_uri.c
++# The Castle parser has no card or libopensc dependencies, so build it in directly
++ftcastle_SOURCES = ftcastle.c ftcastle-fixture.h $(top_srcdir)/src/libopensc/ftcastle-parse.c
+ 
+ if ENABLE_ZLIB
+ noinst_PROGRAMS += compression
