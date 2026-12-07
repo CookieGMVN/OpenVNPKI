@@ -90,6 +90,21 @@ impl SessionPolicy {
         self.grants.retain(|_, g| g.token_serial != token_serial);
     }
 
+    /// Holds the PINs already remembered to `mode`, so a shorter setting
+    /// takes effect at once. Never lengthens a PIN's time.
+    pub fn limit_to(&mut self, mode: RememberPin) {
+        match mode {
+            RememberPin::Never => self.forget_all(),
+            RememberPin::FiveMinutes => {
+                let latest = self.clock.now() + PIN_TTL;
+                for p in self.pins.values_mut() {
+                    p.expires = Some(p.expires.map_or(latest, |at| at.min(latest)));
+                }
+            }
+            RememberPin::UntilUnplug => {}
+        }
+    }
+
     pub fn forget_all(&mut self) {
         self.pins.clear();
         self.grants.clear();
@@ -177,6 +192,43 @@ mod tests {
         assert!(p.pin_for("S1").is_some());
         p.forget_token("S1");
         assert!(p.pin_for("S1").is_none());
+    }
+
+    #[test]
+    fn a_shorter_mode_limits_pins_already_held() {
+        let (mut p, t) = setup();
+        let c1 = CertId::new("S1", &[1]);
+        p.remember_pin("S1", pin("1234"), RememberPin::UntilUnplug);
+        assert!(p.grant_silent("https://a.vn", &c1));
+        advance(&t, Duration::hours(1));
+        p.limit_to(RememberPin::FiveMinutes);
+        advance(&t, Duration::seconds(4 * 60 + 59));
+        assert!(p.pin_for("S1").is_some());
+        advance(&t, Duration::seconds(2));
+        assert!(p.pin_for("S1").is_none(), "five minutes from the change");
+        assert!(!p.silent_allowed("https://a.vn", &c1, "S1"));
+    }
+
+    #[test]
+    fn limiting_never_lengthens_a_pin() {
+        let (mut p, t) = setup();
+        p.remember_pin("S1", pin("1234"), RememberPin::FiveMinutes);
+        advance(&t, Duration::minutes(4));
+        p.limit_to(RememberPin::FiveMinutes);
+        p.limit_to(RememberPin::UntilUnplug);
+        advance(&t, Duration::seconds(61));
+        assert!(p.pin_for("S1").is_none());
+    }
+
+    #[test]
+    fn limiting_to_never_forgets_everything() {
+        let (mut p, _t) = setup();
+        let c1 = CertId::new("S1", &[1]);
+        p.remember_pin("S1", pin("1234"), RememberPin::UntilUnplug);
+        assert!(p.grant_silent("https://a.vn", &c1));
+        p.limit_to(RememberPin::Never);
+        assert!(p.pin_for("S1").is_none());
+        assert!(!p.silent_allowed("https://a.vn", &c1, "S1"));
     }
 
     #[test]

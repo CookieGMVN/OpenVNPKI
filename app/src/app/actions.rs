@@ -28,9 +28,12 @@ impl OvnpApp {
             .unwrap_or_else(|e| e.into_inner()) = remember(&new);
         self.ask_unknown
             .store(new.ask_unknown_sites, Ordering::SeqCst);
-        if remember(&new) == RememberPin::Never && remember(&old) != RememberPin::Never {
-            // The user stopped remembering PINs: drop the ones held now.
-            wiring::forget_all(&self.policy);
+        if remember(&new) != remember(&old) {
+            // A shorter setting applies to the PINs held now too.
+            self.policy
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .limit_to(remember(&new));
         }
         if new.start_at_login != old.start_at_login {
             self.apply_start_at_login(new.start_at_login);
