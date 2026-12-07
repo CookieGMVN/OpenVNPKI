@@ -149,7 +149,9 @@ pub fn error_text(e: &OvnpError) -> String {
         OvnpError::TokenRemoved | OvnpError::NoSuchCert => t!("change_pin.removed"),
         OvnpError::Unsupported(_) => t!("change_pin.unsupported"),
         OvnpError::PinChangeUnclear(answer) => t!("change_pin.unclear", error = answer),
-        OvnpError::Pkcs11(_) => t!("change_pin.failed", error = e.to_string()),
+        OvnpError::Pkcs11(_) | OvnpError::TimestampFailed => {
+            t!("change_pin.failed", error = e.to_string())
+        }
     }
     .into_owned()
 }

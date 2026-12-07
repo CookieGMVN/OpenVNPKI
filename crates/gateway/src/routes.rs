@@ -1,7 +1,7 @@
 //! The `/v1` endpoints and the approval-and-sign flow.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
@@ -800,11 +800,9 @@ async fn sign_pdf_flow(
     let prepared = Arc::new(prepared);
     let slot = Arc::clone(slot);
     let timestamper = Arc::clone(&app.state.timestamper);
-    let stamp_failed = Arc::new(AtomicBool::new(false));
-    let signed = run_sign(app, &req, |r| {
+    run_sign(app, &req, |r| {
         let prepared = Arc::clone(&prepared);
         let timestamper = Arc::clone(&timestamper);
-        let stamp_failed = Arc::clone(&stamp_failed);
         let slot = Arc::clone(&slot);
         let site_url = site_url.clone();
         let stamp = tsa_target.is_some();
@@ -813,10 +811,6 @@ async fn sign_pdf_flow(
                 OvnpError::Pkcs11(
                     "the token's signature did not verify against the certificate".into(),
                 )
-            };
-            let failed_stamp = |why: String| {
-                stamp_failed.store(true, Ordering::SeqCst);
-                OvnpError::Pkcs11(format!("timestamp failed: {why}"))
             };
             let mut token = None;
             if stamp {
@@ -830,10 +824,10 @@ async fn sign_pdf_flow(
                         url: site_url,
                     })
                     .await
-                    .map_err(|e| failed_stamp(format!("{e:?}")))?;
+                    .map_err(|_| OvnpError::TimestampFailed)?;
                 let stamp =
                     ovnp_cms::check_ts_response(&answer.der, &ts_req, OffsetDateTime::now_utc())
-                        .map_err(|e| failed_stamp(e.to_string()))?;
+                        .map_err(|_| OvnpError::TimestampFailed)?;
                 // The host that answered, not the one the dialog named.
                 token = Some((stamp, answer.host));
             }
@@ -859,15 +853,7 @@ async fn sign_pdf_flow(
             })
         }
     })
-    .await;
-    match signed {
-        // `run_sign` reports every post failure as internal; a failed
-        // timestamp is the one the site can tell apart.
-        Err(e) if e.1 == ApiError::INTERNAL.1 && stamp_failed.load(Ordering::SeqCst) => {
-            Err(ApiError::TIMESTAMP_FAILED)
-        }
-        other => other,
-    }
+    .await
 }
 
 /// `2026-12-07T05:01:02Z`: UTC, whole seconds.
@@ -921,6 +907,10 @@ impl OutcomeGuard {
             OvnpError::NoSuchCert => {
                 self.finish(Outcome::Error(e.to_string()));
                 ApiError::NO_SUCH_CERTIFICATE
+            }
+            OvnpError::TimestampFailed => {
+                self.finish(Outcome::Error(e.to_string()));
+                ApiError::TIMESTAMP_FAILED
             }
             other => {
                 self.finish(Outcome::Error(other.to_string()));

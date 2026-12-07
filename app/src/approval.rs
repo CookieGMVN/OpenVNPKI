@@ -809,16 +809,18 @@ fn warning_text(w: &DetailWarning) -> String {
     }
 }
 
-/// The toast for a submitted request that failed. The gateway's error text
-/// is the only way the app learns that the timestamp was the cause (the
-/// dialog is already closed by then, so this toast is its status line).
+/// The toast for a submitted request that failed (the dialog is already
+/// closed by then). The log outcome carries the error's text, so the app
+/// compares it, whole, with `OvnpError::TimestampFailed`'s own message.
 pub fn failure_text(outcome: &Outcome) -> String {
     match outcome {
         Outcome::TokenRemoved => t!("toast.token_removed"),
         Outcome::Error(e) if e == &ovnp_core::OvnpError::PinLocked.to_string() => {
             t!("toast.pin_locked")
         }
-        Outcome::Error(e) if e.contains("timestamp failed") => t!("sign.timestamp_failed"),
+        Outcome::Error(e) if e == &ovnp_core::OvnpError::TimestampFailed.to_string() => {
+            t!("sign.timestamp_failed")
+        }
         _ => t!("toast.failed"),
     }
     .into_owned()
@@ -856,6 +858,10 @@ pub fn approval_modal(
 
                     let doc = &p.req.request.document;
                     let id = p.req.id;
+                    let is_pdf = doc
+                        .details
+                        .as_ref()
+                        .is_some_and(|d| d.kind == DocumentKind::Pdf);
                     ui.scope(|ui| {
                         // Rows as tight as the canvas (`gap: 3px`), not button height.
                         ui.spacing_mut().item_spacing.y = 3.0;
@@ -872,9 +878,13 @@ pub fn approval_modal(
                                     );
                                 });
                             }
-                            doc_row(ui, t!("sign.format").into_owned(), pal, |ui| {
-                                ui.label(document_format(details));
-                            });
+                            // A PDF's rows are the whole list: its SHA-256 row
+                            // is the one hash, and the size is in Pages.
+                            if details.kind != DocumentKind::Pdf {
+                                doc_row(ui, t!("sign.format").into_owned(), pal, |ui| {
+                                    ui.label(document_format(details));
+                                });
+                            }
                         } else {
                             doc_row(ui, t!("sign.document").into_owned(), pal, |ui| {
                                 site_text(ui, Id::unique(("sr-name", id)), &doc.name);
@@ -896,12 +906,14 @@ pub fn approval_modal(
                                 );
                             });
                         }
-                        doc_row(ui, t!("sign.digest").into_owned(), pal, |ui| {
-                            ui.label(
-                                RichText::new(digest_preview(&p.req.request.digest))
-                                    .font(fonts::mono(theme::SMALL)),
-                            );
-                        });
+                        if !is_pdf {
+                            doc_row(ui, t!("sign.digest").into_owned(), pal, |ui| {
+                                ui.label(
+                                    RichText::new(digest_preview(&p.req.request.digest))
+                                        .font(fonts::mono(theme::SMALL)),
+                                );
+                            });
+                        }
                     });
 
                     // Who wrote the lines above: OVNP, or the site.
@@ -2124,8 +2136,6 @@ pub mod tests {
             "tsa.ca.gov.vn (default)".into(),
             t!("sign.sha256").into_owned(),
             "9F2C…41AB".into(),
-            t!("sign.format").into_owned(),
-            t!("sign.format_pdf", size = "312.0 KB").into_owned(),
         ];
         let ys: Vec<f32> = texts.iter().step_by(2).map(|t| y_of(&h, t)).collect();
         assert!(ys.windows(2).all(|w| w[0] < w[1]), "{ys:?}");
@@ -2135,6 +2145,15 @@ pub mod tests {
         assert!(
             h.query_by_label(SHA).is_none(),
             "the full hash is not shown"
+        );
+        // The PDF rows are the whole list: no generic Format or Digest row.
+        for gone in [t!("sign.format"), t!("sign.digest")] {
+            assert!(h.query_by_label(&gone).is_none(), "{gone} shown for a PDF");
+        }
+        let size = "312.0 KB";
+        assert!(
+            h.query_by_label(&t!("sign.format_pdf", size = size))
+                .is_none()
         );
         let warn = t!("sign.already_signed_one").into_owned();
         assert!(h.query_by_label(&warn).is_some(), "{warn} missing");
@@ -2152,7 +2171,6 @@ pub mod tests {
             "trang 1, góc dưới bên phải",
             "tsa.ca.gov.vn (mặc định)",
             "Tệp đã có 1 chữ ký. Chữ ký đó vẫn còn hiệu lực.",
-            "Tài liệu PDF, 312,0 KB",
         ] {
             assert!(h.query_by_label(text).is_some(), "{text} missing");
         }
@@ -2242,13 +2260,15 @@ pub mod tests {
     }
 
     #[test]
-    fn timestamp_failed_status_line() {
+    fn timestamp_failed_toast() {
         let _l = crate::test_locale("en");
-        let failed = Outcome::Error("PKCS#11 error: timestamp failed: Timeout".into());
+        let failed = Outcome::Error(ovnp_core::OvnpError::TimestampFailed.to_string());
         assert_eq!(
             failure_text(&failed),
             t!("sign.timestamp_failed").into_owned()
         );
+        let lookalike = Outcome::Error("PKCS#11 error: timestamp failed: Timeout".into());
+        assert_eq!(failure_text(&lookalike), t!("toast.failed").into_owned());
         let other = Outcome::Error("PKCS#11 error: something else".into());
         assert_eq!(failure_text(&other), t!("toast.failed").into_owned());
     }

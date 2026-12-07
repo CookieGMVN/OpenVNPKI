@@ -21,6 +21,10 @@ pub enum OvnpError {
     PinChangeUnclear(String),
     #[error("PKCS#11 error: {0}")]
     Pkcs11(String),
+    /// The timestamp authority did not give a usable answer (PDF signing).
+    /// No reason string: the app recognises it by this exact message.
+    #[error("the timestamp could not be obtained")]
+    TimestampFailed,
     #[error("unsupported: {0}")]
     Unsupported(String),
 }

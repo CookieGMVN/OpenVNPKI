@@ -568,10 +568,13 @@ async fn tsa_bad_answers_fail_request() {
         assert_eq!(resp["error"], "timestamp_failed");
         assert!(resp.get("pdf").is_none());
         let outcomes = h.outcomes();
-        assert!(
-            matches!(outcomes.last(), Some((_, Outcome::Error(_)))),
-            "{outcomes:?}"
-        );
+        match outcomes.last() {
+            Some((_, Outcome::Error(text))) => assert!(
+                !text.contains("PKCS#11") && text.contains("timestamp"),
+                "{text}"
+            ),
+            other => panic!("{other:?}"),
+        }
     }
 }
 
