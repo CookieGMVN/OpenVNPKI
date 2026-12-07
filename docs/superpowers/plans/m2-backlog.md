@@ -9,8 +9,8 @@ Internal working list, English only. These came out of the per-task and whole-br
 
 ## Gateway and protocol
 
-- No header-read timeout or connection limit: `axum::serve` runs without a hyper timer.
-- `Sites.blocked` grows without a cap on disk (a page can mint wildcard subdomains). Coalesced Blocked attempts don't save `last_attempt` until the next save.
+- Requests queued behind an open approval or Connect prompt keep their connection slot (64). Web pages are limited by the browser's per-host cap; a local process could starve the gateway.
+- Coalesced Blocked attempts don't save `last_attempt` until the next save.
 - Connect-prompt flood: wildcard-subdomain iframes get one prompt and one window raise each. Rate-limit prompts and raises.
 - A submitted dialog is closed by matching origin, document and certificate label. Carry the request id instead.
 - Pausing during a token sign throws the signature away but logs Cancelled (fails safe; only the log entry is wrong).
@@ -18,8 +18,7 @@ Internal working list, English only. These came out of the per-task and whole-br
 
 ## Tokens
 
-- Duplicate certificate ids when two modules expose the same token (OpenSC plus a vendor driver). Deduplicate by serial.
-- An until-unplug PIN survives a re-plug that happens within one 2 s poll. Also forget the PIN on any `TokenRemoved` from a sign.
+- Re-plug detection uses slot events; a driver without them (SoftHSM) still misses a re-plug within one 2 s poll.
 - No tests for subscribe or the scan diff (clearing the PIN on unplug depends on them). Poisoned-lock `expect` panics. The fixture hard-codes `/opt/homebrew` (Intel Macs).
 
 ## App
@@ -30,12 +29,10 @@ Internal working list, English only. These came out of the per-task and whole-br
 - The input guard drops only keyboard events; a click already in flight can land on Connect "Allow".
 - Changing Remember PIN to a shorter mode does not shorten PINs already held.
 - egui undo history may hold copies of the PIN (accepted residual risk). Check whether AccessKit exposes the password field's value.
-- `app.rs` is about 1800 lines. Move the action handlers into their own module.
 - Cosmetics: table striping starts on row 1; the VI nav label "Trang web được phép" wraps; "thêm ngày 02/11/2…" is cut off in the Sites table.
 
 ## Store
 
-- Store files use the default umask. Set the directory to 0700 and files to 0600 (matters on Linux).
 - Origins loaded from disk are not normalized. Relative `.ovnp` fallback for the config dir. No guard against a torn last line in the log.
 
 ## Tests
