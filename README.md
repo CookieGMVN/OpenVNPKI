@@ -115,6 +115,7 @@ For e-invoices, send the invoice itself to `POST /v1/sign/xml` with `profile: "v
 
 - Specification: [docs/protocol/ovnp-local-signing-protocol-v1.md](docs/protocol/ovnp-local-signing-protocol-v1.md) ([Tiếng Việt](docs/protocol/ovnp-local-signing-protocol-v1.vi.md))
 - OpenAPI 3.1: [docs/protocol/openapi.yaml](docs/protocol/openapi.yaml)
+- The [JavaScript SDK](sdk/js/) wraps all of this in one file, including Chrome's Local Network Access prompt.
 - A complete example client is in the specification's Appendix A, and a working test page is in [tools/testpage/](tools/testpage/).
 
 ## Roadmap

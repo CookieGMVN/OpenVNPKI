@@ -58,7 +58,11 @@ const r3 = await ovnp.signXml({ certId, profile: "vn-einvoice", xml });
 - A failed fetch (TypeError) becomes `network`, or `blocked` when the permission state is `"denied"`. `connect` reports `not_found` with `blocked: true` on the error object when the permission is denied, so the page can say which.
 - `helpText(error, lang = "en" | "vi")`: one short sentence per code for the page to show; for `not_found` it covers both causes (start OVNP, or allow the site to reach the computer in the browser's site settings).
 
-Docs: `sdk/js/README.md` + `.vi.md` (usage, LNA, iframes need `allow="local-network; loopback-network"`, errors table). The test page switches to the SDK so it doubles as the example. The main README's "For website developers" section points at the SDK.
+Docs: `sdk/js/README.md` + `.vi.md` (usage, LNA, iframes need `allow="local-network; loopback-network"`, errors table). The main README's "For website developers" section points at the SDK.
+
+Builder's calls made while building:
+- The test page stays standalone (it mirrors the spec's Appendix A, and `python3 -m http.server -d tools/testpage` cannot serve a file above it). The SDK gets its own `sdk/js/example/index.html` instead.
+- While the `loopback-network` permission is still `prompt`, `connect` tries the first port without a timeout: Chrome may hold that request while it asks the user, and a 1 s timeout would report "not found" mid-prompt.
 
 ## Left to the builder
 

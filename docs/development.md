@@ -120,5 +120,6 @@ Some MATBAO-CA ePass2003 tokens need OVNP's own OpenSC build. See [adapters/open
 | `crates/store/` | settings, allowed sites and the request log |
 | `crates/xmldsig/` | reading and signing XML documents: canonicalization and the e-invoice profile |
 | `adapters/opensc-castle/` | the OpenSC emulator for Feitian Castle tokens (LGPL) |
+| `sdk/js/` | the JavaScript SDK for websites (`npm test` runs its tests) |
 | `tools/testpage/` | a browser page for trying the protocol |
 | `docs/protocol/` | the protocol specification and OpenAPI description |

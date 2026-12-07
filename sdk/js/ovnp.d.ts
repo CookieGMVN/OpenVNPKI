@@ -1,0 +1,137 @@
+// Types for ovnp.js. See README.md.
+
+/** Protocol error codes ([Section 8] of the spec) plus the SDK's own. */
+export type OvnpErrorCode =
+  | "bad_request"
+  | "bad_digest"
+  | "unknown_profile"
+  | "bad_document"
+  | "origin_not_allowed"
+  | "denied"
+  | "cancelled"
+  | "no_such_certificate"
+  | "token_removed"
+  | "pin_locked"
+  | "internal"
+  | "not_found"
+  | "blocked"
+  | "network"
+  | "too_large"
+  | "bad_response"
+  | (string & {});
+
+export class OvnpError extends Error {
+  constructor(code: OvnpErrorCode, status: number, message: string);
+  readonly name: "OvnpError";
+  /** The protocol's error code, or one of the SDK's: `not_found`, `blocked`,
+   * `network`, `too_large`, `bad_response`, `bad_digest`. Unknown codes from
+   * a newer OVNP pass through unchanged. */
+  code: OvnpErrorCode;
+  /** HTTP status, or 0 when there was no response. */
+  status: number;
+  /** On `not_found`: the browser has denied loopback access. */
+  blocked: boolean;
+}
+
+export type LocalNetworkPermission = "granted" | "prompt" | "denied" | "unknown";
+
+/** The browser's Local Network Access decision for loopback addresses. */
+export function localNetworkPermission(options?: { navigator?: Navigator }): Promise<LocalNetworkPermission>;
+
+export interface ConnectOptions {
+  /** Ports to try, in order. Default 52080 to 52089. */
+  ports?: number[];
+  /** Per-port discovery timeout. Default 1000 ms. */
+  timeoutMs?: number;
+  fetch?: typeof globalThis.fetch;
+  navigator?: Navigator;
+}
+
+/** Finds OVNP on 127.0.0.1 and returns a client. Rejects with
+ * `OvnpError` code `not_found`. */
+export function connect(options?: ConnectOptions): Promise<OvnpClient>;
+
+export interface Status {
+  version: string;
+  tokens?: number;
+  certificates?: number;
+}
+
+export type KeyKind = `RSA-${number}` | "EC-P256";
+export type PinState = "ok" | "count_low" | "final_try" | "locked";
+
+export interface Certificate {
+  /** Opaque; pass it back as `certId`. */
+  id: string;
+  subjectCn: string;
+  organization: string | null;
+  /** Mã số thuế, from the subject UID `MST:<code>`. */
+  taxCode: string | null;
+  /** CCCD or CMND number, from the subject UID. */
+  personalId: string | null;
+  issuerCn: string;
+  serialHex: string;
+  notBefore: Date;
+  notAfter: Date;
+  key: KeyKind;
+  pinState: PinState;
+  /** DER X.509 certificate. */
+  certificate: Uint8Array;
+}
+
+/** What the approval dialog shows for `sign` and `signDigest`. */
+export interface DocumentDescription {
+  name: string;
+  /** Short label such as "xml", "pdf", "invoice". */
+  kind: string;
+  summary?: string | null;
+}
+
+export interface SignResult {
+  /** RSASSA-PKCS1-v1_5, or 64-byte r‖s for EC-P256. Verifies with WebCrypto. */
+  signature: Uint8Array;
+  /** DER X.509 signing certificate. */
+  certificate: Uint8Array;
+  /** DER SubjectPublicKeyInfo. */
+  publicKey: Uint8Array;
+}
+
+export interface XmlSignResult {
+  /** The signed document. */
+  xml: string;
+  /** DER X.509 signing certificate. */
+  certificate: Uint8Array;
+}
+
+export type Data = string | ArrayBuffer | ArrayBufferView | Blob;
+
+export interface OvnpClient {
+  /** The helper's address, e.g. `http://127.0.0.1:52080`. */
+  readonly base: string;
+  status(): Promise<Status>;
+  certificates(): Promise<Certificate[]>;
+  /** Hashes `data` with SHA-256 (strings as UTF-8) and asks the user to sign. */
+  sign(request: {
+    certId: string;
+    data: Data;
+    document: DocumentDescription;
+    signal?: AbortSignal;
+  }): Promise<SignResult>;
+  /** Signs a SHA-256 digest the page computed: exactly 32 bytes. */
+  signDigest(request: {
+    certId: string;
+    digest: ArrayBuffer | ArrayBufferView;
+    document: DocumentDescription;
+    signal?: AbortSignal;
+  }): Promise<SignResult>;
+  /** Sends the whole document; OVNP shows what it says and returns it signed. */
+  signXml(request: {
+    certId: string;
+    profile: "vn-einvoice" | (string & {});
+    xml: string | Uint8Array;
+    signal?: AbortSignal;
+  }): Promise<XmlSignResult>;
+}
+
+/** One sentence for the page to show the user about `error`. */
+export function helpText(error: unknown, lang?: "en" | "vi"): string;
