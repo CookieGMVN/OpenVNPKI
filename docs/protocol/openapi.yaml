@@ -320,7 +320,7 @@ components:
       properties:
         xml:
           $ref: "#/components/schemas/Base64"
-          description: The signed UTF-8 document. Every byte outside the inserted signature is as the client sent it.
+          description: The signed UTF-8 document, as the client sent it with the signature inserted. A leading byte order mark is removed and an empty `<NBan/>` becomes `<NBan>…</NBan>`.
         certificate:
           $ref: "#/components/schemas/Base64"
           description: DER X.509 signing certificate.

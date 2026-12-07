@@ -320,14 +320,14 @@ Unlike `/v1/sign`, the client sends the document, not a digest, and no descripti
 
 | Member | Type | Meaning |
 |---|---|---|
-| `xml` | string | Base64 of the signed document, UTF-8. Every byte outside the inserted signature is as the client sent it. |
+| `xml` | string | Base64 of the signed document, UTF-8: the document as the client sent it, with the signature inserted. The only other changes are that a leading byte order mark is removed and an empty `NBan` written as `<NBan/>` becomes `<NBan>…</NBan>`. |
 | `certificate` | string | The signing certificate, base64 DER. |
 
 **Processing order.** As for `/v1/sign`, nothing reaches the approval dialog or the token until the request is checked: the JSON shape and base64 (`bad_request`), the profile (`unknown_profile`), the certificate (`no_such_certificate`), and then the document (`bad_document`). Before it returns a signed document, the helper MUST verify it: both digests and the signature value, against the certificate. If that fails, it returns `500 internal` and no document.
 
 #### 6.4.1 Profile `vn-einvoice`
 
-1. **Document.** The document element MUST be `HDon` in no namespace, with exactly one child `DLHDon`. `DLHDon` MUST have an `Id` attribute made of letters, digits, `_`, `-` and `.`, and no other `Id`, `ID` or `id` attribute in the document may have the same value.
+1. **Document.** The document element MUST be `HDon` in no namespace, with exactly one child `DLHDon`. `DLHDon` MUST have an `Id` attribute made of letters, digits, `_`, `-` and `.`, and no other `Id`, `ID`, `id` or `xml:id` attribute in the document may have the same value.
 2. **What the user sees.** The helper shows, read from inside `DLHDon`: the invoice name, series and number (`TTChung/THDon`, `TTChung/KHMSHDon` with `TTChung/KHHDon`, `TTChung/SHDon`), the buyer (`NDHDon/NMua/Ten`, or `NDHDon/NMua/HVTNMHang` when there is no name), and the total (`NDHDon/TToan/TgTTTBSo` in the currency `TTChung/DVTTe`, VND when absent). The helper warns the user when the seller's tax code (`NDHDon/NBan/MST`) is not the tax code in the signing certificate.
 3. **Placement.** The signature goes into `HDon/DSCKS/NBan`, which MUST be empty. If `HDon` has no `DSCKS`, the helper appends `<DSCKS><NBan>…</NBan></DSCKS>` as its last child.
 4. **Signature.** An XML signature [XMLDSIG] with `Id="seller"`, made of:
@@ -339,12 +339,14 @@ Unlike `/v1/sign`, the client sends the document, not a digest, and no descripti
 
    Digests are computed with the signature in place, so that namespace declarations inherited from the document are canonicalized as a verifier will see them.
 5. **Refusals.** The helper MUST answer `400 bad_document`, before showing anything, when the document:
-   - is not well-formed UTF-8 XML, or has a document type declaration (DTDs and entities are never processed);
+   - is not well-formed UTF-8 XML, has a document type declaration (DTDs and entities are never processed), or has an XML declaration that names a version other than `1.0` or an encoding other than `UTF-8`. Verifiers decode by the declared encoding, so any other declaration would make them see different text from the helper;
+   - nests elements more than 64 deep, has an element with more than 64 attributes (namespace declarations included), has more than 16 namespaces in scope on one element, or uses a namespace URI that is not absolute. These bounds are far beyond real invoices and keep reading cheap;
    - does not meet items 1 and 3, or its `NBan` already has content;
    - has more than one element of the same local name on the path to any value the helper shows, or has elements, comments or processing instructions inside such a value;
+   - has, anywhere inside `DLHDon`, an element whose local name is one the helper reads (`TTChung`, `NDHDon`, `THDon`, `KHMSHDon`, `KHHDon`, `SHDon`, `DVTTe`, `NBan`, `NMua`, `TToan`, `TgTTTBSo`, `HVTNMHang`) somewhere other than its place in item 2, or an element named `HDon`, `DLHDon` or `DSCKS`. A program that searches by name rather than by path could otherwise show such a decoy, which the signature also covers;
    - has a shown value with control characters, default-ignorable characters (such as zero-width or bidirectional controls), or other characters outside letters, digits, combining marks, printable ASCII and common punctuation;
    - has a total that is not a plain decimal number, a seller tax code that is not digits with an optional `-` and branch number, or a currency that is not three capital letters;
-   - already uses the `Id` values `seller` or `SigningTime`;
+   - already uses the `Id` values `seller` or `SigningTime` (as `Id`, `ID`, `id` or `xml:id`);
    - has an `xml:` attribute on `HDon`, `DSCKS` or `NBan`. Implementations of Canonical XML 1.0 disagree on how such attributes are inherited, so a signature under them might not verify everywhere.
 
 ## 7. Signature formats
@@ -430,7 +432,8 @@ Clients MUST treat any `error` value they do not recognize as a failure. Helpers
 - **The `Origin` header is not authentication.** Browsers set `Origin` and pages cannot forge it, but any local program can. The origin check protects the user from websites, not from programs on the same computer. On a computer shared by several OS accounts, every account shares the loopback interface, so a program in another account can impersonate an allowed origin. For requests that need an approval this gains nothing, because the user still sees the dialog. A silent grant ([Section 9.3](#93-silent-grant)), however, could be used by such a program while it lasts. The notification would still appear. Helpers SHOULD offer silent grants only where this risk is acceptable. Checking which OS user owns the connecting process, and local HTTPS with pairing, are planned to close this gap.
 - **Port squatting.** Any local program, including one run by another OS account on a shared computer, can listen on `127.0.0.1:52080` before the helper starts and answer as if it were the helper. Clients try that port first ([Section 3.2](#32-ports-and-discovery)), so they would talk to the impostor. It would learn which sites the user signs on and the document descriptions and digests they send, and it could return false results. Version 1 gives clients no way to authenticate the helper, and clients and users need to be aware of this. Local HTTPS with pairing is planned to close this gap ([Appendix B](#appendix-b-planned-for-later-versions)).
 - **What you see is what you sign.** The helper sees only a digest and the description supplied by the client. A malicious but allowed origin could describe one document and send the digest of another. This is why a site should be allowed only if the user trusts it, and why built-in allowed origins should be few. With format-aware signing ([Section 6.4](#64-post-v1signxml)) the helper reads the document itself and shows what it says, which closes this gap for the document types it supports. Clients SHOULD use it where a profile exists.
-- **Reading documents.** A helper that reads documents MUST NOT process DTDs or expand entities. It SHOULD refuse documents whose shown values could be read in more than one way, such as repeated elements, values split by comments, or invisible characters ([Section 6.4.1](#641-profile-vn-einvoice)), because another program could display such a document differently from the helper.
+- **Reading documents.** A helper that reads documents MUST NOT process DTDs or expand entities. It SHOULD refuse documents whose shown values could be read in more than one way, such as repeated elements, decoys elsewhere in the signed part, values split by comments, or invisible characters ([Section 6.4.1](#641-profile-vn-einvoice)), because another program could display such a document differently from the helper. It SHOULD bound the depth, width and size of what it reads, since documents arrive from websites.
+- **Who wrote the description.** A site using `POST /v1/sign` can word its description to look like a document the helper read. The approval dialog SHOULD say which it shows: details the helper read from the document, or a description written by the site that the helper cannot check.
 - **Exactly 32 bytes.** Rejecting digests of any other length stops a client from using the RSA path to sign arbitrary `DigestInfo` structures or other data.
 - **Loopback only.** Listening on other interfaces would expose the token to the local network. Helpers MUST NOT do so, even as an option.
 - **No wildcard CORS.** A wildcard `Access-Control-Allow-Origin` would let every website read certificate lists.
