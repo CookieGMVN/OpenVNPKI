@@ -260,6 +260,78 @@ pub fn signed_data(
     build_signed_data(ID_DATA, None, attrs, signature, cert_der, alg, unsigned_tst)
 }
 
+/// Splits one TLV off the front: (tag, content, rest). Definite lengths and
+/// single-byte tags only.
+pub(crate) fn tlv(b: &[u8]) -> Result<(u8, &[u8], &[u8]), CmsError> {
+    let bad = || CmsError::Malformed("unreadable DER element".into());
+    let (&tag, b) = b.split_first().ok_or_else(bad)?;
+    if tag & 0x1f == 0x1f {
+        return Err(bad());
+    }
+    let (&l0, b) = b.split_first().ok_or_else(bad)?;
+    let (len, b) = if l0 < 0x80 {
+        (usize::from(l0), b)
+    } else {
+        let n = usize::from(l0 & 0x7f);
+        if n == 0 || n > 4 || b.len() < n {
+            return Err(bad());
+        }
+        let len = b[..n]
+            .iter()
+            .fold(0usize, |a, x| (a << 8) | usize::from(*x));
+        (len, &b[n..])
+    };
+    if b.len() < len {
+        return Err(bad());
+    }
+    Ok((tag, &b[..len], &b[len..]))
+}
+
+pub(crate) fn der_len(n: usize) -> Vec<u8> {
+    if n < 0x80 {
+        vec![n as u8]
+    } else {
+        let be = n.to_be_bytes();
+        let start = be.iter().position(|b| *b != 0).unwrap_or(be.len() - 1);
+        let mut v = vec![0x80 | (be.len() - start) as u8];
+        v.extend_from_slice(&be[start..]);
+        v
+    }
+}
+
+/// The signer's `[0]` signedAttrs exactly as encoded, retagged to SET, so the
+/// signature is checked over the sender's bytes and not a re-encoding.
+fn raw_signed_attrs(cms_der: &[u8]) -> Result<Vec<u8>, CmsError> {
+    let (_, ci, _) = tlv(cms_der)?;
+    let (_, _oid, rest) = tlv(ci)?;
+    let (_, explicit, _) = tlv(rest)?;
+    let (_, sd, _) = tlv(explicit)?;
+    let (_, _version, rest) = tlv(sd)?;
+    let (_, _algs, rest) = tlv(rest)?;
+    let (_, _encap, mut rest) = tlv(rest)?;
+    loop {
+        let (t, _, r) = tlv(rest)?;
+        if t == 0xa0 || t == 0xa1 {
+            rest = r;
+        } else {
+            break;
+        }
+    }
+    let (_, signers, _) = tlv(rest)?;
+    let (_, si, _) = tlv(signers)?;
+    let (_, _v, r) = tlv(si)?;
+    let (_, _sid, r) = tlv(r)?;
+    let (_, _alg, r) = tlv(r)?;
+    let (t, attrs, _) = tlv(r)?;
+    if t != 0xa0 {
+        return Err(invalid("no signed attributes"));
+    }
+    let mut out = vec![0x31];
+    out.extend(der_len(attrs.len()));
+    out.extend_from_slice(attrs);
+    Ok(out)
+}
+
 fn parse(cms_der: &[u8]) -> Result<(SignedData, SignerInfo), CmsError> {
     let info = ContentInfo::from_der(cms_der)?;
     if info.content_type != ID_SIGNED_DATA {
@@ -406,7 +478,13 @@ fn verify_with(
     signer: &SignerInfo,
     content: Content<'_>,
     mode: Mode,
+    raw_attrs: &[u8],
 ) -> Result<Verified, CmsError> {
+    if mode == Mode::Pades && !matches!(signer.sid, SignerIdentifier::IssuerAndSerial(_)) {
+        return Err(CmsError::Unsupported(
+            "signer must be identified by issuer and serial".into(),
+        ));
+    }
     let digest_oid = signer.digest_alg.oid;
     let digest_ok = digest_oid == ID_SHA256
         || (mode == Mode::Timestamp && (digest_oid == ID_SHA384 || digest_oid == ID_SHA512));
@@ -444,7 +522,7 @@ fn verify_with(
     }
     check_ess(attrs, &cert_der, mode)?;
 
-    let digest = hash(digest_oid, &attrs.to_der()?).ok_or_else(|| invalid("unknown digest"))?;
+    let digest = hash(digest_oid, raw_attrs).ok_or_else(|| invalid("unknown digest"))?;
     verify_signature(
         &cert,
         signer.signature_alg.oid,
@@ -533,7 +611,13 @@ pub fn verify_detached(cms_der: &[u8], content_digest: &[u8; 32]) -> Result<Veri
     if sd.encap_content.econtent.is_some() {
         return Err(CmsError::Unsupported("content is not detached".into()));
     }
-    verify_with(&sd, &signer, Content::Digest(content_digest), Mode::Pades)
+    verify_with(
+        &sd,
+        &signer,
+        Content::Digest(content_digest),
+        Mode::Pades,
+        &raw_signed_attrs(cms_der)?,
+    )
 }
 
 /// Verifies a timestamp token: a SignedData with encapsulated content, from
@@ -547,7 +631,13 @@ pub(crate) fn verify_encapsulated(cms_der: &[u8]) -> Result<(Verified, Oid, Vec<
         .ok_or_else(|| invalid("no encapsulated content"))?
         .as_bytes()
         .to_vec();
-    let verified = verify_with(&sd, &signer, Content::Bytes(&content), Mode::Timestamp)?;
+    let verified = verify_with(
+        &sd,
+        &signer,
+        Content::Bytes(&content),
+        Mode::Timestamp,
+        &raw_signed_attrs(cms_der)?,
+    )?;
     Ok((verified, sd.encap_content.econtent_type, content))
 }
 
@@ -689,6 +779,23 @@ OKtsows015YYVFPt3XXNBOzS\n\
         let sig = (a.sign)(&attrs.digest);
         let cms = signed_data(&attrs, &sig, &b.cert, KeyAlg::P256, None).unwrap();
         assert!(verify_detached(&cms, &[7u8; 32]).is_err());
+    }
+
+    #[test]
+    fn ski_signer_identifier_is_refused_for_pades() {
+        let s = p256_signer();
+        let attrs = signed_attrs(&[7u8; 32], &s.cert).unwrap();
+        let sig = (s.sign)(&attrs.digest);
+        let opts = BuildOptions {
+            ski_sid: Some(vec![1; 20]),
+            ..Default::default()
+        };
+        let cms = build_signed_data_with(ID_DATA, None, &attrs, &sig, &s.cert, s.alg, None, &opts)
+            .unwrap();
+        assert!(matches!(
+            verify_detached(&cms, &[7u8; 32]),
+            Err(CmsError::Unsupported(_))
+        ));
     }
 
     #[test]

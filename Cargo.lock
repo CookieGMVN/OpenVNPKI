@@ -3657,6 +3657,7 @@ dependencies = [
  "const-oid",
  "der",
  "getrandom 0.4.3",
+ "ovnp-cms",
  "p256",
  "rcgen",
  "rsa",

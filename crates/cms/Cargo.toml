@@ -29,5 +29,7 @@ workspace = true
 optional = true
 
 [dev-dependencies]
+# Runs the timestamp tests, which need the fake authority, in a plain `cargo test`.
+ovnp-cms = { path = ".", features = ["test-tsa"] }
 rcgen.workspace = true
 tempfile.workspace = true

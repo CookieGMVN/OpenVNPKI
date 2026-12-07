@@ -43,6 +43,8 @@ pub enum TspError {
     NotTimestampingCert,
     #[error("timestamp time is too far from the local clock")]
     TimeOutOfRange,
+    #[error("timestamp signer certificate was not valid at the timestamp time")]
+    CertNotValid,
     /// The token's signature or structure failed the CMS checks.
     #[error("timestamp token: {0}")]
     Cms(#[from] CmsError),
@@ -277,9 +279,18 @@ fn check_token(token_der: &[u8], imprint: &[u8; 32]) -> Result<(TimeStamp, TstIn
     {
         return Err(TspError::ImprintMismatch);
     }
+    let gen_time = parse_gen_time(&info.gen_time)?;
+    let validity = cert.tbs_certificate().validity();
+    let at = |t: &x509_cert::time::Time| {
+        OffsetDateTime::from_unix_timestamp(t.to_unix_duration().as_secs() as i64)
+            .map_err(|_| TspError::Malformed("certificate time out of range".into()))
+    };
+    if gen_time < at(&validity.not_before)? || gen_time > at(&validity.not_after)? {
+        return Err(TspError::CertNotValid);
+    }
     let ts = TimeStamp {
         token_der: token_der.to_vec(),
-        gen_time: parse_gen_time(&info.gen_time)?,
+        gen_time,
         tsa_subject: subject_cn(&cert),
     };
     Ok((ts, info))
@@ -409,6 +420,20 @@ mod tests {
     fn v1_ess_with_issuer_serial_and_chain_is_accepted() {
         let ts = run(Tweak::V1EssChain).unwrap();
         verify_token(&ts.token_der, SIG).unwrap();
+    }
+
+    #[test]
+    fn unsorted_signed_attributes_are_accepted() {
+        let ts = run(Tweak::UnsortedAttrs).unwrap();
+        verify_token(&ts.token_der, SIG).unwrap();
+    }
+
+    #[test]
+    fn expired_tsa_certificate_fails() {
+        assert!(matches!(
+            run(Tweak::ExpiredCert),
+            Err(TspError::CertNotValid)
+        ));
     }
 
     #[test]

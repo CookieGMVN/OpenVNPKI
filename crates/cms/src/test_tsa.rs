@@ -15,7 +15,9 @@ use x509_cert::serial_number::SerialNumber;
 
 use crate::asn1::{ContentInfo, EssCertId, ID_AA_SIGNING_CERT, ID_CT_TST_INFO, SigningCertificate};
 use crate::signed_data::build_signed_data_with;
-use crate::signed_data::{BuildOptions, KeyAlg, attrs_with_ess, attrs_with_type};
+use crate::signed_data::{
+    BuildOptions, KeyAlg, SignedAttrs, attrs_with_ess, attrs_with_type, der_len, tlv,
+};
 use crate::tsp::{
     MessageImprint, PkiStatusInfo, TimeStampResp, TstInfo, decode_request, sha256_alg,
 };
@@ -72,6 +74,10 @@ pub enum Tweak {
     V1EssWrongHash,
     /// The signer is identified by subjectKeyIdentifier.
     SkiSid,
+    /// Signed attributes not in DER order, signed as sent.
+    UnsortedAttrs,
+    /// The signer certificate expired years ago.
+    ExpiredCert,
 }
 
 pub struct FakeTsa {
@@ -80,6 +86,7 @@ pub struct FakeTsa {
     cert_no_eku: Vec<u8>,
     /// Another certificate, for the chain in the SignedData.
     other_cert: Vec<u8>,
+    expired: Vec<u8>,
 }
 
 #[derive(Sequence)]
@@ -98,11 +105,15 @@ impl FakeTsa {
     pub fn new() -> FakeTsa {
         let key =
             rcgen::KeyPair::from_pem_and_sign_algo(RSA_KEY_PEM, &rcgen::PKCS_RSA_SHA256).unwrap();
-        let cert = |cn: &str, eku: bool| {
+        let cert = |cn: &str, eku: bool, expired: bool| {
             let mut params = rcgen::CertificateParams::new(vec![]).unwrap();
             params
                 .distinguished_name
                 .push(rcgen::DnType::CommonName, cn);
+            if expired {
+                params.not_before = rcgen::date_time_ymd(2000, 1, 1);
+                params.not_after = rcgen::date_time_ymd(2001, 1, 1);
+            }
             if eku {
                 // SEQUENCE { id-kp-timeStamping }, marked critical.
                 let value = [
@@ -118,9 +129,10 @@ impl FakeTsa {
         let sk = rsa::PrivateKey::from_pkcs8_pem(RSA_KEY_PEM).unwrap();
         FakeTsa {
             sk: rsa::pkcs1v15::SigningKey::<Sha256>::new(sk),
-            cert: cert("Fake TSA", true),
-            cert_no_eku: cert("Fake TSA", false),
-            other_cert: cert("Fake CA", false),
+            cert: cert("Fake TSA", true, false),
+            cert_no_eku: cert("Fake TSA", false, false),
+            other_cert: cert("Fake CA", false, false),
+            expired: cert("Fake TSA", true, true),
         }
     }
 
@@ -163,10 +175,10 @@ impl FakeTsa {
         .to_der()
         .unwrap();
 
-        let cert = if tweak == Tweak::NoEku {
-            &self.cert_no_eku
-        } else {
-            &self.cert
+        let cert = match tweak {
+            Tweak::NoEku => &self.cert_no_eku,
+            Tweak::ExpiredCert => &self.expired,
+            _ => &self.cert,
         };
         let digest: [u8; 32] = Sha256::digest(&info).into();
         let mut opts = BuildOptions::default();
@@ -212,8 +224,35 @@ impl FakeTsa {
                 .raw_bytes();
             opts.ski_sid = Some(Sha1::digest(key).to_vec());
         }
+        // The attributes in reverse order of the DER sort, which still makes
+        // a valid SET to sign as sent.
+        let unsorted = {
+            let (_, content, _) = tlv(&attrs.der).unwrap();
+            let mut elements = Vec::new();
+            let mut rest = content;
+            while !rest.is_empty() {
+                let (_, c, r) = tlv(rest).unwrap();
+                elements.push(&rest[..rest.len() - r.len()]);
+                let _ = c;
+                rest = r;
+            }
+            elements.reverse();
+            let body = elements.concat();
+            let mut der = vec![0x31];
+            der.extend(der_len(body.len()));
+            der.extend(body);
+            der
+        };
+        let attrs = if tweak == Tweak::UnsortedAttrs {
+            SignedAttrs {
+                digest: Sha256::digest(&unsorted).into(),
+                der: unsorted.clone(),
+            }
+        } else {
+            attrs
+        };
         let sig = self.sk.sign_prehash(&attrs.digest).unwrap().to_vec();
-        let token = build_signed_data_with(
+        let mut token = build_signed_data_with(
             ID_CT_TST_INFO,
             Some(&info),
             &attrs,
@@ -224,6 +263,23 @@ impl FakeTsa {
             &opts,
         )
         .unwrap();
+        if tweak == Tweak::UnsortedAttrs {
+            // The builder re-sorted the attributes; put the signed bytes back.
+            let sorted = der::asn1::SetOfVec::<crate::asn1::Attribute>::from_der(&unsorted)
+                .unwrap()
+                .to_der()
+                .unwrap();
+            assert_ne!(sorted, unsorted);
+            let mut from = vec![0xa0];
+            from.extend_from_slice(&sorted[1..]);
+            let mut to = vec![0xa0];
+            to.extend_from_slice(&unsorted[1..]);
+            let at = token
+                .windows(from.len())
+                .position(|w| w == from.as_slice())
+                .expect("sorted attributes in the token");
+            token[at..at + to.len()].copy_from_slice(&to);
+        }
         ContentInfo::from_der(&token).unwrap();
         resp(0, Some(Any::from_der(&token).unwrap()))
     }
