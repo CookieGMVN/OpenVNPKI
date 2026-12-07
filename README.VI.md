@@ -154,6 +154,8 @@ Bạn tự quyết định điều đó có phù hợp với mình hay không. B
 
 Chúng tôi rất hoan nghênh báo lỗi, báo cáo về token và góp ý cho giao thức. Hãy dùng [các mẫu issue](https://github.com/CookieGMVN/OpenVNPKI/issues/new/choose). Với lỗ hổng bảo mật, đừng mở issue công khai: xem [SECURITY.md](SECURITY.md).
 
+Bạn được dùng công cụ AI để viết mã và commit, nhưng mỗi issue và pull request phải do một người thật mở và theo dõi. Issue hay pull request do bot hoặc tác tử AI mở sẽ tự động bị đóng. Xem [CONTRIBUTING.vi.md](CONTRIBUTING.vi.md).
+
 Để dựng, kiểm thử và chạy OVNP với token phần mềm, xem [docs/development.vi.md](docs/development.vi.md). Tài liệu thiết kế nằm ở [docs/superpowers/specs/2026-12-07-openvnpki-design.vi.md](docs/superpowers/specs/2026-12-07-openvnpki-design.vi.md).
 
 ## Giấy phép

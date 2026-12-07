@@ -152,6 +152,8 @@ Decide for yourself whether that fits your needs. You are free to use it, fork i
 
 Bug reports, token reports and protocol feedback are very welcome. Please use the [issue forms](https://github.com/CookieGMVN/OpenVNPKI/issues/new/choose). For a security problem, don't open a public issue: see [SECURITY.md](SECURITY.md).
 
+You may use AI tools for code and commits, but a person must open and handle every issue and pull request. Ones opened by a bot or an AI agent are closed automatically. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
 To build, test and run OVNP with a software test token, see [docs/development.md](docs/development.md). The design is in [docs/superpowers/specs/2026-12-07-openvnpki-design.md](docs/superpowers/specs/2026-12-07-openvnpki-design.md).
 
 ## License

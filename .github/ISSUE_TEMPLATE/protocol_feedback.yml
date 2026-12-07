@@ -36,3 +36,11 @@ body:
     attributes:
       label: How your current plugin or system does it (optional) / Plugin hoặc hệ thống hiện tại của bạn làm thế nào (không bắt buộc)
       description: This helps us keep the protocol, and future compatibility adapters, close to what is already in use. / Thông tin này giúp giao thức, và các bộ chuyển đổi tương thích sau này, sát với những gì đang được dùng.
+  - type: checkboxes
+    id: human
+    attributes:
+      label: Opened by a person / Do người thật mở
+      description: Issues opened by a bot or an AI agent are closed. See [CONTRIBUTING.md](https://github.com/CookieGMVN/OpenVNPKI/blob/main/CONTRIBUTING.md). / Issue do bot hoặc tác tử AI mở sẽ bị đóng.
+      options:
+        - label: I am a person, not a bot or AI agent. I opened this issue myself and will answer questions about it myself. / Tôi là người thật, không phải bot hay tác tử AI. Tôi tự mở issue này và sẽ tự trả lời các câu hỏi về nó.
+          required: true
