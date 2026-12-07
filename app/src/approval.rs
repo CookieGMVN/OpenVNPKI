@@ -773,9 +773,16 @@ pub fn approval_modal(
                                     site_text(ui, Id::unique(("sr-summary", id)), s);
                                 });
                             }
-                            // A short type label ("xml", "pdf"): one line is enough.
+                            // A short type label ("xml", "pdf"): one line is
+                            // enough. Monospace, so it reads as the site's
+                            // label and not as a format OVNP worked out.
                             doc_row(ui, t!("sign.format").into_owned(), pal, |ui| {
-                                ui.add(egui::Label::new(&doc.kind).truncate());
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&doc.kind).font(fonts::mono(theme::SMALL)),
+                                    )
+                                    .truncate(),
+                                );
                             });
                         }
                         doc_row(ui, t!("sign.digest").into_owned(), pal, |ui| {
@@ -785,6 +792,14 @@ pub fn approval_modal(
                             );
                         });
                     });
+
+                    // Who wrote the lines above: OVNP, or the site.
+                    let provenance = if doc.details.is_some() {
+                        t!("sign.read_by_ovnp")
+                    } else {
+                        t!("sign.described_by_site")
+                    };
+                    ui.add(egui::Label::new(RichText::new(provenance).color(pal.weak)).wrap());
 
                     for w in doc.details.iter().flat_map(|d| &d.warnings) {
                         ui.add(
@@ -1222,6 +1237,7 @@ pub mod tests {
 
     #[test]
     fn shows_what_ovnp_read_from_the_document() {
+        let _l = crate::test_locale("en");
         let h = harness(read_by_ovnp(vec![]));
         for text in [
             t!("sign.buyer").into_owned(),
@@ -1236,8 +1252,24 @@ pub mod tests {
         assert!(h.query_by_label(&t!("sign.summary")).is_none());
     }
 
+    /// A site using `/v1/sign` can word its description like an invoice
+    /// OVNP read; the dialog says which one the user is looking at.
+    #[test]
+    fn says_who_described_the_document() {
+        let _l = crate::test_locale("en");
+        let read = t!("sign.read_by_ovnp").into_owned();
+        let described = t!("sign.described_by_site").into_owned();
+        let h = harness(read_by_ovnp(vec![]));
+        assert!(h.query_by_label(&read).is_some(), "{read} missing");
+        assert!(h.query_by_label(&described).is_none());
+        let h = harness(pending(PinState::Ok, RememberPin::Never));
+        assert!(h.query_by_label(&described).is_some(), "{described} missing");
+        assert!(h.query_by_label(&read).is_none());
+    }
+
     #[test]
     fn warns_when_the_invoice_seller_is_someone_else() {
+        let _l = crate::test_locale("en");
         let h = harness(read_by_ovnp(vec![
             ovnp_core::DetailWarning::SellerTaxCodeMismatch {
                 invoice: "0101234567".into(),

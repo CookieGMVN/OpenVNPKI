@@ -176,6 +176,8 @@ sign:
   silent_site_asks: "This site is set to ask every time (Allowed sites)."
   seller_mismatch: "The seller on this invoice (tax code %{invoice}) does not match this certificate (%{certificate})."
   cert_no_tax_code: "no tax code"
+  read_by_ovnp: "OVNP read these details from the document itself."
+  described_by_site: "The site wrote this description. OVNP cannot check it against what is signed."
 
 pin:
   ok: "OK"

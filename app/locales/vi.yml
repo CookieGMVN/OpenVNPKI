@@ -176,6 +176,8 @@ sign:
   silent_site_asks: "Trang web này được đặt hỏi mỗi lần (Trang web được phép)."
   seller_mismatch: "Người bán trên hóa đơn (MST %{invoice}) không khớp với chứng thư số này (%{certificate})."
   cert_no_tax_code: "không có MST"
+  read_by_ovnp: "OVNP tự đọc các thông tin này từ chính tài liệu."
+  described_by_site: "Mô tả này do trang web viết. OVNP không thể đối chiếu nó với nội dung được ký."
 
 pin:
   ok: "Bình thường"
