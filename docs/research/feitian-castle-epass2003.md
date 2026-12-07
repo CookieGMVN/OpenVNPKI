@@ -30,7 +30,7 @@ Other CAs that ship Castle-based middleware probably use the same layout. This n
 
 ## Method
 
-All observations were made with OpenSC 0.27.1 (`opensc-explorer`), using only SELECT, LIST FILES and READ BINARY. No PIN was sent and nothing was written to the token. We did not disassemble or decompile any vendor software. We only read text strings from the Windows tool to identify the vendor.
+The file layout was read with OpenSC 0.27.1 (`opensc-explorer`), using only SELECT, LIST FILES and READ BINARY. No PIN was sent and nothing was written to the token. We did not disassemble or decompile any vendor software. We read text strings from the Windows tool to identify the vendor. Later, the token's holder recorded one login and one signature made by the CA's own driver on Windows (see below).
 
 ## File layout
 
@@ -100,19 +100,35 @@ These are probably references to the key inside the chip, but this is **not conf
 
 The certificate, the public key and the private key's description can all be read without the PIN.
 
+## What one signing session showed
+
+The token holder recorded the card commands while the CA's own Windows PKCS#11 driver (`matbaoca_csp11_v1.dll`, 64-bit, a combined CSP and PKCS#11 module) logged in once and signed once. The recording tool, `tools/castle-capture/`, wraps only `SCardTransmit`. We did not disassemble the driver.
+
+- **Secure messaging.** Every command after the handshake is encrypted and MACed. The handshake is the same one OpenSC's `epass2003` driver performs (`80 50` INITIALIZE UPDATE, then `84 82 03 00` mutual authentication). It uses AES with the **publicly known default keys** found in OpenSC's source. Anyone who records the USB traffic can therefore decrypt the whole session.
+- **PIN presentation.** There is no VERIFY command. The driver asks for an 8-byte challenge (`84 00 00 08`) and answers with an 8-byte cryptogram in EXTERNAL AUTHENTICATE, key 1 (`82 01 81`). This is the same command pair OpenSC's `epass2003` driver uses. However, OpenSC's way of turning the PIN into a key (3DES keyed with the SHA-1 of the PIN), and two close variants, do **not** reproduce the cryptogram. Castle derives the key some other way, which is still unknown.
+- **Signing key.** MANAGE SECURITY ENVIRONMENT `22 41 B6` carries `80 01 82` (algorithm) and `81 02 A0 20`, a reference to key file `A020`. This is the value of the vendor attribute `0x80000100` in `prvk0001`, so that attribute **is** the key reference.
+- **Signing.** PERFORM SECURITY OPERATION `2A 90 80` sends the message itself, and the token returns its SHA-256 hash. `2A 9E 9A` then returns a 256-byte RSA PKCS#1 v1.5 signature, which verified against the token's certificate.
+- **Other reads.** GET DATA `CA 01 81` to `01 86` return card information. `01 83` returns the ATR, and `01 85` returns a table of key slots.
+- The token flags were `0x0008040D`, which includes `CKF_USER_PIN_TO_BE_CHANGED`.
+
+Note that OpenSC's `epass2003` signing path differs. It computes raw RSA (`22 41 B8`, algorithm `84`, `2A 80 86`), and it derives the key file as `0x2900 + 0x20 × index`, which cannot address `A020`.
+
+## Other Castle builds
+
+- **VNPT-CA's macOS driver** (SecureMetric, universal binary, ad-hoc signed) shows an empty slot for this MATBAO-CA token. Castle builds appear to be locked to their own CA.
+- **Feitian's generic Castle SDK headers** define `CKA_CONTAINER_NAME` (`0x80455053`) and `CKA_REAL_KEY_INDEX` (`0x80455054`), plus a `EP_GET_PIN_INFO` extension. The MATBAO-CA driver reports a container name equal to the GUID in `CKA_ID`, and says `CKA_REAL_KEY_INDEX` is invalid (`CKR_ATTRIBUTE_TYPE_INVALID`).
+
 ## What is still unknown
 
-1. **The key reference used for signing.** We don't know how the chip is told which key to use. `0x80000100` is the leading candidate.
-2. **How the PIN is presented.** Castle middleware may transform or hash the PIN before VERIFY instead of sending the digits. Each wrong VERIFY uses up one try, and the token locks when the tries run out. **Do not send VERIFY to a Castle token until this is known.**
-3. Whether other CAs' Castle builds use the same layout, and whether a CA's token refuses another CA's middleware.
+1. **How Castle derives the login key from the PIN.** Until this is known, an open driver cannot log in. A wrong cryptogram uses up a PIN try, so **never test guesses against a real token.**
+2. How to give the token a hash that was computed elsewhere, rather than the whole message.
+3. Whether other CAs' Castle builds use the same layout and the same PIN derivation.
 4. The meaning of `tokeninfo`, `cardid` and `containermap`.
-
-Watching the commands sent while the vendor driver signs once on Windows, using a spare or test token, should answer questions 1 and 2.
 
 ## Plan for OVNP
 
-1. A **read-only OpenSC emulator** for this layout. It finds DF `ENTERSAFE-ESPK`, parses `6F01` and the `pkcs11/*` objects, and exposes certificates and public keys. It defines no PIN object and no private key object, so it can never send VERIFY. With it, OVNP lists Castle certificates. Signing still fails safely with "no such certificate".
-2. **Signing**, added only after the questions above are answered.
+1. A **read-only OpenSC emulator** for this layout (`adapters/opensc-castle/`). It finds DF `ENTERSAFE-ESPK`, parses `6F01` and the `pkcs11/*` objects, and exposes certificates. It defines no PIN object and no private key object, so it never presents a PIN. With it, OVNP lists Castle certificates. OVNP refuses to sign with a token that has no user PIN.
+2. **Signing**, added only once the PIN derivation is known. It needs key file `A020` taken from `0x80000100`, plus the `B6` / `82` / hash / `9E 9A` sequence above.
 3. **Upstream:** offer the emulator to OpenSC, so every OpenSC user benefits.
 
 ## Safety notes for anyone repeating this

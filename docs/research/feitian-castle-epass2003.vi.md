@@ -32,7 +32,7 @@ Các CA khác dùng phần mềm trung gian dựa trên Castle nhiều khả nă
 
 ## Phương pháp
 
-Mọi quan sát đều thực hiện bằng OpenSC 0.27.1 (`opensc-explorer`), chỉ dùng các lệnh SELECT, LIST FILES và READ BINARY. Không gửi mã PIN và không ghi gì vào token. Chúng tôi không dịch ngược hay giải mã bất kỳ phần mềm nào của nhà cung cấp, mà chỉ đọc các chuỗi ký tự trong công cụ Windows để xác định nhà cung cấp.
+Cấu trúc tệp được đọc bằng OpenSC 0.27.1 (`opensc-explorer`), chỉ dùng các lệnh SELECT, LIST FILES và READ BINARY. Không gửi mã PIN và không ghi gì vào token. Chúng tôi không dịch ngược hay giải mã bất kỳ phần mềm nào của nhà cung cấp, mà chỉ đọc các chuỗi ký tự trong công cụ Windows để xác định nhà cung cấp. Sau đó, chủ token đã ghi lại một lần đăng nhập và một lần ký do chính trình điều khiển của CA thực hiện trên Windows (xem bên dưới).
 
 ## Cấu trúc tệp
 
@@ -102,19 +102,35 @@ Nhiều khả năng đây là tham chiếu tới khóa nằm trong chip, nhưng 
 
 Chứng thư, khóa công khai và phần mô tả của khóa bí mật đều đọc được mà không cần mã PIN.
 
+## Một phiên ký cho thấy gì
+
+Chủ token đã ghi lại các lệnh gửi tới thẻ trong lúc trình điều khiển PKCS#11 cho Windows của chính CA (`matbaoca_csp11_v1.dll`, 64-bit, một mô-đun gộp cả CSP lẫn PKCS#11) đăng nhập một lần và ký một lần. Công cụ ghi, `tools/castle-capture/`, chỉ bọc hàm `SCardTransmit`. Chúng tôi không dịch ngược trình điều khiển.
+
+- **Kênh bảo mật (secure messaging).** Mọi lệnh sau bước bắt tay đều được mã hóa và gắn MAC. Bước bắt tay giống hệt bước mà trình điều khiển `epass2003` của OpenSC thực hiện (`80 50` INITIALIZE UPDATE, rồi `84 82 03 00` xác thực hai chiều). Kênh dùng AES với **các khóa mặc định đã công khai** trong mã nguồn OpenSC. Vì vậy, ai ghi lại được lưu lượng USB cũng giải mã được toàn bộ phiên làm việc.
+- **Cách gửi mã PIN.** Không có lệnh VERIFY nào. Trình điều khiển xin một chuỗi thử thách 8 byte (`84 00 00 08`) rồi trả lời bằng một mã 8 byte trong lệnh EXTERNAL AUTHENTICATE với khóa số 1 (`82 01 81`). Đây cũng là cặp lệnh mà trình điều khiển `epass2003` của OpenSC dùng. Tuy nhiên, cách OpenSC biến mã PIN thành khóa (3DES với khóa là SHA-1 của mã PIN), cùng hai biến thể gần với nó, đều **không** tạo ra đúng mã đã ghi được. Castle suy ra khóa theo một cách khác mà ta chưa biết.
+- **Khóa dùng để ký.** Lệnh MANAGE SECURITY ENVIRONMENT `22 41 B6` chứa `80 01 82` (thuật toán) và `81 02 A0 20`, tức là tham chiếu tới tệp khóa `A020`. Đây chính là giá trị của thuộc tính riêng `0x80000100` trong `prvk0001`, nên thuộc tính đó **chính là** tham chiếu khóa.
+- **Ký.** Lệnh PERFORM SECURITY OPERATION `2A 90 80` gửi nguyên văn bản cần ký, và token trả về giá trị băm SHA-256 của nó. Sau đó `2A 9E 9A` trả về một chữ ký RSA PKCS#1 v1.5 dài 256 byte. Chữ ký này được kiểm tra là hợp lệ với chứng thư trên token.
+- **Các lệnh đọc khác.** Các lệnh GET DATA từ `CA 01 81` đến `01 86` trả về thông tin thẻ. `01 83` trả về ATR, còn `01 85` trả về bảng các vị trí khóa.
+- Cờ của token là `0x0008040D`, trong đó có `CKF_USER_PIN_TO_BE_CHANGED`.
+
+Lưu ý: đường ký của trình điều khiển `epass2003` trong OpenSC khác với cách trên. Nó tính RSA thô (`22 41 B8`, thuật toán `84`, `2A 80 86`), và tính tệp khóa theo công thức `0x2900 + 0x20 × chỉ số`, nên không trỏ được tới `A020`.
+
+## Các bản Castle khác
+
+- **Trình điều khiển macOS của VNPT-CA** (SecureMetric, bản nhị phân universal, chỉ ký ad-hoc) hiện một khe trống với token MATBAO-CA này. Có vẻ mỗi bản Castle chỉ chạy với token của CA mình.
+- **Các tệp header trong bộ SDK Castle chung của Feitian** định nghĩa `CKA_CONTAINER_NAME` (`0x80455053`) và `CKA_REAL_KEY_INDEX` (`0x80455054`), cùng một phần mở rộng `EP_GET_PIN_INFO`. Trình điều khiển MATBAO-CA báo tên container trùng với GUID trong `CKA_ID`, và báo `CKA_REAL_KEY_INDEX` không hợp lệ (`CKR_ATTRIBUTE_TYPE_INVALID`).
+
 ## Những điều chưa biết
 
-1. **Tham chiếu khóa dùng khi ký.** Chưa biết cách báo cho chip dùng khóa nào. Ứng viên hàng đầu là `0x80000100`.
-2. **Cách gửi mã PIN.** Phần mềm trung gian Castle có thể biến đổi hoặc băm mã PIN trước khi gửi lệnh VERIFY, thay vì gửi nguyên các chữ số. Mỗi lần VERIFY sai sẽ trừ một lượt thử, và hết lượt thì token bị khóa. **Không gửi VERIFY tới token Castle cho đến khi biết rõ điều này.**
-3. Các bản Castle của CA khác có dùng cùng cấu trúc hay không, và token của một CA có từ chối phần mềm trung gian của CA khác hay không.
+1. **Castle suy ra khóa đăng nhập từ mã PIN như thế nào.** Khi chưa biết điều này, một trình điều khiển mở không thể đăng nhập. Mỗi mã sai sẽ trừ một lượt thử PIN, nên **tuyệt đối không thử đoán trên token thật.**
+2. Cách đưa cho token một giá trị băm đã tính sẵn ở nơi khác, thay vì gửi cả văn bản.
+3. Các bản Castle của CA khác có dùng cùng cấu trúc và cùng cách suy ra khóa từ mã PIN hay không.
 4. Ý nghĩa của `tokeninfo`, `cardid` và `containermap`.
-
-Quan sát các lệnh gửi đi khi trình điều khiển của nhà cung cấp ký một lần trên Windows, bằng một token dự phòng hoặc token thử nghiệm, sẽ trả lời được câu hỏi 1 và 2.
 
 ## Kế hoạch cho OVNP
 
-1. Một **bộ giả lập OpenSC chỉ đọc** cho cấu trúc này. Bộ giả lập tìm DF `ENTERSAFE-ESPK`, đọc `6F01` và các đối tượng `pkcs11/*`, rồi đưa ra chứng thư và khóa công khai. Nó không định nghĩa đối tượng PIN và đối tượng khóa bí mật nào, nên không bao giờ gửi được lệnh VERIFY. Khi có bộ giả lập, OVNP sẽ liệt kê được chứng thư Castle. Việc ký vẫn thất bại an toàn với lỗi "no such certificate".
-2. **Chức năng ký**, chỉ bổ sung sau khi đã trả lời các câu hỏi ở trên.
+1. Một **bộ giả lập OpenSC chỉ đọc** cho cấu trúc này (`adapters/opensc-castle/`). Bộ giả lập tìm DF `ENTERSAFE-ESPK`, đọc `6F01` và các đối tượng `pkcs11/*`, rồi đưa ra chứng thư. Nó không định nghĩa đối tượng PIN và đối tượng khóa bí mật nào, nên không bao giờ gửi mã PIN. Khi có bộ giả lập, OVNP liệt kê được chứng thư Castle. OVNP từ chối ký bằng token không có mã PIN người dùng.
+2. **Chức năng ký**, chỉ bổ sung khi đã biết cách suy ra khóa từ mã PIN. Nó cần tệp khóa `A020` lấy từ `0x80000100`, cùng chuỗi lệnh `B6` / `82` / băm / `9E 9A` mô tả ở trên.
 3. **Đóng góp ngược:** đề xuất đưa bộ giả lập vào OpenSC để mọi người dùng OpenSC đều được hưởng lợi.
 
 ## Lưu ý an toàn cho người muốn làm lại
