@@ -195,6 +195,7 @@ pub fn spawn_worker(modules: Vec<ModuleInfo>, poll: Duration) -> TokenHandle {
                 modules: Vec::new(),
                 shared: worker_shared,
                 retry: HashSet::new(),
+                seen: Vec::new(),
             };
             w.set_modules(modules);
             w.scan();
@@ -215,7 +216,10 @@ struct Worker {
     modules: Vec<Loaded>,
     shared: Arc<Mutex<Shared>>,
     /// Tokens whose certificate read failed; retried on the next scan.
-    retry: HashSet<(PathBuf, u64, String)>,
+    retry: HashSet<SlotKey>,
+    /// Every token slot the last scan saw, before dedupe; slot events are
+    /// matched against it.
+    seen: Vec<SlotKey>,
 }
 
 impl Worker {
@@ -285,9 +289,8 @@ impl Worker {
             );
             slot_events.extend(ids.into_iter().map(|id| (m.info.path.clone(), id)));
         }
-        let replugged = replugged(&old, &slot_events);
-        let mut new: Vec<TokenInfo> = Vec::new();
-        let mut retry: HashSet<(PathBuf, u64, String)> = HashSet::new();
+        let replugged = replugged(&self.seen, &slot_events);
+        let mut seen: Vec<TokenInfo> = Vec::new();
         for m in &self.modules {
             let Ok(slots) = m.ctx.get_slots_with_token() else {
                 continue;
@@ -301,51 +304,44 @@ impl Worker {
                 if !ti.token_initialized() {
                     continue;
                 }
-                let serial = ti.serial_number().trim().to_owned();
-                let pin_state = pin_state_from_flags(PinFlags {
-                    count_low: ti.user_pin_count_low(),
-                    final_try: ti.user_pin_final_try(),
-                    locked: ti.user_pin_locked(),
-                });
-                let key = (m.info.path.clone(), slot.id(), serial.clone());
-                let cached = old.iter().find(|t| {
-                    t.serial == serial && t.slot_id == slot.id() && t.module == m.info.path
-                });
-                let certs = match cached {
-                    Some(t) if !self.retry.contains(&key) && !replugged.contains(&serial) => {
-                        t.certs.clone()
-                    }
-                    _ => match read_certs(&m.ctx, slot, &serial) {
-                        Ok(c) => {
-                            self.retry.remove(&key);
-                            c
-                        }
-                        Err(e) => {
-                            eprintln!("ovnp: cannot read certificates on slot {}: {e}", slot.id());
-                            retry.insert(key);
-                            Vec::new()
-                        }
-                    },
-                };
-                new.push(TokenInfo {
+                seen.push(TokenInfo {
                     slot_id: slot.id(),
                     label: ti.label().trim().to_owned(),
                     manufacturer: ti.manufacturer_id().trim().to_owned(),
                     model: ti.model().trim().to_owned(),
-                    serial,
+                    serial: ti.serial_number().trim().to_owned(),
                     module: m.info.path.clone(),
-                    pin_state,
-                    certs,
+                    pin_state: pin_state_from_flags(PinFlags {
+                        count_low: ti.user_pin_count_low(),
+                        final_try: ti.user_pin_final_try(),
+                        locked: ti.user_pin_locked(),
+                    }),
+                    certs: Vec::new(),
                 });
             }
         }
-        let new = dedupe_by_serial(new, |path| {
-            self.modules
-                .iter()
-                .find(|m| m.info.path == path)
-                .map_or(1, |m| module_rank(&m.info))
-        });
-        self.retry = retry;
+        let modules = &self.modules;
+        let assembled = assemble(
+            seen,
+            &old,
+            &self.retry,
+            &replugged,
+            |path| {
+                modules
+                    .iter()
+                    .find(|m| m.info.path == path)
+                    .map_or(1, |m| module_rank(&m.info))
+            },
+            |t| {
+                let Some(m) = modules.iter().find(|m| m.info.path == t.module) else {
+                    return Ok(Vec::new());
+                };
+                read_certs(&m.ctx, Slot::try_from(t.slot_id)?, &t.serial)
+            },
+        );
+        let new = assembled.tokens;
+        self.retry = assembled.retry;
+        self.seen = assembled.seen;
         if new == old && replugged.is_empty() {
             return;
         }
@@ -419,8 +415,64 @@ impl Worker {
     }
 }
 
-/// Resolves a cert id against a snapshot. A serial that is no longer present
-/// means the token went away; a malformed id or unknown cert is `NoSuchCert`.
+/// A token as one module sees it in one slot: module path, slot id, serial.
+type SlotKey = (PathBuf, u64, String);
+
+fn slot_key(t: &TokenInfo) -> SlotKey {
+    (t.module.clone(), t.slot_id, t.serial.clone())
+}
+
+/// One poll's result: the snapshot to publish, the token slots to match
+/// slot events against next time, and the certificate reads to retry.
+struct Assembled {
+    tokens: Vec<TokenInfo>,
+    seen: Vec<SlotKey>,
+    retry: HashSet<SlotKey>,
+}
+
+/// Builds the snapshot from the tokens found this poll (`seen`, without
+/// certificates). Duplicates are dropped first, so only the kept copy of a
+/// token is read. Certificates are reused from `old` unless the read failed
+/// last time or the token was re-plugged; otherwise `read` is called. Every
+/// slot in `seen`, kept or not, is remembered for matching slot events: the
+/// dropped module may be the only one that reports them.
+fn assemble<E: std::fmt::Display>(
+    seen: Vec<TokenInfo>,
+    old: &[TokenInfo],
+    retry: &HashSet<SlotKey>,
+    replugged: &[String],
+    rank: impl Fn(&Path) -> u8,
+    mut read: impl FnMut(&TokenInfo) -> Result<Vec<CertInfo>, E>,
+) -> Assembled {
+    let seen_keys = seen.iter().map(slot_key).collect();
+    let kept = dedupe_by_serial(seen, rank);
+    let mut next_retry = HashSet::new();
+    let mut tokens = Vec::with_capacity(kept.len());
+    for mut t in kept {
+        let key = slot_key(&t);
+        let cached = old.iter().find(|o| slot_key(o) == key);
+        t.certs = match cached {
+            Some(o) if !retry.contains(&key) && !replugged.contains(&t.serial) => {
+                o.certs.clone()
+            }
+            _ => match read(&t) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("ovnp: cannot read certificates on slot {}: {e}", t.slot_id);
+                    next_retry.insert(key);
+                    Vec::new()
+                }
+            },
+        };
+        tokens.push(t);
+    }
+    Assembled {
+        tokens,
+        seen: seen_keys,
+        retry: next_retry,
+    }
+}
+
 /// Most slot events read from one module per poll, so a driver that keeps
 /// reporting events cannot stall the poll.
 const MAX_SLOT_EVENTS: usize = 16;
@@ -437,15 +489,15 @@ fn drain_slot_events(mut next: impl FnMut() -> Option<u64>, cap: usize) -> Vec<u
     ids
 }
 
-/// Serials of tokens in `old` whose module and slot had an event.
-fn replugged(old: &[TokenInfo], events: &[(PathBuf, u64)]) -> Vec<String> {
+/// Serials of tokens in `seen` whose module and slot had an event.
+fn replugged(seen: &[SlotKey], events: &[(PathBuf, u64)]) -> Vec<String> {
     let mut serials: Vec<String> = Vec::new();
-    for t in old {
+    for (module, slot_id, serial) in seen {
         let hit = events
             .iter()
-            .any(|(module, slot)| *module == t.module && *slot == t.slot_id);
-        if hit && !serials.contains(&t.serial) {
-            serials.push(t.serial.clone());
+            .any(|(m, slot)| m == module && slot == slot_id);
+        if hit && !serials.contains(serial) {
+            serials.push(serial.clone());
         }
     }
     serials
@@ -506,6 +558,8 @@ fn dedupe_by_serial(tokens: Vec<TokenInfo>, rank: impl Fn(&Path) -> u8) -> Vec<T
     kept
 }
 
+/// Resolves a cert id against a snapshot. A serial that is no longer present
+/// means the token went away; a malformed id or unknown cert is `NoSuchCert`.
 fn find_cert(
     tokens: &[TokenInfo],
     cert: &CertId,
@@ -733,7 +787,8 @@ mod tests {
         let old = vec![token_on("S1", "/m.so", 3)];
         let new = old.clone();
         let events = [(PathBuf::from("/m.so"), 3)];
-        let replugged = replugged(&old, &events);
+        let keys: Vec<SlotKey> = old.iter().map(slot_key).collect();
+        let replugged = replugged(&keys, &events);
         assert_eq!(replugged, ["S1"]);
         assert_eq!(
             diff_events(&old, &new, &replugged),
@@ -748,9 +803,42 @@ mod tests {
 
     #[test]
     fn event_on_other_slot_or_module_is_ignored() {
-        let old = vec![token_on("S1", "/m.so", 3)];
+        let old = [token_on("S1", "/m.so", 3)];
         let events = [(PathBuf::from("/m.so"), 4), (PathBuf::from("/n.so"), 3)];
-        assert!(replugged(&old, &events).is_empty());
+        let keys: Vec<SlotKey> = old.iter().map(slot_key).collect();
+        assert!(replugged(&keys, &events).is_empty());
+    }
+
+    /// The same token through OpenSC (slot 0) and a vendor driver (slot 3),
+    /// as one poll finds it, before certificates are read.
+    fn seen_twice() -> Vec<TokenInfo> {
+        let bare = |module, slot| TokenInfo {
+            certs: Vec::new(),
+            ..token_on("S1", module, slot)
+        };
+        vec![bare("/x/opensc-pkcs11.so", 0), bare("/x/vendor.dylib", 3)]
+    }
+
+    #[test]
+    fn duplicated_token_is_not_read_again_once_cached() {
+        let old = [token_on("S1", "/x/vendor.dylib", 3)];
+        let mut reads = 0;
+        let a = assemble(seen_twice(), &old, &HashSet::new(), &[], rank_by_name, |_| {
+            reads += 1;
+            Ok::<_, String>(Vec::new())
+        });
+        assert_eq!(reads, 0, "only the kept copy is read, and it is cached");
+        assert_eq!(a.tokens, old);
+    }
+
+    #[test]
+    fn slot_event_from_the_dropped_module_counts_as_replug() {
+        let a = assemble(seen_twice(), &[], &HashSet::new(), &[], rank_by_name, |_| {
+            Ok::<_, String>(Vec::new())
+        });
+        assert_eq!(a.tokens.len(), 1);
+        let events = [(PathBuf::from("/x/opensc-pkcs11.so"), 0)];
+        assert_eq!(replugged(&a.seen, &events), ["S1"]);
     }
 
     #[test]
