@@ -31,6 +31,9 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  # The same minimum macOS for the app, the bundled OpenSC and the build
+  # below, so scripts/package-macos.sh finds everything already built.
+  MACOSX_DEPLOYMENT_TARGET: "11.0"
 
 jobs:
   macos:
@@ -64,6 +67,13 @@ jobs:
 
       - name: Tests
         run: cargo test --workspace --locked
+
+      # Everything that runs build scripts happens before the signing key is
+      # in a keychain.
+      - name: Build
+        run: |
+          cargo build -p ovnp --release --locked
+          bash adapters/opensc-castle/build.sh
 
       - name: Signing certificate
         env:
