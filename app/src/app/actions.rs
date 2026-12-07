@@ -28,8 +28,10 @@ impl OvnpApp {
             .unwrap_or_else(|e| e.into_inner()) = remember(&new);
         self.ask_unknown
             .store(new.ask_unknown_sites, Ordering::SeqCst);
-        if remember(&new) != remember(&old) {
-            // A shorter setting applies to the PINs held now too.
+        {
+            // A shorter setting applies to the PINs held now too. Every
+            // time: after a failed save `old` is not what is in effect, and
+            // limiting never lengthens a PIN's time.
             self.policy
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())

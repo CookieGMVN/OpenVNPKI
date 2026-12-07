@@ -349,38 +349,103 @@ mod tests {
         assert!(s.sites().is_allowed("https://dichvucong.gov.vn"));
     }
 
-    #[test]
-    fn origins_from_disk_are_normalized() {
+    fn site(origin: &str, ask: bool) -> String {
+        format!(
+            r#"{{"origin":"{origin}","kind":"website","builtin":false,"ask_every_time":{ask},"added":"2026-11-02"}}"#
+        )
+    }
+
+    fn blocked(origin: &str, denied: bool) -> String {
+        format!(
+            r#"{{"origin":"{origin}","last_attempt":"2026-11-02T00:00:00Z","user_denied":{denied}}}"#
+        )
+    }
+
+    fn open_with(allowed: &[String], blocked: &[String]) -> (tempfile::TempDir, Store) {
         let d = tempfile::tempdir().unwrap();
         fs::write(
             d.path().join("sites.json"),
-            r#"{"allowed":[
-                {"origin":"HTTPS://HoaDon.Example.vn:443/","kind":"website","builtin":false,"ask_every_time":true,"added":"2026-11-02"},
-                {"origin":"https://hoadon.example.vn","kind":"website","builtin":false,"ask_every_time":false,"added":"2026-11-03"},
-                {"origin":"not an origin","kind":"website","builtin":false,"ask_every_time":false,"added":"2026-11-02"}
-            ],"blocked":[
-                {"origin":"HTTP://Bad.Example","last_attempt":"2026-11-02T00:00:00Z"},
-                {"origin":"null","last_attempt":"2026-11-02T00:00:00Z"}
-            ]}"#,
+            format!(
+                r#"{{"allowed":[{}],"blocked":[{}]}}"#,
+                allowed.join(","),
+                blocked.join(",")
+            ),
         )
         .unwrap();
         let s = Store::open(d.path()).unwrap();
-        let mine: Vec<_> = s.sites().allowed.iter().filter(|a| !a.builtin).collect();
-        assert_eq!(mine.len(), 1, "{mine:?}");
-        assert_eq!(mine[0].origin, "https://hoadon.example.vn");
-        assert!(mine[0].ask_every_time, "the first entry wins");
-        let blocked: Vec<_> = s
+        (d, s)
+    }
+
+    fn mine(s: &Store) -> Vec<&sites::AllowedSite> {
+        s.sites().allowed.iter().filter(|a| !a.builtin).collect()
+    }
+
+    #[test]
+    fn a_hand_edited_origin_never_becomes_allowed() {
+        // Never matched a request before, so dropping it allows nothing new,
+        // and rewriting it could undo the user's own block.
+        let (_d, s) = open_with(
+            &[
+                site("HTTPS://A.vn", false),
+                site("https://dichvucong.gov.vn@evil.example", false),
+                site("not an origin", false),
+            ],
+            &[blocked("https://a.vn", true)],
+        );
+        assert!(mine(&s).is_empty(), "{:?}", mine(&s));
+        assert!(!s.sites().is_allowed("https://a.vn"));
+        assert!(!s.sites().is_allowed("https://evil.example"));
+        assert!(
+            s.sites()
+                .blocked
+                .iter()
+                .any(|b| b.origin == "https://a.vn" && b.user_denied)
+        );
+    }
+
+    #[test]
+    fn duplicate_entries_keep_the_stricter_choice() {
+        let (_d, s) = open_with(
+            &[site("https://a.vn", false), site("https://a.vn", true)],
+            &[
+                blocked("https://b.vn", false),
+                blocked("https://b.vn", true),
+            ],
+        );
+        let a = mine(&s);
+        assert_eq!(a.len(), 1);
+        assert!(a[0].ask_every_time, "asking every time wins");
+        let b: Vec<_> = s
+            .sites()
+            .blocked
+            .iter()
+            .filter(|b| b.origin == "https://b.vn")
+            .collect();
+        assert_eq!(b.len(), 1);
+        assert!(b[0].user_denied, "the user's denial wins");
+    }
+
+    #[test]
+    fn blocked_origins_from_disk_are_normalized() {
+        let (d, s) = open_with(
+            &[site("https://ok.vn", false)],
+            &[
+                blocked("HTTP://Bad.Example/", false),
+                blocked("null", false),
+                // The working allowed entry stays allowed, as before.
+                blocked("HTTPS://OK.vn", false),
+            ],
+        );
+        let b: Vec<_> = s
             .sites()
             .blocked
             .iter()
             .map(|b| b.origin.as_str())
             .collect();
-        assert_eq!(blocked, ["http://bad.example"]);
-        // And on disk, so the next open reads it as it is used.
+        assert_eq!(b, ["http://bad.example"]);
+        assert!(s.sites().is_allowed("https://ok.vn"));
         let again = Store::open(d.path()).unwrap();
         assert_eq!(again.sites(), s.sites());
-        let raw = fs::read_to_string(d.path().join("sites.json")).unwrap();
-        assert!(!raw.contains("HTTPS://"), "{raw}");
     }
 
     #[test]

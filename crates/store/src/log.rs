@@ -61,12 +61,23 @@ impl RequestLog {
         if let Some(dir) = self.path.parent() {
             secure_dir(dir)?;
         }
-        let mut f =
-            owner_only(OpenOptions::new().create(true).read(true).append(true)).open(&self.path)?;
+        let readable =
+            owner_only(OpenOptions::new().create(true).read(true).append(true)).open(&self.path);
+        let (mut f, ends_clean) = match readable {
+            Ok(mut f) => {
+                let clean = ends_with_newline(&mut f).unwrap_or(false);
+                (f, clean)
+            }
+            // Cannot read it: append anyway.
+            Err(_) => (
+                owner_only(OpenOptions::new().create(true).append(true)).open(&self.path)?,
+                false,
+            ),
+        };
         tighten_file(&f, &self.path);
-        if !ends_with_newline(&mut f)? {
-            // A torn last line: start a new one, or this entry joins it
-            // and is lost with it.
+        if !ends_clean {
+            // Maybe a torn last line: start a new one, or this entry joins
+            // it and is lost with it. An extra empty line is skipped on read.
             line.insert(0, b'\n');
         }
         f.write_all(&line)?;
@@ -266,6 +277,22 @@ mod tests {
         log.append(&entry(t + Duration::days(1))).unwrap();
         let reopened = RequestLog::open(&p).unwrap();
         assert_eq!(reopened.recent(10).len(), 2, "the new entry survives");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_write_only_log_still_takes_entries() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("requests.jsonl");
+        let t = OffsetDateTime::UNIX_EPOCH;
+        let mut log = RequestLog::open(&p).unwrap();
+        log.append(&entry(t)).unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o200)).unwrap();
+        let appended = log.append(&entry(t + Duration::days(1)));
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o600)).unwrap();
+        appended.unwrap();
+        assert_eq!(RequestLog::open(&p).unwrap().recent(10).len(), 2);
     }
 
     fn keys_have_pin(v: &serde_json::Value) -> bool {
