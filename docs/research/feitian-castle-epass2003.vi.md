@@ -122,7 +122,7 @@ Lưu ý: đường ký của trình điều khiển `epass2003` trong OpenSC kh�
 
 ## Những điều chưa biết
 
-1. **Castle suy ra khóa đăng nhập từ mã PIN như thế nào.** Bản ghi lại không khớp với cách nào đã biết. Pull request [#3835](https://github.com/OpenSC/OpenSC/pull/3835) của OpenSC cho biết một token ePass2003 có cấu trúc Castle chấp nhận bước kiểm tra PIN chuẩn của trình điều khiển `epass2003` trong OpenSC, nên có thể không cần đến cách của nhà cung cấp. Token MATBAO-CA có chấp nhận cách đó hay không thì vẫn chưa được thử. Mỗi mã sai sẽ trừ một lượt thử PIN, nên **tuyệt đối không thử đoán trên token thật.**
+1. **Castle suy ra khóa đăng nhập từ mã PIN như thế nào.** Bản ghi lại không khớp với cách nào đã biết. Pull request [#3835](https://github.com/OpenSC/OpenSC/pull/3835) của OpenSC cho biết một token ePass2003 có cấu trúc Castle chấp nhận bước kiểm tra PIN chuẩn của trình điều khiển `epass2003` trong OpenSC, nên có thể không cần đến cách của nhà cung cấp. Ngày 07/12/2026, một token MATBAO-CA đã chấp nhận cách này ngay lần đầu. Chưa rõ mọi bản Castle có như vậy không. Mỗi mã sai sẽ trừ một lượt thử PIN, nên **tuyệt đối không thử đoán trên token thật.**
 2. Cách đưa cho token một giá trị băm đã tính sẵn ở nơi khác, thay vì gửi cả văn bản.
 3. Các bản Castle của CA khác có dùng cùng cấu trúc và cùng cách suy ra khóa từ mã PIN hay không.
 4. Ý nghĩa của `tokeninfo`, `cardid` và `containermap`.
@@ -130,7 +130,7 @@ Lưu ý: đường ký của trình điều khiển `epass2003` trong OpenSC kh�
 ## Kế hoạch cho OVNP
 
 1. Một **bộ giả lập OpenSC** cho cấu trúc này (`adapters/opensc-castle/`). Bộ giả lập tìm DF `ENTERSAFE-ESPK`, đọc `6F01` và các đối tượng `pkcs11/*`, rồi đưa ra chứng thư. Đã xong.
-2. **Chức năng ký**, chuyển từ pull request #3835. Bộ giả lập thêm PIN người dùng và các khóa bí mật RSA (mã khóa lấy từ `0x80000100`), còn trình điều khiển `epass2003` gọi khóa theo tệp `0xA000 | key reference`. Việc ký dùng phép toán RSA thô của OpenSC, không dùng chuỗi lệnh `B6` / `82` / băm của nhà cung cấp. Đã cài đặt xong; một lần ký thử trên token MATBAO-CA sẽ cho biết bước kiểm tra PIN chuẩn có được chấp nhận hay không.
+2. **Chức năng ký**, chuyển từ pull request #3835. Bộ giả lập thêm PIN người dùng và các khóa bí mật RSA (mã khóa lấy từ `0x80000100`), còn trình điều khiển `epass2003` gọi khóa theo tệp `0xA000 | key reference`. Việc ký dùng phép toán RSA thô của OpenSC, không dùng chuỗi lệnh `B6` / `82` / băm của nhà cung cấp. Đã xong: ngày 07/12/2026, một token MATBAO-CA đã đăng nhập bằng bước kiểm tra PIN chuẩn và ký thành công, chữ ký được xác minh đúng với chứng thư.
 3. **Đóng góp ngược:** đề xuất đưa bộ giả lập vào OpenSC để mọi người dùng OpenSC đều được hưởng lợi.
 
 ## Lưu ý an toàn cho người muốn làm lại

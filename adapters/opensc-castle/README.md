@@ -2,7 +2,7 @@
 
 [Tiếng Việt](README.vi.md)
 
-Status: **signing implemented, not yet confirmed on a real token**. It lists the certificate, the private key and the user PIN. Signing follows OpenSC pull request [#3835](https://github.com/OpenSC/OpenSC/pull/3835), whose author signed with a Castle-layout ePass2003. Whether a MATBAO-CA token accepts the same PIN login has not been tested yet.
+Status: **signs**. It lists the certificate, the private key and the user PIN, and signs with the token's RSA key. Signing follows OpenSC pull request [#3835](https://github.com/OpenSC/OpenSC/pull/3835). On 2026-12-07 a MATBAO-CA token accepted the standard PIN login on the first try and produced an RSA SHA-256 signature that verified against its certificate.
 
 Some Feitian ePass2003 tokens issued by Vietnamese CAs (seen so far: MATBAO-CA) carry no PKCS#15 application. The CA's Windows middleware, a branded build of Feitian's "Castle" software, keeps the PKCS#11 objects in its own file layout instead. Stock OpenSC talks to the chip but cannot read that layout, so it reports the token as "not recognized". The layout is described in [docs/research/feitian-castle-epass2003.md](../../docs/research/feitian-castle-epass2003.md).
 

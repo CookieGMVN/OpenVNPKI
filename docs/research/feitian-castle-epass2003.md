@@ -120,7 +120,7 @@ Note that OpenSC's `epass2003` signing path differs. It computes raw RSA (`22 41
 
 ## What is still unknown
 
-1. **How Castle derives the login key from the PIN.** The capture matched no known scheme. OpenSC pull request [#3835](https://github.com/OpenSC/OpenSC/pull/3835) reports that a Castle-layout ePass2003 accepts OpenSC's standard `epass2003` PIN check, so the vendor's scheme may not be required. Whether a MATBAO-CA token accepts it too is still untested. A wrong cryptogram uses up a PIN try, so **never test guesses against a real token.**
+1. **How Castle derives the login key from the PIN.** The capture matched no known scheme. OpenSC pull request [#3835](https://github.com/OpenSC/OpenSC/pull/3835) reports that a Castle-layout ePass2003 accepts OpenSC's standard `epass2003` PIN check, so the vendor's scheme may not be required. A MATBAO-CA token accepted it on 2026-12-07, on the first try. Whether every Castle build does is not known. A wrong cryptogram uses up a PIN try, so **never test guesses against a real token.**
 2. How to give the token a hash that was computed elsewhere, rather than the whole message.
 3. Whether other CAs' Castle builds use the same layout and the same PIN derivation.
 4. The meaning of `tokeninfo`, `cardid` and `containermap`.
@@ -128,7 +128,7 @@ Note that OpenSC's `epass2003` signing path differs. It computes raw RSA (`22 41
 ## Plan for OVNP
 
 1. An **OpenSC emulator** for this layout (`adapters/opensc-castle/`). It finds DF `ENTERSAFE-ESPK`, parses `6F01` and the `pkcs11/*` objects, and exposes the certificates. Done.
-2. **Signing**, ported from pull request #3835. The emulator adds a user PIN and the RSA private keys (key handle from `0x80000100`), and the `epass2003` driver addresses the key as file `0xA000 | key reference`. It signs with OpenSC's raw RSA operation, not the vendor's `B6` / `82` / hash sequence. Implemented; one test signature on a MATBAO-CA token will show whether the standard PIN check is accepted.
+2. **Signing**, ported from pull request #3835. The emulator adds a user PIN and the RSA private keys (key handle from `0x80000100`), and the `epass2003` driver addresses the key as file `0xA000 | key reference`. It signs with OpenSC's raw RSA operation, not the vendor's `B6` / `82` / hash sequence. Done: on 2026-12-07 a MATBAO-CA token logged in with the standard PIN check and signed, and the signature verified against its certificate.
 3. **Upstream:** offer the emulator to OpenSC, so every OpenSC user benefits.
 
 ## Safety notes for anyone repeating this

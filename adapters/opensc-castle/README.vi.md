@@ -4,7 +4,7 @@
 
 Đây là bản dịch. Nếu có khác biệt, bản tiếng Anh là bản gốc.
 
-Trạng thái: **đã có chức năng ký, nhưng chưa được xác nhận trên token thật**. Bộ chuyển đổi hiển thị chứng thư số, khóa riêng và PIN người dùng. Phần ký số làm theo pull request [#3835](https://github.com/OpenSC/OpenSC/pull/3835) của OpenSC; tác giả của pull request đó đã ký thành công bằng một token ePass2003 có cấu trúc Castle. Chưa thử xem token MATBAO-CA có chấp nhận cùng cách đăng nhập PIN đó hay không.
+Trạng thái: **ký được**. Bộ chuyển đổi hiển thị chứng thư số, khóa riêng và PIN người dùng, và ký bằng khóa RSA của token. Phần ký số làm theo pull request [#3835](https://github.com/OpenSC/OpenSC/pull/3835) của OpenSC. Ngày 07/12/2026, một token MATBAO-CA đã chấp nhận cách đăng nhập PIN chuẩn ngay lần đầu và tạo ra chữ ký RSA SHA-256 được xác minh đúng với chứng thư của nó.
 
 Một số token Feitian ePass2003 do CA Việt Nam cấp (hiện mới gặp ở MATBAO-CA) không có ứng dụng PKCS#15. Phần mềm trung gian chạy trên Windows của CA, vốn là bản gắn thương hiệu của phần mềm "Castle" của Feitian, lưu các đối tượng PKCS#11 theo cấu trúc tệp riêng. OpenSC bản gốc vẫn giao tiếp được với con chip nhưng không đọc được cấu trúc này, nên báo token là "not recognized". Cấu trúc tệp được mô tả trong [docs/research/feitian-castle-epass2003.vi.md](../../docs/research/feitian-castle-epass2003.vi.md).
 
