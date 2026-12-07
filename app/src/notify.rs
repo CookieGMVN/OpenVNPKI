@@ -2,6 +2,7 @@
 //! one (protocol §9.3.3); the app falls back to a toast and raises its
 //! window when the system refuses to show it.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use rust_i18n::t;
@@ -15,9 +16,33 @@ pub type Notifier = Arc<dyn Fn(&str, &str) -> Result<(), String> + Send + Sync>;
 /// The site-written document name is cut to this many characters.
 const DOCUMENT_CHARS: usize = 80;
 
-/// The real notifier.
+/// The real notifier. On macOS it first gives notifications OVNP's own
+/// identity when running from the `.app` (see [`notification_app_id`]).
 pub fn system_notifier() -> Notifier {
+    #[cfg(target_os = "macos")]
+    set_app_identity();
     Arc::new(notify_silent)
+}
+
+/// The bundle id notifications are sent under: OVNP's own when it runs from
+/// its `.app`. Without one, the notification library falls back to another
+/// app's identity (Finder or Terminal), and macOS never lists OVNP under
+/// Notifications.
+pub fn notification_app_id(exe: &Path) -> Option<&'static str> {
+    crate::login_item::in_app_bundle(exe).then_some(crate::login_item::LABEL)
+}
+
+/// Must run before the first notification; the library allows it once.
+#[cfg(target_os = "macos")]
+fn set_app_identity() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    if let Some(id) = notification_app_id(&exe)
+        && let Err(e) = notify_rust::set_application(id)
+    {
+        eprintln!("ovnp: notifications: cannot use {id}: {e}");
+    }
 }
 
 /// A site-written document name made fit to show in one line: control
@@ -73,6 +98,22 @@ fn show(n: &notify_rust::Notification) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// From its `.app`, OVNP sends notifications under its own bundle id, so
+    /// macOS lists it under Notifications. A bare build-folder binary has no
+    /// identity of its own, so the library default stays.
+    #[test]
+    fn notifications_use_own_identity_only_inside_app_bundle() {
+        use std::path::Path;
+        assert_eq!(
+            notification_app_id(Path::new("/Applications/OpenVNPKI.app/Contents/MacOS/ovnp")),
+            Some("vn.openvnpki.ovnp")
+        );
+        assert_eq!(
+            notification_app_id(Path::new("/Users/a/openvnpki/target/debug/ovnp")),
+            None
+        );
+    }
 
     #[test]
     fn silent_text_names_site_and_document() {

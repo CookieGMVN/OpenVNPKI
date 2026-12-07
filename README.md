@@ -89,6 +89,15 @@ python3 -m http.server 8000 -d tools/testpage
 
 OVNP will ask whether `http://localhost:8000` may connect. Allow it, pick a certificate, press Sign, and approve in the OVNP window. The page checks the signature itself and says "Signature valid" or shows the error code.
 
+On macOS, `cargo run` starts a bare binary. macOS does not treat it as an app, so its notifications are sent under another app's name and OVNP never appears in System Settings → Notifications. To test notifications, wrap the debug build as an app and run the binary inside it:
+
+```sh
+scripts/make-dev-app.sh
+target/debug/OpenVNPKI.app/Contents/MacOS/ovnp
+```
+
+Signing without a dialog ("Don't ask again for 10 minutes") is off for now. Only debug builds started with `OVNP_TEST_SILENT_GRANTS=1` turn it on, so a person can check that every silent signature raises a notification.
+
 ## Design
 
 - Design document: [docs/superpowers/specs/2026-12-07-openvnpki-design.md](docs/superpowers/specs/2026-12-07-openvnpki-design.md) ([Tiếng Việt](docs/superpowers/specs/2026-12-07-openvnpki-design.vi.md))

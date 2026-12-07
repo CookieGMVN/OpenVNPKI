@@ -89,6 +89,15 @@ python3 -m http.server 8000 -d tools/testpage
 
 OVNP sẽ hỏi có cho `http://localhost:8000` kết nối không. Hãy cho phép, chọn một chứng thư, bấm Sign rồi duyệt trong cửa sổ OVNP. Trang tự kiểm tra chữ ký và hiện "Signature valid" hoặc mã lỗi.
 
+Trên macOS, `cargo run` chạy một tệp thực thi trần. macOS không coi đó là một ứng dụng, nên thông báo của nó được gửi dưới tên một ứng dụng khác và OVNP không bao giờ hiện trong System Settings → Notifications. Để kiểm tra thông báo, hãy đóng gói bản debug thành ứng dụng rồi chạy tệp thực thi bên trong:
+
+```sh
+scripts/make-dev-app.sh
+target/debug/OpenVNPKI.app/Contents/MacOS/ovnp
+```
+
+Tính năng ký không cần hộp thoại ("Không hỏi lại trong 10 phút") hiện đang tắt. Chỉ bản debug chạy với `OVNP_TEST_SILENT_GRANTS=1` mới bật nó, để một người kiểm tra rằng mỗi lần ký im lặng đều có thông báo.
+
 ## Thiết kế
 
 - Tài liệu thiết kế: [docs/superpowers/specs/2026-12-07-openvnpki-design.vi.md](docs/superpowers/specs/2026-12-07-openvnpki-design.vi.md) (bản gốc tiếng Anh: [2026-12-07-openvnpki-design.md](docs/superpowers/specs/2026-12-07-openvnpki-design.md))
