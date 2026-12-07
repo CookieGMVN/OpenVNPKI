@@ -819,6 +819,29 @@ async fn sign_token_removed_returns_409() {
     assert_eq!(h.outcomes(), vec![Outcome::TokenRemoved]);
 }
 
+/// The worker refuses a token without a user PIN (`CKF_USER_PIN_INITIALIZED`
+/// clear) before any login. That reaches clients as the existing `internal`
+/// code, and neither the response nor the log carries the PIN.
+#[tokio::test]
+async fn sign_on_token_without_user_pin_returns_internal() {
+    let mut h = harness(FakeBackend::with(|_| {
+        Err(OvnpError::Unsupported(
+            "token has no user PIN, so it cannot sign".into(),
+        ))
+    }));
+    let pending = h.spawn(sign_req(ALLOWED, &sign_body(&[7; 32])));
+    let a = h.next_approval().await;
+    a.reply.send(approve("135790")).ok().unwrap();
+    let (status, _, body) = pending.await.unwrap();
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body, serde_json::json!({ "error": "internal" }));
+    let outcomes = h.outcomes();
+    assert!(
+        matches!(outcomes.as_slice(), [Outcome::Error(m)] if m.contains("no user PIN") && !m.contains("135790")),
+        "{outcomes:?}"
+    );
+}
+
 #[tokio::test]
 async fn concurrent_signs_are_serialized() {
     let mut h = harness(FakeBackend::new());

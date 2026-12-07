@@ -67,6 +67,24 @@ pub fn precheck(pin_state: PinState) -> Result<(), OvnpError> {
     }
 }
 
+/// Refuse to send a PIN to a token that has no user PIN to check it against
+/// (`CKF_USER_PIN_INITIALIZED` clear), such as the read-only Feitian Castle
+/// emulation. Such a token cannot sign, and a PIN sent to an unknown login
+/// scheme could use up a try, so the sign path stops before `C_Login`.
+///
+/// `Unsupported` rather than `NoSuchCert`: the certificate is there (it is
+/// listed and can be exported), only signing with it is not possible. The
+/// gateway reports it as `internal`, the protocol's code for other failures.
+pub fn require_user_pin(user_pin_initialized: bool) -> Result<(), OvnpError> {
+    if user_pin_initialized {
+        Ok(())
+    } else {
+        Err(OvnpError::Unsupported(
+            "token has no user PIN, so it cannot sign".into(),
+        ))
+    }
+}
+
 enum Request {
     Sign {
         cert: CertId,
@@ -369,6 +387,8 @@ impl Worker {
         if fresh.serial_number().trim() != token.serial {
             return Err(OvnpError::TokenRemoved);
         }
+        // No session and no login on a token without a user PIN.
+        require_user_pin(fresh.user_pin_initialized())?;
         precheck(pin_state_from_flags(PinFlags {
             count_low: fresh.user_pin_count_low(),
             final_try: fresh.user_pin_final_try(),
@@ -517,6 +537,15 @@ mod tests {
         assert_eq!(precheck(PinState::FinalTry), Ok(()));
         assert_eq!(precheck(PinState::CountLow), Ok(()));
         assert_eq!(precheck(PinState::Ok), Ok(()));
+    }
+
+    #[test]
+    fn token_without_user_pin_is_refused_before_login() {
+        let Err(OvnpError::Unsupported(msg)) = require_user_pin(false) else {
+            panic!("a token without a user PIN must be refused");
+        };
+        assert!(msg.contains("no user PIN"), "{msg}");
+        assert_eq!(require_user_pin(true), Ok(()));
     }
 
     #[test]
