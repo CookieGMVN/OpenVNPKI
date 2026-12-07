@@ -19,6 +19,9 @@ use reqwest::redirect::Policy;
 const DEFAULT_TSA: &str = "http://tsa.ca.gov.vn";
 /// Tried only when the default cannot be reached at all.
 const FALLBACK_TSA: &str = "http://ca.gov.vn/tsa";
+/// How long a connection may take to open before the server counts as
+/// unreachable (and the fallback is tried).
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Total time for one attempt: resolving, connecting, request and response.
 const TIMEOUT: Duration = Duration::from_secs(15);
 /// The largest response accepted.
@@ -127,12 +130,16 @@ fn is_public_v6(ip: Ipv6Addr) -> bool {
 
 /// Picks the URL: the site's, else the setting, else the default. The flag is
 /// true only for the default. A chosen but unusable URL is `Blocked`.
-fn select_url(call: &TsaCall, setting: Option<&str>) -> Result<(String, bool), TsaError> {
+fn select_url(
+    call: &TsaCall,
+    setting: Option<&str>,
+    default_url: &str,
+) -> Result<(String, bool), TsaError> {
     let chosen = call.url.as_deref().or(setting).map(str::trim);
     match chosen {
         Some(u) if ovnp_store::valid_tsa_url(u) => Ok((u.to_string(), false)),
         Some(_) => Err(TsaError::Blocked),
-        None => Ok((DEFAULT_TSA.to_string(), true)),
+        None => Ok((default_url.to_string(), true)),
     }
 }
 
@@ -140,7 +147,7 @@ fn select_url(call: &TsaCall, setting: Option<&str>) -> Result<(String, bool), T
 /// the approval dialog.
 #[allow(dead_code)] // the PDF route (next task) is its caller
 pub(crate) fn tsa_target(call: &TsaCall, setting: Option<&str>) -> (String, bool) {
-    match select_url(call, setting) {
+    match select_url(call, setting, DEFAULT_TSA) {
         Ok((u, is_default)) => {
             let host = Url::parse(&u)
                 .ok()
@@ -164,12 +171,41 @@ pub(crate) fn tsa_target(call: &TsaCall, setting: Option<&str>) -> (String, bool
 /// redirects.
 pub struct HttpTimestamper {
     setting: Arc<RwLock<Option<String>>>,
+    limits: Limits,
+}
+
+/// What an attempt is held to. Production values only; tests build their own
+/// through a `#[cfg(test)]` constructor.
+#[derive(Clone)]
+struct Limits {
+    default_url: String,
+    fallback_url: String,
+    allow: fn(IpAddr) -> bool,
+    /// Per attempt: resolving, connecting, request and response. With a
+    /// fallback the worst case is `connect_timeout` on the default, then up
+    /// to `timeout` on the fallback.
+    timeout: Duration,
+    connect_timeout: Duration,
 }
 
 impl HttpTimestamper {
     /// `setting` is the user's timestamp server URL, shared with the app.
     pub fn new(setting: Arc<RwLock<Option<String>>>) -> HttpTimestamper {
-        HttpTimestamper { setting }
+        HttpTimestamper {
+            setting,
+            limits: Limits {
+                default_url: DEFAULT_TSA.to_string(),
+                fallback_url: FALLBACK_TSA.to_string(),
+                allow: is_public,
+                timeout: TIMEOUT,
+                connect_timeout: CONNECT_TIMEOUT,
+            },
+        }
+    }
+
+    #[cfg(test)]
+    fn with_limits(setting: Arc<RwLock<Option<String>>>, limits: Limits) -> HttpTimestamper {
+        HttpTimestamper { setting, limits }
     }
 }
 
@@ -178,18 +214,19 @@ impl Timestamper for HttpTimestamper {
         &self,
         req: TsaCall,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, TsaError>> + Send>> {
+        let limits = self.limits.clone();
         let setting = self
             .setting
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         Box::pin(async move {
-            let (url, is_default) = select_url(&req, setting.as_deref())?;
-            match attempt(&url, &req.request_der).await {
+            let (url, is_default) = select_url(&req, setting.as_deref(), &limits.default_url)?;
+            match attempt(&url, &req.request_der, &limits).await {
                 // The fallback is for a default that could not be reached;
                 // never after a request went out, never after a refusal.
                 Err(Failure { connect: true, .. }) if is_default => {
-                    attempt(FALLBACK_TSA, &req.request_der)
+                    attempt(&limits.fallback_url, &req.request_der, &limits)
                         .await
                         .map_err(|f| f.error)
                 }
@@ -221,14 +258,14 @@ impl Failure {
     }
 }
 
-async fn attempt(url: &str, body: &[u8]) -> Result<Vec<u8>, Failure> {
-    match tokio::time::timeout(TIMEOUT, exchange(url, body)).await {
+async fn attempt(url: &str, body: &[u8], limits: &Limits) -> Result<Vec<u8>, Failure> {
+    match tokio::time::timeout(limits.timeout, exchange(url, body, limits)).await {
         Ok(r) => r,
         Err(_) => Err(Failure::new(TsaError::Timeout)),
     }
 }
 
-async fn exchange(url: &str, body: &[u8]) -> Result<Vec<u8>, Failure> {
+async fn exchange(url: &str, body: &[u8], limits: &Limits) -> Result<Vec<u8>, Failure> {
     let url = Url::parse(url).map_err(|_| Failure::new(TsaError::Blocked))?;
     if !matches!(url.scheme(), "http" | "https") || url.username() != "" || url.password().is_some()
     {
@@ -254,7 +291,7 @@ async fn exchange(url: &str, body: &[u8]) -> Result<Vec<u8>, Failure> {
     if addrs.is_empty() {
         return Err(Failure::connect());
     }
-    if addrs.iter().any(|a| !is_public(a.ip())) {
+    if addrs.iter().any(|a| !(limits.allow)(a.ip())) {
         return Err(Failure::new(TsaError::Blocked));
     }
 
@@ -269,7 +306,8 @@ async fn exchange(url: &str, body: &[u8]) -> Result<Vec<u8>, Failure> {
     let mut builder = reqwest::Client::builder()
         .no_proxy()
         .redirect(Policy::none())
-        .timeout(TIMEOUT)
+        .timeout(limits.timeout)
+        .connect_timeout(limits.connect_timeout)
         .use_preconfigured_tls(tls);
     if !literal {
         builder = builder.resolve_to_addrs(&host, &addrs);
@@ -285,10 +323,12 @@ async fn exchange(url: &str, body: &[u8]) -> Result<Vec<u8>, Failure> {
         .send()
         .await
         .map_err(|e| {
-            if e.is_timeout() {
-                Failure::new(TsaError::Timeout)
-            } else if e.is_connect() {
+            // A connect that hangs reports both; it counts as a failure to
+            // connect, so check that first.
+            if e.is_connect() {
                 Failure::connect()
+            } else if e.is_timeout() {
+                Failure::new(TsaError::Timeout)
             } else {
                 Failure::new(TsaError::Unreachable)
             }
@@ -421,5 +461,256 @@ mod tests {
         // An unusable setting is not the default.
         let (_, d) = tsa_target(&call(None), Some("gopher://x/"));
         assert!(!d);
+    }
+
+    // ---- network path, against local listeners only ----
+
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// A local HTTP/1.1 server: counts connections, reads the request head,
+    /// writes `reply`, then keeps the connection open for a moment.
+    struct Server {
+        url: String,
+        hits: Arc<AtomicUsize>,
+    }
+
+    impl Server {
+        fn hits(&self) -> usize {
+            self.hits.load(Ordering::SeqCst)
+        }
+    }
+
+    async fn serve(reply: Vec<u8>) -> Server {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&hits);
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    return;
+                };
+                counter.fetch_add(1, Ordering::SeqCst);
+                let reply = reply.clone();
+                tokio::spawn(async move {
+                    let mut seen = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match sock.read(&mut buf).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => seen.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    let _ = sock.write_all(&reply).await;
+                    let _ = sock.flush().await;
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                });
+            }
+        });
+        Server { url, hits }
+    }
+
+    fn ok_reply(body: &[u8]) -> Vec<u8> {
+        let mut r = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/timestamp-reply\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        r.extend_from_slice(body);
+        r
+    }
+
+    fn status_reply(line: &str, extra: &str) -> Vec<u8> {
+        format!("HTTP/1.1 {line}\r\n{extra}Content-Length: 0\r\nConnection: close\r\n\r\n")
+            .into_bytes()
+    }
+
+    fn chunked_reply(total: usize) -> Vec<u8> {
+        let mut r =
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n".to_vec();
+        let mut left = total;
+        while left > 0 {
+            let n = left.min(8192);
+            r.extend_from_slice(format!("{n:x}\r\n").as_bytes());
+            r.extend(std::iter::repeat_n(b'x', n));
+            r.extend_from_slice(b"\r\n");
+            left -= n;
+        }
+        r.extend_from_slice(b"0\r\n\r\n");
+        r
+    }
+
+    fn test_limits(default_url: &str, fallback_url: &str) -> Limits {
+        Limits {
+            default_url: default_url.to_string(),
+            fallback_url: fallback_url.to_string(),
+            allow: |_| true,
+            timeout: Duration::from_secs(10),
+            connect_timeout: Duration::from_secs(5),
+        }
+    }
+
+    /// For tests whose URL comes from the call, so neither built-in URL is used.
+    fn unused() -> HttpTimestamper {
+        local(test_limits(
+            "http://unused.invalid/",
+            "http://unused.invalid/",
+        ))
+    }
+
+    fn local(limits: Limits) -> HttpTimestamper {
+        HttpTimestamper::with_limits(Arc::new(RwLock::new(None)), limits)
+    }
+
+    /// A URL on a port nothing listens on: the connection is refused.
+    fn refused_url() -> String {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://{}/", l.local_addr().unwrap())
+    }
+
+    #[tokio::test]
+    async fn success_returns_raw_bytes() {
+        let body = [0x30, 0x03, 0x02, 0x01, 0x00];
+        let srv = serve(ok_reply(&body)).await;
+        let r = unused().stamp(call(Some(&srv.url))).await;
+        assert_eq!(r, Ok(body.to_vec()));
+        assert_eq!(srv.hits(), 1);
+    }
+
+    #[tokio::test]
+    async fn exactly_64_kib_is_accepted() {
+        let srv = serve(ok_reply(&vec![7u8; MAX_RESPONSE])).await;
+        let r = unused().stamp(call(Some(&srv.url))).await.unwrap();
+        assert_eq!(r.len(), MAX_RESPONSE);
+    }
+
+    #[tokio::test]
+    async fn non_2xx_is_http_error() {
+        let srv = serve(status_reply("500 Internal Server Error", "")).await;
+        assert_eq!(
+            unused().stamp(call(Some(&srv.url))).await,
+            Err(TsaError::Http(500))
+        );
+    }
+
+    #[tokio::test]
+    async fn redirect_is_not_followed() {
+        let target = serve(ok_reply(b"secret")).await;
+        let srv = serve(status_reply(
+            "302 Found",
+            &format!("Location: {}\r\n", target.url),
+        ))
+        .await;
+        assert_eq!(
+            unused().stamp(call(Some(&srv.url))).await,
+            Err(TsaError::Http(302))
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(target.hits(), 0);
+    }
+
+    #[tokio::test]
+    async fn content_length_over_limit_is_too_large_without_reading() {
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            MAX_RESPONSE + 1
+        );
+        let srv = serve(head.into_bytes()).await;
+        assert_eq!(
+            unused().stamp(call(Some(&srv.url))).await,
+            Err(TsaError::TooLarge)
+        );
+    }
+
+    #[tokio::test]
+    async fn chunked_body_over_limit_is_too_large() {
+        let srv = serve(chunked_reply(MAX_RESPONSE + 1)).await;
+        assert_eq!(
+            unused().stamp(call(Some(&srv.url))).await,
+            Err(TsaError::TooLarge)
+        );
+    }
+
+    #[tokio::test]
+    async fn silent_server_times_out_and_does_not_fall_back() {
+        // Accepts and reads, never answers.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((s, _)) = listener.accept().await {
+                held.push(s);
+            }
+        });
+        let fallback = serve(ok_reply(b"x")).await;
+        let mut limits = test_limits(&url, &fallback.url);
+        limits.timeout = Duration::from_millis(300);
+        let r = local(limits).stamp(call(None)).await;
+        assert_eq!(r, Err(TsaError::Timeout));
+        assert_eq!(fallback.hits(), 0);
+    }
+
+    #[tokio::test]
+    async fn default_refused_falls_back() {
+        let fallback = serve(ok_reply(b"from fallback")).await;
+        let t = local(test_limits(&refused_url(), &fallback.url));
+        assert_eq!(t.stamp(call(None)).await, Ok(b"from fallback".to_vec()));
+        assert_eq!(fallback.hits(), 1);
+    }
+
+    #[tokio::test]
+    async fn default_http_error_does_not_fall_back() {
+        let default = serve(status_reply("500 Internal Server Error", "")).await;
+        let fallback = serve(ok_reply(b"x")).await;
+        let t = local(test_limits(&default.url, &fallback.url));
+        assert_eq!(t.stamp(call(None)).await, Err(TsaError::Http(500)));
+        assert_eq!(default.hits(), 1);
+        assert_eq!(fallback.hits(), 0);
+    }
+
+    #[tokio::test]
+    async fn default_blocked_does_not_fall_back() {
+        let fallback = serve(ok_reply(b"x")).await;
+        let default = serve(ok_reply(b"y")).await;
+        let mut limits = test_limits(&default.url, &fallback.url);
+        limits.allow = is_public; // loopback refused, as in production
+        let r = local(limits).stamp(call(None)).await;
+        assert_eq!(r, Err(TsaError::Blocked));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(default.hits(), 0);
+        assert_eq!(fallback.hits(), 0);
+    }
+
+    #[tokio::test]
+    async fn site_or_setting_url_refused_does_not_fall_back() {
+        let fallback = serve(ok_reply(b"x")).await;
+        let t = local(test_limits("http://unused.invalid/", &fallback.url));
+        let r = t.stamp(call(Some(&refused_url()))).await;
+        assert_eq!(r, Err(TsaError::Unreachable));
+        let with_setting = HttpTimestamper::with_limits(
+            Arc::new(RwLock::new(Some(refused_url()))),
+            test_limits("http://unused.invalid/", &fallback.url),
+        );
+        assert_eq!(
+            with_setting.stamp(call(None)).await,
+            Err(TsaError::Unreachable)
+        );
+        assert_eq!(fallback.hits(), 0);
+    }
+
+    #[tokio::test]
+    async fn https_client_builds_and_fails_cleanly_on_plain_server() {
+        // The TLS config (platform verifier) must build; a plain-text server
+        // answering a TLS hello is an error, not a panic or a success.
+        let srv = serve(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n".to_vec()).await;
+        let url = srv.url.replacen("http://", "https://", 1);
+        let mut limits = test_limits("http://unused.invalid/", "http://unused.invalid/");
+        limits.timeout = Duration::from_secs(3);
+        let r = local(limits).stamp(call(Some(&url))).await;
+        assert!(
+            matches!(r, Err(TsaError::Unreachable | TsaError::Timeout)),
+            "{r:?}"
+        );
     }
 }
