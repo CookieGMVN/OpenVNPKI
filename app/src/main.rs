@@ -10,6 +10,8 @@ mod login_item;
 mod nav;
 mod notify;
 mod pages;
+#[cfg(target_os = "macos")]
+mod preview;
 mod status_bar;
 mod theme;
 mod tray;

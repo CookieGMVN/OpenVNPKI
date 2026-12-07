@@ -26,6 +26,7 @@ impl OvnpApp {
             .remember_mode
             .write()
             .unwrap_or_else(|e| e.into_inner()) = remember(&new);
+        *self.tsa_url.write().unwrap_or_else(|e| e.into_inner()) = new.tsa_url.clone();
         self.ask_unknown
             .store(new.ask_unknown_sites, Ordering::SeqCst);
         {
@@ -134,14 +135,7 @@ impl OvnpApp {
                 self.toast(text, false);
             }
             Gone::Failed(outcome) => {
-                let text = match outcome {
-                    Outcome::TokenRemoved => t!("toast.token_removed"),
-                    Outcome::Error(e) if e == ovnp_core::OvnpError::PinLocked.to_string() => {
-                        t!("toast.pin_locked")
-                    }
-                    _ => t!("toast.failed"),
-                };
-                self.toast(text.into_owned(), true);
+                self.toast(approval::failure_text(&outcome), true);
             }
         }
     }
@@ -405,6 +399,12 @@ impl OvnpApp {
     #[cfg(test)]
     pub(super) fn settings_page_port(&mut self, text: &str) {
         self.settings_page.set_port_text(text);
+    }
+
+    /// For tests: types into the timestamp server field's buffer.
+    #[cfg(test)]
+    pub(super) fn settings_page_tsa(&mut self, text: &str) {
+        self.settings_page.set_tsa_text(text);
     }
 
     pub(super) fn on_sites_action(&mut self, action: SitesAction) {

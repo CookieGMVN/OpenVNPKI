@@ -742,8 +742,9 @@ fn showable(c: char) -> bool {
 }
 
 /// Unicode's Default_Ignorable_Code_Point property (DerivedCoreProperties):
-/// characters a renderer may draw as nothing.
-fn default_ignorable(c: char) -> bool {
+/// characters a renderer may draw as nothing. Shared with the gateway, which
+/// applies the same anti-spoofing rule to PDF file names.
+pub fn default_ignorable(c: char) -> bool {
     matches!(u32::from(c),
         0x00AD | 0x034F | 0x061C | 0x115F..=0x1160 | 0x17B4..=0x17B5
         | 0x180B..=0x180F | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x206F

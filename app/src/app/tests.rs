@@ -25,6 +25,7 @@ struct Fixture {
     gateway: mpsc::Sender<GatewayEvent>,
     sites: Arc<RwLock<Sites>>,
     remember_mode: Arc<RwLock<RememberPin>>,
+    tsa_url: Arc<RwLock<Option<String>>>,
     policy: Arc<Mutex<SessionPolicy>>,
     /// Every module list handed to the token worker.
     modules: Arc<Mutex<Vec<Vec<ovnp_pkcs11::ModuleInfo>>>>,
@@ -104,6 +105,7 @@ fn app_with(opts: Options) -> Fixture {
     rt.launch_agents = Some(launch_agents.clone());
     let sites = Arc::clone(&rt.sites);
     let remember_mode = Arc::clone(&rt.remember_mode);
+    let tsa_url = Arc::clone(&rt.tsa_url);
     let policy = Arc::clone(&rt.policy);
     let harness = Harness::builder()
         .with_size([860.0, 560.0])
@@ -113,6 +115,7 @@ fn app_with(opts: Options) -> Fixture {
         gateway,
         sites,
         remember_mode,
+        tsa_url,
         policy,
         modules,
         notified,
@@ -652,7 +655,9 @@ fn port_field_validates_saves_and_says_when_it_applies() {
         f.harness.state_mut().settings_page_port(text);
         f.harness.run_steps(1);
         f.harness
-            .get_by_role(egui::accesskit::Role::TextInput)
+            .get_all_by_role(egui::accesskit::Role::TextInput)
+            .next()
+            .unwrap()
             .focus();
         f.harness.run_steps(1);
         f.harness.key_press(egui::Key::Enter);
@@ -678,6 +683,47 @@ fn port_field_validates_saves_and_says_when_it_applies() {
             .query_by_label(&t!("settings.port_restart"))
             .is_some()
     );
+}
+
+#[test]
+fn invalid_tsa_url_not_saved() {
+    let _l = crate::test_locale("en");
+    let mut f = app();
+    goto(&mut f, Page::Settings);
+    let set_tsa = |f: &mut Fixture, text: &str| {
+        f.harness.state_mut().settings_page_tsa(text);
+        f.harness.run_steps(1);
+        f.harness
+            .get_all_by_role(egui::accesskit::Role::TextInput)
+            .nth(1)
+            .unwrap()
+            .focus();
+        f.harness.run_steps(1);
+        f.harness.key_press(egui::Key::Enter);
+        f.harness.run_steps(3);
+    };
+    set_tsa(&mut f, "ftp://x");
+    assert!(
+        f.harness
+            .query_by_label(&t!("settings.tsa_invalid"))
+            .is_some()
+    );
+    assert_eq!(Store::open(f.dir.path()).unwrap().settings().tsa_url, None);
+    assert_eq!(*f.tsa_url.read().unwrap(), None);
+
+    set_tsa(&mut f, " https://tsa.example.vn/tsa ");
+    assert!(
+        f.harness
+            .query_by_label(&t!("settings.tsa_invalid"))
+            .is_none()
+    );
+    let want = Some("https://tsa.example.vn/tsa".to_owned());
+    assert_eq!(Store::open(f.dir.path()).unwrap().settings().tsa_url, want);
+    assert_eq!(*f.tsa_url.read().unwrap(), want);
+
+    set_tsa(&mut f, "");
+    assert_eq!(Store::open(f.dir.path()).unwrap().settings().tsa_url, None);
+    assert_eq!(*f.tsa_url.read().unwrap(), None);
 }
 
 #[test]

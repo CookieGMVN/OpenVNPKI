@@ -27,6 +27,16 @@ try {
   // dung, ký với vai trò người bán và trả về hóa đơn đã ký.
   const signed = await ovnp.signXml({ certId: cert.id, profile: "vn-einvoice", xml: invoiceXml });
   upload(signed.xml);
+
+  // Hoặc một tệp PDF: OVNP đọc tệp, cho người dùng thấy những gì nó đọc được, ký
+  // (PAdES, kèm dấu thời gian) rồi trả về tệp đã ký. Không có `appearance` thì chữ ký không hiển thị.
+  const pdf = await ovnp.signPdf({
+    certId: cert.id,
+    pdf: fileInput.files[0],                   // Blob, ArrayBuffer hoặc Uint8Array
+    fileName: fileInput.files[0].name,
+    appearance: { page: 1, x: 360, y: 730, width: 200, height: 70 },
+  });
+  upload(pdf.pdf, pdf.timestamp);              // pdf.timestamp là { time: Date, tsa } hoặc null
 } catch (e) {
   if (e instanceof OvnpError) showMessage(helpText(e, "vi"));
   else throw e;
@@ -45,6 +55,7 @@ Mọi chữ ký đều chờ người dùng duyệt trong cửa sổ riêng củ
 | `client.sign({ certId, data, document, signal? })` | Băm `data` bằng SHA-256 rồi gọi `signDigest`. |
 | `client.signDigest({ certId, digest, document, signal? })` | `POST /v1/sign` với giá trị băm 32 byte. Trả về `{ signature, certificate, publicKey }` dạng mảng byte. |
 | `client.signXml({ certId, profile, xml, signal? })` | `POST /v1/sign/xml`. Trả về `{ xml, certificate }`. OVNP tự xác minh chữ ký trước khi trả về. |
+| `client.signPdf({ certId, pdf, fileName?, appearance?, timestamp?, signal? })` | `POST /v1/sign/pdf`. `pdf` là `Blob`, `ArrayBuffer` hoặc `Uint8Array`, tối đa 16 MiB. `appearance` là `{ page, x, y, width, height }`, tính bằng point từ góc trên bên trái của trang như khi xem, tối thiểu 120 × 36. `timestamp` là `true` (mặc định), `false` hoặc `{ url }`. Trả về `{ pdf, certificate, timestamp }`, trong đó `pdf` và `certificate` là byte, còn `timestamp` là `{ time: Date, tsa }`, hoặc `null` khi `timestamp` là `false`. Các byte gốc không thay đổi, nên những chữ ký đã có trong tệp vẫn còn hiệu lực. |
 | `localNetworkPermission()` | Quyết định của trình duyệt về truy cập mạng cục bộ: `granted`, `prompt`, `denied` hoặc `unknown`. |
 | `helpText(error, "en" \| "vi")` | Một câu để hiển thị cho người dùng. |
 
@@ -76,10 +87,11 @@ Mọi lỗi đều là `OvnpError` với `code` và `status` (mã trạng thái 
 | `no_such_certificate`, `token_removed` | Token chứa chứng thư số chưa được cắm, hoặc đã bị rút ra. |
 | `pin_locked` | PIN đã bị khóa. OVNP từ chối mà không thử PIN. |
 | `bad_digest`, `bad_request` | Yêu cầu sai định dạng (`bad_digest` cũng do SDK báo trước khi gửi). |
-| `unknown_profile`, `bad_document` | `signXml`: phiên bản OVNP này chưa ký được loại tài liệu này, hoặc đã từ chối tài liệu này. |
-| `too_large` | Vượt giới hạn kích thước yêu cầu: 64 KiB với `sign`, 4 MiB với `signXml`. Tài liệu của `signXml` được gửi dạng base64 trong yêu cầu đó, nên chỉ được khoảng 3 MiB. |
+| `unknown_profile`, `bad_document` | `signXml`, `signPdf`: phiên bản OVNP này chưa ký được loại tài liệu này, hoặc đã từ chối tài liệu này. |
+| `timestamp_failed` | `signPdf`: không lấy được dấu thời gian nên chưa có gì được ký. Hãy thử lại, hoặc ký với `timestamp: false`. |
+| `too_large` | Vượt giới hạn kích thước yêu cầu: 64 KiB với `sign`, 4 MiB với `signXml`, 22 MiB với `signPdf`. Tài liệu của `signXml` được gửi dạng base64 trong yêu cầu đó, nên chỉ được khoảng 3 MiB. Tệp PDF tối đa 16 MiB. |
 | `bad_response` | Thứ trả lời không phải OVNP. |
-| `internal` | OVNP gặp lỗi; với `signXml`, bao gồm cả trường hợp chữ ký không xác minh được. |
+| `internal` | OVNP gặp lỗi; với `signXml` và `signPdf`, bao gồm cả trường hợp chữ ký không xác minh được. |
 
 Mã lỗi từ phiên bản OVNP mới hơn được giữ nguyên, nên hãy coi mã lạ là thất bại.
 
@@ -89,7 +101,7 @@ Chrome, Edge và Firefox trên macOS. Safari không cho trang HTTPS gọi `http:
 
 ## Chạy thử
 
-`example/index.html` liệt kê chứng thư số và ký một đoạn văn bản hoặc hóa đơn mẫu:
+`example/index.html` liệt kê chứng thư số và ký một đoạn văn bản, hóa đơn mẫu hoặc một tệp PDF do bạn chọn:
 
 ```sh
 python3 -m http.server 8000 -d sdk/js

@@ -45,6 +45,10 @@ pub struct GatewayState {
     pub policy: Arc<Mutex<SessionPolicy>>,
     pub events: mpsc::Sender<GatewayEvent>,
     pub log: Arc<Mutex<RequestLog>>,
+    pub timestamper: Arc<dyn crate::tsa::Timestamper>,
+    /// The offset the signature box's "Ngày ký" line shows. The app passes
+    /// the local offset it read at startup; the gateway never reads it.
+    pub local_offset: time::UtcOffset,
 }
 
 /// Router-internal state: the public state plus per-router bookkeeping.
@@ -68,10 +72,14 @@ pub(crate) struct App {
     /// Bounds how many XML documents are read at once, so parallel large
     /// requests cannot take every core and a lot of memory.
     pub(crate) xml_readers: Arc<Semaphore>,
+    /// Bounds how many PDFs are prepared at once.
+    pub(crate) pdf_readers: Arc<Semaphore>,
 }
 
 /// Documents read at the same time by `POST /v1/sign/xml`.
 const XML_READERS: usize = 2;
+/// PDFs prepared at the same time by `POST /v1/sign/pdf`.
+const PDF_READERS: usize = 2;
 
 impl App {
     pub(crate) fn new(
@@ -89,6 +97,7 @@ impl App {
             blocked_log: Arc::new(Mutex::new(BlockedLog::default())),
             body_read_timeout,
             xml_readers: Arc::new(Semaphore::new(XML_READERS)),
+            pdf_readers: Arc::new(Semaphore::new(PDF_READERS)),
         }
     }
 
@@ -330,6 +339,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (tx, _rx) = mpsc::channel(4);
         let state = GatewayState {
+            timestamper: Arc::new(crate::tsa::UnavailableTimestamper),
+            local_offset: time::UtcOffset::UTC,
             backend: Arc::new(NoTokens),
             sites: Arc::new(RwLock::new(Sites::default())),
             ask_unknown: Arc::new(AtomicBool::new(true)),

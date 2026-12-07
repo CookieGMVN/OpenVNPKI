@@ -40,6 +40,8 @@ pub struct Settings {
     pub custom_modules: Vec<PathBuf>,
     pub ask_unknown_sites: bool,
     pub log_raw: bool,
+    /// The timestamp server for PDF signatures; `None` uses the default.
+    pub tsa_url: Option<String>,
 }
 
 impl Default for Settings {
@@ -55,6 +57,47 @@ impl Default for Settings {
             custom_modules: Vec::new(),
             ask_unknown_sites: true,
             log_raw: false,
+            tsa_url: None,
         }
+    }
+}
+
+/// Whether `s` can be saved as the timestamp server: an http or https
+/// address with a host and no user name or password.
+pub fn valid_tsa_url(s: &str) -> bool {
+    let Ok(u) = url::Url::parse(s.trim()) else {
+        return false;
+    };
+    matches!(u.scheme(), "http" | "https")
+        && u.host_str().is_some_and(|h| !h.is_empty())
+        && u.username().is_empty()
+        && u.password().is_none()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn valid_tsa_url_table() {
+        for (s, ok) in [
+            ("http://tsa.ca.gov.vn", true),
+            ("https://x.vn/tsa", true),
+            ("  https://x.vn/tsa \n", true),
+            ("ftp://x", false),
+            ("http://u:p@x", false),
+            ("http://u@x", false),
+            ("tsa.ca.gov.vn", false),
+            ("http://", false),
+            ("", false),
+        ] {
+            assert_eq!(valid_tsa_url(s), ok, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn old_settings_file_loads() {
+        let s: Settings = serde_json::from_str(r#"{"port":52080}"#).unwrap();
+        assert_eq!(s.tsa_url, None);
     }
 }

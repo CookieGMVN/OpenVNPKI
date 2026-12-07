@@ -1,0 +1,38 @@
+[package]
+name = "ovnp-pdfsign"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "PDF reading, refusing and PAdES incremental signing, for OVNP (OpenVNPKI)"
+
+[lib]
+name = "ovnp_pdfsign"
+
+[dependencies]
+# No default features: no rayon thread pool and no chrono clock; we only parse.
+# Pinned exactly: src/objects.rs mirrors lopdf 0.48.0's grammar and load path
+# to measure its work before it runs. Re-check objects.rs before any upgrade.
+lopdf = { version = "=0.48.0", default-features = false }
+sha2.workspace = true
+flate2 = "1"
+ttf-parser = "0.25"
+subsetter = "0.2"
+unicode-normalization = "0.1"
+time.workspace = true
+thiserror.workspace = true
+ovnp-cms = { path = "../cms" }
+getrandom.workspace = true
+x509-cert.workspace = true
+md-5 = { version = "0.11", optional = true }
+
+[features]
+# Generated PDF fixtures, in this crate and in dependants.
+testpdf = ["dep:md-5"]
+
+[dev-dependencies]
+# Runs the feature-gated fixture code in a plain `cargo test`.
+ovnp-pdfsign = { path = ".", features = ["testpdf"] }
+ovnp-cms = { path = "../cms", features = ["test-tsa"] }
+rcgen.workspace = true
+rsa.workspace = true
+p256.workspace = true

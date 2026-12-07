@@ -17,7 +17,8 @@ use egui::{
     Ui, text::LayoutJob, vec2,
 };
 use ovnp_core::{
-    CertId, DetailLabel, DetailWarning, DocumentDetails, DocumentKind, LogEntry, Outcome, PinState,
+    CertId, DetailLabel, DetailRow, DetailWarning, DocumentDetails, DocumentKind, LogEntry,
+    Outcome, PinState,
 };
 use ovnp_gateway::{ApprovalDecision, ApprovalRequest, ConnectRequest};
 use ovnp_store::RememberPin;
@@ -98,6 +99,12 @@ pub struct PendingApproval {
     /// Put the cursor in the PIN field once this time has passed. Only set
     /// when the prompt reached the front of a focused, visible window.
     pub autofocus_at: Option<Instant>,
+    /// The PDF written for "Open in Preview", kept until the dialog closes.
+    #[cfg(target_os = "macos")]
+    pub preview: Option<crate::preview::PreviewFile>,
+    /// Preview could not be opened or the file not written.
+    #[cfg(target_os = "macos")]
+    pub preview_failed: bool,
 }
 
 /// Never prints the PIN, not even its length.
@@ -133,6 +140,10 @@ impl PendingApproval {
             arrived: Instant::now(),
             submitted: None,
             autofocus_at: None,
+            #[cfg(target_os = "macos")]
+            preview: None,
+            #[cfg(target_os = "macos")]
+            preview_failed: false,
         }
     }
 
@@ -617,7 +628,9 @@ fn doc_row(ui: &mut Ui, label: String, pal: &Palette, value: impl FnOnce(&mut Ui
         let line = vec2(LABEL_COLUMN, ui.spacing().interact_size.y);
         ui.allocate_ui_with_layout(line, Layout::left_to_right(Align::Min), |ui| {
             fix_width(ui, LABEL_COLUMN);
-            ui.label(RichText::new(label).color(pal.weak));
+            // A long label wraps inside its column and never pushes the
+            // value over.
+            ui.add(egui::Label::new(RichText::new(label).color(pal.weak)).wrap());
         });
         let line = vec2(VALUE_WIDTH, ui.spacing().interact_size.y);
         ui.allocate_ui_with_layout(line, Layout::top_down(Align::Min), |ui| {
@@ -677,29 +690,108 @@ fn detail_label(label: DetailLabel) -> String {
         DetailLabel::Document => t!("sign.document"),
         DetailLabel::Buyer => t!("sign.buyer"),
         DetailLabel::Amount => t!("sign.amount"),
+        DetailLabel::FileName => t!("sign.file_name"),
+        DetailLabel::Title => t!("sign.pdf_title"),
+        DetailLabel::Pages => t!("sign.pages"),
+        DetailLabel::Appearance => t!("sign.appearance"),
+        DetailLabel::Timestamp | DetailLabel::TimestampDefault => t!("sign.timestamp"),
+        DetailLabel::Sha256 => t!("sign.sha256"),
     }
     .into_owned()
 }
 
-/// "XML invoice, 4.1 KB" (with a decimal comma in Vietnamese).
-fn document_format(d: &DocumentDetails) -> String {
-    let size = if d.size_bytes < 1024 {
-        format!("{} B", d.size_bytes)
+/// What a row shows. The gateway sends PDF values without wording (so it
+/// needs no locale); this words them. A value that is not in the expected
+/// shape is shown as it came.
+fn detail_value(row: &DetailRow, d: &DocumentDetails) -> String {
+    let raw = || row.value.clone();
+    match row.label {
+        DetailLabel::Pages => match row.value.split_once('|') {
+            Some((n, version)) if n.parse::<u32>().is_ok() => {
+                let size = format_size(d.size_bytes);
+                if n == "1" {
+                    t!("sign.pages_value_one", size = size, version = version).into_owned()
+                } else {
+                    t!("sign.pages_value", n = n, size = size, version = version).into_owned()
+                }
+            }
+            _ => raw(),
+        },
+        DetailLabel::Appearance => match row.value.split_once('|') {
+            Some((page, key)) if page.parse::<u32>().is_ok() => match region_name(key) {
+                Some(region) => format!("{}, {region}", t!("sign.page_n", n = page)),
+                None => raw(),
+            },
+            _ => raw(),
+        },
+        DetailLabel::Timestamp if row.value.is_empty() => t!("sign.timestamp_none").into_owned(),
+        DetailLabel::TimestampDefault => {
+            format!("{} {}", row.value, t!("sign.timestamp_default"))
+        }
+        DetailLabel::Sha256 => short_hash(&row.value),
+        _ => raw(),
+    }
+}
+
+/// "9F2C…41AB": the first and last four characters.
+fn short_hash(hex: &str) -> String {
+    let chars: Vec<char> = hex.chars().collect();
+    if chars.len() <= 8 {
+        return hex.to_owned();
+    }
+    let head: String = chars[..4].iter().collect();
+    let tail: String = chars[chars.len() - 4..].iter().collect();
+    format!("{head}…{tail}")
+}
+
+fn region_name(key: &str) -> Option<String> {
+    Some(
+        match key {
+            "top-left" => t!("sign.region.top-left"),
+            "top" => t!("sign.region.top"),
+            "top-right" => t!("sign.region.top-right"),
+            "left" => t!("sign.region.left"),
+            "center" => t!("sign.region.center"),
+            "right" => t!("sign.region.right"),
+            "bottom-left" => t!("sign.region.bottom-left"),
+            "bottom" => t!("sign.region.bottom"),
+            "bottom-right" => t!("sign.region.bottom-right"),
+            _ => return None,
+        }
+        .into_owned(),
+    )
+}
+
+/// "4.1 KB" (with a decimal comma in Vietnamese).
+fn format_size(bytes: usize) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
     } else {
-        let kb = format!("{:.1} KB", d.size_bytes as f64 / 1024.0);
+        let kb = format!("{:.1} KB", bytes as f64 / 1024.0);
         if rust_i18n::locale().starts_with("vi") {
             kb.replace('.', ",")
         } else {
             kb
         }
-    };
+    }
+}
+
+/// "XML invoice, 4.1 KB", "PDF document, 312.0 KB".
+fn document_format(d: &DocumentDetails) -> String {
+    let size = format_size(d.size_bytes);
     match d.kind {
         DocumentKind::EInvoice => t!("sign.format_xml", size = size).into_owned(),
+        DocumentKind::Pdf => t!("sign.format_pdf", size = size).into_owned(),
     }
 }
 
 fn warning_text(w: &DetailWarning) -> String {
     match w {
+        DetailWarning::AlreadySigned { count: 1 } => t!("sign.already_signed_one").into_owned(),
+        DetailWarning::AlreadySigned { count } => {
+            t!("sign.already_signed", count = count).into_owned()
+        }
+        DetailWarning::BoxOverlapsSignature => t!("sign.box_overlaps").into_owned(),
         DetailWarning::SellerTaxCodeMismatch {
             invoice,
             certificate,
@@ -715,6 +807,23 @@ fn warning_text(w: &DetailWarning) -> String {
             .into_owned()
         }
     }
+}
+
+/// The toast for a submitted request that failed (the dialog is already
+/// closed by then). The log outcome carries the error's text, so the app
+/// compares it, whole, with `OvnpError::TimestampFailed`'s own message.
+pub fn failure_text(outcome: &Outcome) -> String {
+    match outcome {
+        Outcome::TokenRemoved => t!("toast.token_removed"),
+        Outcome::Error(e) if e == &ovnp_core::OvnpError::PinLocked.to_string() => {
+            t!("toast.pin_locked")
+        }
+        Outcome::Error(e) if e == &ovnp_core::OvnpError::TimestampFailed.to_string() => {
+            t!("sign.timestamp_failed")
+        }
+        _ => t!("toast.failed"),
+    }
+    .into_owned()
 }
 
 /// The contents of the approval modal. Returns the user's decision; the
@@ -749,6 +858,10 @@ pub fn approval_modal(
 
                     let doc = &p.req.request.document;
                     let id = p.req.id;
+                    let is_pdf = doc
+                        .details
+                        .as_ref()
+                        .is_some_and(|d| d.kind == DocumentKind::Pdf);
                     ui.scope(|ui| {
                         // Rows as tight as the canvas (`gap: 3px`), not button height.
                         ui.spacing_mut().item_spacing.y = 3.0;
@@ -758,12 +871,20 @@ pub fn approval_modal(
                             // is signed; the site wrote none of them.
                             for (i, row) in details.rows.iter().enumerate() {
                                 doc_row(ui, detail_label(row.label), pal, |ui| {
-                                    site_text(ui, Id::unique(("sr-detail", id, i)), &row.value);
+                                    site_text(
+                                        ui,
+                                        Id::unique(("sr-detail", id, i)),
+                                        &detail_value(row, details),
+                                    );
                                 });
                             }
-                            doc_row(ui, t!("sign.format").into_owned(), pal, |ui| {
-                                ui.label(document_format(details));
-                            });
+                            // A PDF's rows are the whole list: its SHA-256 row
+                            // is the one hash, and the size is in Pages.
+                            if details.kind != DocumentKind::Pdf {
+                                doc_row(ui, t!("sign.format").into_owned(), pal, |ui| {
+                                    ui.label(document_format(details));
+                                });
+                            }
                         } else {
                             doc_row(ui, t!("sign.document").into_owned(), pal, |ui| {
                                 site_text(ui, Id::unique(("sr-name", id)), &doc.name);
@@ -785,12 +906,14 @@ pub fn approval_modal(
                                 );
                             });
                         }
-                        doc_row(ui, t!("sign.digest").into_owned(), pal, |ui| {
-                            ui.label(
-                                RichText::new(digest_preview(&p.req.request.digest))
-                                    .font(fonts::mono(theme::SMALL)),
-                            );
-                        });
+                        if !is_pdf {
+                            doc_row(ui, t!("sign.digest").into_owned(), pal, |ui| {
+                                ui.label(
+                                    RichText::new(digest_preview(&p.req.request.digest))
+                                        .font(fonts::mono(theme::SMALL)),
+                                );
+                            });
+                        }
                     });
 
                     // Who wrote the lines above: OVNP, or the site.
@@ -800,6 +923,15 @@ pub fn approval_modal(
                         t!("sign.described_by_site")
                     };
                     ui.add(egui::Label::new(RichText::new(provenance).color(pal.weak)).wrap());
+
+                    #[cfg(target_os = "macos")]
+                    preview_button(
+                        ui,
+                        doc.preview.as_deref(),
+                        &mut p.preview,
+                        &mut p.preview_failed,
+                        pal,
+                    );
 
                     for w in doc.details.iter().flat_map(|d| &d.warnings) {
                         ui.add(
@@ -902,6 +1034,9 @@ pub fn approval_modal(
                                             p.autofocus_at = None;
                                             if enabled && ui.memory(|m| m.focused().is_none()) {
                                                 edit.request_focus();
+                                                // Focus alone does not scroll: in a short
+                                                // window the field may be below the fold.
+                                                edit.scroll_to_me(Some(Align::Center));
                                             }
                                         }
                                     }
@@ -1012,6 +1147,36 @@ pub fn approval_modal(
             });
         });
     decision
+}
+
+/// "Open in Preview", for a document the gateway sent with its bytes: the
+/// file is written on the first press and shown again on the next.
+#[cfg(target_os = "macos")]
+fn preview_button(
+    ui: &mut Ui,
+    bytes: Option<&[u8]>,
+    file: &mut Option<crate::preview::PreviewFile>,
+    failed: &mut bool,
+    pal: &Palette,
+) {
+    let Some(bytes) = bytes else {
+        return;
+    };
+    let button = Button::new(RichText::new(t!("sign.open_preview")).size(theme::BODY))
+        .min_size(vec2(0.0, 28.0));
+    if ui.add(button).clicked() {
+        let shown = match &*file {
+            Some(f) => f.show(),
+            None => crate::preview::open(bytes).map(|f| *file = Some(f)),
+        };
+        *failed = shown.is_err();
+        if let Err(e) = shown {
+            eprintln!("ovnp: could not open Preview: {e}");
+        }
+    }
+    if *failed {
+        ui.label(RichText::new(t!("sign.preview_failed")).color(pal.warn));
+    }
 }
 
 /// Moves the PIN buffer into the decision; `p.pin` starts over empty.
@@ -1126,6 +1291,7 @@ pub mod tests {
                     kind: "xml".into(),
                     summary: None,
                     details: None,
+                    preview: None,
                 },
             },
             cert: cert(),
@@ -1909,5 +2075,238 @@ pub mod tests {
         // An https origin gets no marker.
         let h = measured_harness(pending(PinState::Ok, RememberPin::Never), [860.0, 560.0]);
         assert!(h.query_by_label(&t!("connect.not_https")).is_none());
+    }
+
+    const SHA: &str = "9F2C4B1D7A0E33C85F6A91B2D4E7C0183A5B6C7D8E9F00112233445566778899";
+
+    /// A PDF request as the gateway describes it (values per ruling R2).
+    fn pdf_pending(timestamp: (DetailLabel, &str), preview: bool) -> PendingApproval {
+        use ovnp_core::{DetailRow, DocumentDetails};
+        let (mut req, rx) = request(1, PinState::Ok);
+        std::mem::forget(rx);
+        let row = |label, value: &str| DetailRow {
+            label,
+            value: value.into(),
+        };
+        let mut sha = SHA.to_owned();
+        sha.replace_range(60.., "41AB");
+        req.request.document.name = "hop-dong-12.pdf".into();
+        req.request.document.kind = "pdf".into();
+        req.request.document.details = Some(DocumentDetails {
+            kind: DocumentKind::Pdf,
+            size_bytes: 319_488,
+            rows: vec![
+                row(DetailLabel::FileName, "hop-dong-12.pdf"),
+                row(DetailLabel::Title, "Hợp đồng mua bán số 12/2026"),
+                row(DetailLabel::Pages, "4|1.7"),
+                row(DetailLabel::Appearance, "1|bottom-right"),
+                row(timestamp.0, timestamp.1),
+                row(DetailLabel::Sha256, &sha),
+            ],
+            warnings: vec![DetailWarning::AlreadySigned { count: 1 }],
+        });
+        if preview {
+            req.request.document.preview = Some(std::sync::Arc::from(&b"%PDF-1.7\n%made up"[..]));
+        }
+        PendingApproval::new(req, RememberPin::Never)
+    }
+
+    fn y_of(h: &Harness<'_, PendingApproval>, label: &str) -> f32 {
+        h.query_by_label(label)
+            .unwrap_or_else(|| panic!("{label} missing"))
+            .rect()
+            .min
+            .y
+    }
+
+    /// In a window too short for the whole PDF dialog, the PIN field
+    /// that takes the cursor is scrolled into view.
+    #[test]
+    fn autofocused_pin_field_is_scrolled_into_view() {
+        let _l = crate::test_locale("en");
+        let mut p = pdf_pending((DetailLabel::TimestampDefault, "tsa.ca.gov.vn"), false);
+        p.autofocus_at = Some(Instant::now());
+        let height = 300.0;
+        let mut h = Harness::builder().with_size([480.0, height]).build_ui_state(
+            {
+                let mut fonts_ready = false;
+                move |ui, p: &mut PendingApproval| {
+                    if !fonts_ready {
+                        crate::fonts::install_fonts(ui.ctx());
+                        theme::apply_theme(ui.ctx(), false);
+                        fonts_ready = true;
+                        return;
+                    }
+                    let pal = theme::palette(false);
+                    let _ = approval_modal(ui, p, &pal);
+                }
+            },
+            p,
+        );
+        h.run_steps(12);
+        let label = t!("sign.pin").into_owned();
+        let pin = h.get_by_label(&label);
+        let r = pin.rect();
+        assert!(
+            r.min.y >= 0.0 && r.max.y <= height,
+            "PIN field at {r:?} is outside a window {height} high"
+        );
+    }
+
+    #[test]
+    fn pdf_dialog_shows_rows() {
+        let _l = crate::test_locale("en");
+        let h = harness(pdf_pending(
+            (DetailLabel::TimestampDefault, "tsa.ca.gov.vn"),
+            false,
+        ));
+        let texts = [
+            t!("sign.file_name").into_owned(),
+            "hop-dong-12.pdf".into(),
+            t!("sign.pdf_title").into_owned(),
+            "Hợp đồng mua bán số 12/2026".into(),
+            t!("sign.pages").into_owned(),
+            "4 pages · 312.0 KB · PDF 1.7".into(),
+            t!("sign.appearance").into_owned(),
+            "page 1, bottom right".into(),
+            t!("sign.timestamp").into_owned(),
+            "tsa.ca.gov.vn (default)".into(),
+            t!("sign.sha256").into_owned(),
+            "9F2C…41AB".into(),
+        ];
+        let ys: Vec<f32> = texts.iter().step_by(2).map(|t| y_of(&h, t)).collect();
+        assert!(ys.windows(2).all(|w| w[0] < w[1]), "{ys:?}");
+        for value in texts.iter().skip(1).step_by(2) {
+            assert!(h.query_by_label(value).is_some(), "{value} missing");
+        }
+        assert!(
+            h.query_by_label(SHA).is_none(),
+            "the full hash is not shown"
+        );
+        // The PDF rows are the whole list: no generic Format or Digest row.
+        for gone in [t!("sign.format"), t!("sign.digest")] {
+            assert!(h.query_by_label(&gone).is_none(), "{gone} shown for a PDF");
+        }
+        let size = "312.0 KB";
+        assert!(
+            h.query_by_label(&t!("sign.format_pdf", size = size))
+                .is_none()
+        );
+        let warn = t!("sign.already_signed_one").into_owned();
+        assert!(h.query_by_label(&warn).is_some(), "{warn} missing");
+    }
+
+    #[test]
+    fn pdf_dialog_in_vietnamese() {
+        let _l = crate::test_locale("vi");
+        let h = harness(pdf_pending(
+            (DetailLabel::TimestampDefault, "tsa.ca.gov.vn"),
+            false,
+        ));
+        for text in [
+            "4 trang · 312,0 KB · PDF 1.7",
+            "trang 1, góc dưới bên phải",
+            "tsa.ca.gov.vn (mặc định)",
+            "Tệp đã có 1 chữ ký. Chữ ký đó vẫn còn hiệu lực.",
+        ] {
+            assert!(h.query_by_label(text).is_some(), "{text} missing");
+        }
+    }
+
+    #[test]
+    fn pdf_timestamp_row_forms() {
+        let _l = crate::test_locale("en");
+        let h = harness(pdf_pending(
+            (DetailLabel::Timestamp, "tsa.example.org"),
+            false,
+        ));
+        assert!(h.query_by_label("tsa.example.org").is_some());
+        assert!(h.query_by_label("tsa.example.org (default)").is_none());
+        let h = harness(pdf_pending((DetailLabel::Timestamp, ""), false));
+        assert!(h.query_by_label(&t!("sign.timestamp_none")).is_some());
+    }
+
+    #[test]
+    fn pdf_values_never_panic_when_malformed() {
+        let _l = crate::test_locale("en");
+        let row = |label, value: &str| ovnp_core::DetailRow {
+            label,
+            value: value.into(),
+        };
+        let details = ovnp_core::DocumentDetails {
+            kind: DocumentKind::Pdf,
+            size_bytes: 10,
+            rows: vec![],
+            warnings: vec![],
+        };
+        assert_eq!(
+            detail_value(&row(DetailLabel::Pages, "garbage"), &details),
+            "garbage"
+        );
+        assert_eq!(
+            detail_value(&row(DetailLabel::Pages, "x|1.7"), &details),
+            "x|1.7"
+        );
+        assert_eq!(
+            detail_value(&row(DetailLabel::Appearance, "2"), &details),
+            "2"
+        );
+        assert_eq!(
+            detail_value(&row(DetailLabel::Appearance, "2|elsewhere"), &details),
+            "2|elsewhere"
+        );
+        assert_eq!(
+            detail_value(&row(DetailLabel::Sha256, "ABCD"), &details),
+            "ABCD"
+        );
+        assert_eq!(detail_value(&row(DetailLabel::Title, "—"), &details), "—");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn preview_button_only_with_bytes() {
+        let _l = crate::test_locale("en");
+        let label = t!("sign.open_preview").into_owned();
+        let h = harness(pdf_pending((DetailLabel::Timestamp, ""), false));
+        assert!(h.query_by_label(&label).is_none());
+        let h = harness(read_by_ovnp(vec![]));
+        assert!(h.query_by_label(&label).is_none());
+
+        crate::preview::LAUNCHED.with(|l| l.borrow_mut().clear());
+        let mut h = harness(pdf_pending((DetailLabel::Timestamp, ""), true));
+        h.get_by_role_and_label(Role::Button, &label).click();
+        h.run_steps(2);
+        let path = h
+            .state()
+            .preview
+            .as_ref()
+            .expect("file made")
+            .path()
+            .to_path_buf();
+        assert!(path.exists());
+        // Pressing again shows the same file.
+        h.get_by_role_and_label(Role::Button, &label).click();
+        h.run_steps(2);
+        let launched = crate::preview::LAUNCHED.with(|l| l.borrow().clone());
+        assert_eq!(launched, vec![path.clone(), path.clone()]);
+        // Closing the dialog deletes it.
+        let mut p = std::mem::replace(h.state_mut(), pending(PinState::Ok, RememberPin::Never));
+        assert!(path.exists());
+        p.preview = None;
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn timestamp_failed_toast() {
+        let _l = crate::test_locale("en");
+        let failed = Outcome::Error(ovnp_core::OvnpError::TimestampFailed.to_string());
+        assert_eq!(
+            failure_text(&failed),
+            t!("sign.timestamp_failed").into_owned()
+        );
+        let lookalike = Outcome::Error("PKCS#11 error: timestamp failed: Timeout".into());
+        assert_eq!(failure_text(&lookalike), t!("toast.failed").into_owned());
+        let other = Outcome::Error("PKCS#11 error: something else".into());
+        assert_eq!(failure_text(&other), t!("toast.failed").into_owned());
     }
 }

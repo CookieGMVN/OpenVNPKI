@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use egui::{ComboBox, Grid, RichText, TextEdit, Ui};
 use ovnp_core::TokenInfo;
 use ovnp_pkcs11::{BUNDLED_MODULE_FILE, ModuleInfo, ModuleSource};
-use ovnp_store::{Language, RememberPin, Settings, ThemePref};
+use ovnp_store::{Language, RememberPin, Settings, ThemePref, valid_tsa_url};
 use rust_i18n::t;
 
 use super::{divider, note, section, weak};
@@ -19,6 +19,8 @@ pub const MIN_PORT: u16 = 1024;
 pub struct SettingsPage {
     port: String,
     port_error: Option<String>,
+    tsa: String,
+    tsa_error: bool,
 }
 
 impl SettingsPage {
@@ -26,6 +28,8 @@ impl SettingsPage {
         SettingsPage {
             port: settings.port.to_string(),
             port_error: None,
+            tsa: settings.tsa_url.clone().unwrap_or_default(),
+            tsa_error: false,
         }
     }
 
@@ -33,6 +37,12 @@ impl SettingsPage {
     #[cfg(test)]
     pub fn set_port_text(&mut self, text: &str) {
         self.port = text.to_owned();
+    }
+
+    /// For tests: replaces the text in the timestamp server field.
+    #[cfg(test)]
+    pub fn set_tsa_text(&mut self, text: &str) {
+        self.tsa = text.to_owned();
     }
 }
 
@@ -320,6 +330,41 @@ pub fn show(
                     ui.label(RichText::new(err).size(theme::NOTE).color(pal.risk));
                 } else if port_restart {
                     ui.label(note(ui, t!("settings.port_restart")));
+                }
+            });
+            ui.end_row();
+
+            ui.label(weak(ui, t!("settings.tsa")));
+            ui.vertical(|ui| {
+                let r = ui.add(
+                    TextEdit::singleline(&mut page.tsa)
+                        .font(fonts::mono(theme::NOTE))
+                        .hint_text(t!("settings.tsa_hint"))
+                        .desired_width(260.0),
+                );
+                if r.changed() {
+                    page.tsa_error = false;
+                }
+                if r.lost_focus() {
+                    let text = page.tsa.trim().to_owned();
+                    if text.is_empty() {
+                        page.tsa_error = false;
+                        page.tsa.clear();
+                        s.tsa_url = None;
+                    } else if valid_tsa_url(&text) {
+                        page.tsa_error = false;
+                        page.tsa = text.clone();
+                        s.tsa_url = Some(text);
+                    } else {
+                        page.tsa_error = true;
+                    }
+                }
+                if page.tsa_error {
+                    ui.label(
+                        RichText::new(t!("settings.tsa_invalid"))
+                            .size(theme::NOTE)
+                            .color(pal.risk),
+                    );
                 }
             });
             ui.end_row();

@@ -1,0 +1,35 @@
+[package]
+name = "ovnp-cms"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "CMS SignedData (PAdES) build and verify, for OVNP (OpenVNPKI)"
+
+[lib]
+name = "ovnp_cms"
+
+[dependencies]
+der.workspace = true
+x509-cert.workspace = true
+const-oid.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+rsa.workspace = true
+p256.workspace = true
+sha1.workspace = true
+getrandom.workspace = true
+time.workspace = true
+
+[features]
+# A fake timestamp authority for tests, in this crate and in dependants.
+test-tsa = ["dep:rcgen"]
+
+[dependencies.rcgen]
+workspace = true
+optional = true
+
+[dev-dependencies]
+# Runs the timestamp tests, which need the fake authority, in a plain `cargo test`.
+ovnp-cms = { path = ".", features = ["test-tsa"] }
+rcgen.workspace = true
+tempfile.workspace = true

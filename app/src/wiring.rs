@@ -40,6 +40,8 @@ pub struct Runtime {
     /// The gateway's live site lists. The UI saves them to the Store.
     pub sites: Arc<RwLock<Sites>>,
     pub remember_mode: Arc<RwLock<RememberPin>>,
+    /// The timestamp server setting, shared with the gateway's timestamper.
+    pub tsa_url: Arc<RwLock<Option<String>>>,
     pub ask_unknown: Arc<AtomicBool>,
     /// The request log, for the recent list and today's count.
     pub log: Option<Arc<Mutex<RequestLog>>>,
@@ -71,6 +73,7 @@ impl Runtime {
             policy: Arc::new(Mutex::new(SessionPolicy::new(Arc::new(SystemClock)))),
             sites: Arc::new(RwLock::new(sites)),
             remember_mode: Arc::new(RwLock::new(RememberPin::Never)),
+            tsa_url: Arc::new(RwLock::new(None)),
             ask_unknown: Arc::new(AtomicBool::new(true)),
             log: None,
             notifier: Arc::new(|_, _| Ok(())),
@@ -91,6 +94,9 @@ impl Runtime {
         let (ui_tx, events) = mpsc::channel(EVENTS_CAPACITY);
         let (gw_tx, gw_rx) = mpsc::channel(EVENTS_CAPACITY);
         let state = GatewayState {
+            // Tests never reach a timestamp server.
+            timestamper: Arc::new(ovnp_gateway::UnavailableTimestamper),
+            local_offset: time::UtcOffset::UTC,
             backend: Arc::new(rt.tokens.clone()),
             sites: Arc::clone(&rt.sites),
             ask_unknown: Arc::clone(&rt.ask_unknown),
@@ -233,6 +239,7 @@ pub fn start_runtime(store: &Store, egui_ctx: egui::Context) -> Runtime {
         settings.remember_pin,
         LOCK_CLEARING,
     )));
+    let tsa_url = Arc::new(RwLock::new(settings.tsa_url.clone()));
     let ask_unknown = Arc::new(AtomicBool::new(settings.ask_unknown_sites));
 
     forward_token_events(&tokens, &policy, &egui_ctx);
@@ -255,6 +262,8 @@ pub fn start_runtime(store: &Store, egui_ctx: egui::Context) -> Runtime {
     let gateway = log.as_ref().and_then(|log| {
         let (gw_tx, gw_rx) = mpsc::channel(EVENTS_CAPACITY);
         let state = GatewayState {
+            timestamper: Arc::new(ovnp_gateway::HttpTimestamper::new(Arc::clone(&tsa_url))),
+            local_offset: crate::app::local_offset(),
             backend: Arc::new(tokens.clone()),
             sites: Arc::clone(&sites),
             ask_unknown: Arc::clone(&ask_unknown),
@@ -287,6 +296,7 @@ pub fn start_runtime(store: &Store, egui_ctx: egui::Context) -> Runtime {
         policy,
         sites,
         remember_mode,
+        tsa_url,
         ask_unknown,
         log,
         notifier: notify::system_notifier(),

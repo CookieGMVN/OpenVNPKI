@@ -67,8 +67,9 @@ sequenceDiagram
 
 - Tìm các token đang cắm qua bản OpenSC có sẵn trong ứng dụng (đọc được cả token "Castle" của MATBAO-CA), qua trình điều khiển của nhà cung cấp cài ở các vị trí đã biết, hoặc qua bất kỳ thư viện PKCS#11 nào bạn thêm trong Cài đặt.
 - Hiển thị từng chứng thư số: chủ sở hữu, mã số thuế (MST) hoặc số định danh, tổ chức cấp, thời hạn và trạng thái PIN. Có thể xuất chứng thư ra tệp.
-- Cung cấp [Giao thức ký cục bộ OVNP](docs/protocol/ovnp-local-signing-protocol-v1.vi.md) tại `127.0.0.1:52080`: `GET /v1/status`, `GET /v1/certificates`, `POST /v1/sign` (RSA, hoặc ECDSA P-256, trên mã băm SHA-256) và `POST /v1/sign/xml`.
+- Cung cấp [Giao thức ký cục bộ OVNP](docs/protocol/ovnp-local-signing-protocol-v1.vi.md) tại `127.0.0.1:52080`: `GET /v1/status`, `GET /v1/certificates`, `POST /v1/sign` (RSA, hoặc ECDSA P-256, trên mã băm SHA-256), `POST /v1/sign/xml` và `POST /v1/sign/pdf`.
 - Ký hóa đơn điện tử theo định dạng XML của Tổng cục Thuế với vai trò người bán. Trang web gửi cả hóa đơn; OVNP tự đọc hóa đơn, hiển thị số hóa đơn, người mua và tổng tiền trong hộp thoại phê duyệt, cảnh báo khi mã số thuế người bán không phải mã số thuế trong chứng thư số, rồi trả về hóa đơn đã ký. Tính năng này mới, chưa được đối chiếu với hóa đơn thật của cơ quan thuế.
+- Ký tệp PDF theo chuẩn PAdES (B-B, hoặc B-T kèm dấu thời gian từ TSA của CA Chính phủ), có thể kèm khung chữ ký hiển thị. Trang web gửi cả tệp; OVNP tự đọc, hiển thị tên tệp, tiêu đề, số trang và mã SHA-256 trong hộp thoại phê duyệt, rồi trả về tệp đã ký dưới dạng cập nhật gia tăng, nên các chữ ký trước đó vẫn còn hiệu lực. OVNP tự kiểm tra kết quả trước khi trả về. Tệp bị mã hóa, có XFA hoặc đã được chứng nhận (DocMDP) sẽ bị từ chối.
 - Chạy trên thanh menu, bằng tiếng Việt hoặc tiếng Anh, với giao diện sáng và tối. Có thể tự mở khi bạn đăng nhập máy; tính năng này tắt cho đến khi bạn bật.
 
 ## Token
@@ -125,7 +126,7 @@ Với hóa đơn điện tử, hãy gửi chính hóa đơn đến `POST /v1/sig
 
 ## Lộ trình
 
-- **Giai đoạn 2:** ký XML cho hóa đơn điện tử (đã xong, cần đối chiếu với hóa đơn thật) và tờ khai thuế, ký PDF, dấu thời gian từ dịch vụ TSA của CA Chính phủ, chứng chỉ HTTPS cục bộ (cho Safari), bộ JS SDK, và đổi PIN (đã xong).
+- **Giai đoạn 2:** ký XML cho hóa đơn điện tử (đã xong, cần đối chiếu với hóa đơn thật) và tờ khai thuế, ký PDF kèm dấu thời gian từ dịch vụ TSA của CA Chính phủ (đã xong, cần đối chiếu với TSA thật), chứng chỉ HTTPS cục bộ (cho Safari), bộ JS SDK, và đổi PIN (đã xong).
 - **Giai đoạn 3:** Windows và Linux, bộ cài đặt, ký mã nguồn và tự động cập nhật.
 - **Sau đó:** bộ chuyển đổi cho giao thức cục bộ của các plugin CA hiện có, để các trang web làm cho những plugin đó chạy được với OVNP mà không cần sửa.
 
