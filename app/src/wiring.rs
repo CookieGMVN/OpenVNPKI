@@ -94,7 +94,7 @@ impl Runtime {
         let (ui_tx, events) = mpsc::channel(EVENTS_CAPACITY);
         let (gw_tx, gw_rx) = mpsc::channel(EVENTS_CAPACITY);
         let state = GatewayState {
-            // Task 8 replaces this with an HttpTimestamper reading `tsa_url`.
+            // Tests never reach a timestamp server.
             timestamper: Arc::new(ovnp_gateway::UnavailableTimestamper),
             backend: Arc::new(rt.tokens.clone()),
             sites: Arc::clone(&rt.sites),
@@ -261,8 +261,7 @@ pub fn start_runtime(store: &Store, egui_ctx: egui::Context) -> Runtime {
     let gateway = log.as_ref().and_then(|log| {
         let (gw_tx, gw_rx) = mpsc::channel(EVENTS_CAPACITY);
         let state = GatewayState {
-            // Task 8 replaces this with an HttpTimestamper reading `tsa_url`.
-            timestamper: Arc::new(ovnp_gateway::UnavailableTimestamper),
+            timestamper: Arc::new(ovnp_gateway::HttpTimestamper::new(Arc::clone(&tsa_url))),
             backend: Arc::new(tokens.clone()),
             sites: Arc::clone(&sites),
             ask_unknown: Arc::clone(&ask_unknown),
