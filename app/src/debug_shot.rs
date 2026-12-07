@@ -171,6 +171,7 @@ impl Shot {
                 PinState::Ok
             },
             previous_error: wrong.then(|| "pin_incorrect".into()),
+            pin_remembered: kind == "remembered",
             reply,
         };
         Some(Staged::Approval {

@@ -677,6 +677,7 @@ async fn sign_approved_returns_signature() {
     assert_eq!(a.token_serial, SERIAL);
     assert_eq!(a.pin_state, PinState::Ok);
     assert_eq!(a.previous_error, None);
+    assert!(!a.pin_remembered);
     a.reply.send(approve("123456")).ok().unwrap();
     let (status, headers, body) = pending.await.unwrap();
     assert_eq!(status, StatusCode::OK);
@@ -805,6 +806,99 @@ async fn wrong_pin_reasks_within_same_request() {
             .all(|e| matches!(e, GatewayEvent::Logged(_))),
         "no third approval"
     );
+}
+
+fn remember(h: &Harness, pin: &str) {
+    h.state.policy.lock().unwrap().remember_pin(
+        SERIAL,
+        Zeroizing::new(pin.into()),
+        RememberPin::FiveMinutes,
+    );
+}
+
+/// With a PIN remembered, the dialog still opens (the user approves every
+/// signature) but says so, and signing needs no typed PIN.
+#[tokio::test]
+async fn remembered_pin_is_offered_and_used_without_typing() {
+    let mut h = harness(FakeBackend::new());
+    remember(&h, "123456");
+    let pending = h.spawn(sign_req(ALLOWED, &sign_body(&[7; 32])));
+    let a = h.next_approval().await;
+    assert!(a.pin_remembered, "the dialog must know a PIN is remembered");
+    a.reply
+        .send(ApprovalDecision::ApproveWithRememberedPin {
+            silent_10min: false,
+        })
+        .ok()
+        .unwrap();
+    let (status, _, body) = pending.await.unwrap();
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        B64.decode(body["signature"].as_str().unwrap()).unwrap(),
+        SIG
+    );
+    assert_eq!(h.backend.signs.load(Ordering::SeqCst), 1);
+    assert_eq!(h.outcomes(), vec![Outcome::Signed]);
+    // Still remembered for the next signature.
+    assert!(h.state.policy.lock().unwrap().pin_for(SERIAL).is_some());
+}
+
+/// A remembered PIN that the token now rejects (changed elsewhere) is
+/// forgotten, and the dialog asks for the PIN with the token's fresh state.
+#[tokio::test]
+async fn stale_remembered_pin_is_forgotten_and_pin_asked() {
+    let mut h = harness(counting_backend());
+    remember(&h, "999999");
+    let pending = h.spawn(sign_req(ALLOWED, &sign_body(&[7; 32])));
+    let first = h.next_approval().await;
+    assert!(first.pin_remembered);
+    let id = first.id;
+    first
+        .reply
+        .send(ApprovalDecision::ApproveWithRememberedPin {
+            silent_10min: false,
+        })
+        .ok()
+        .unwrap();
+    let second = h.next_approval().await;
+    assert_eq!(second.id, id);
+    assert!(
+        !second.pin_remembered,
+        "a rejected PIN must not be offered again"
+    );
+    assert_eq!(second.previous_error.as_deref(), Some("pin_incorrect"));
+    assert_eq!(second.pin_state, PinState::CountLow);
+    assert!(h.state.policy.lock().unwrap().pin_for(SERIAL).is_none());
+    second.reply.send(approve("123456")).ok().unwrap();
+    assert_eq!(pending.await.unwrap().0, StatusCode::OK);
+    assert_eq!(h.outcomes(), vec![Outcome::WrongPin, Outcome::Signed]);
+    assert_eq!(h.backend.signs.load(Ordering::SeqCst), 2);
+}
+
+/// The PIN can expire or be cleared (screen lock) while the dialog is open.
+/// Then nothing is signed and the dialog asks for the PIN instead.
+#[tokio::test]
+async fn remembered_pin_gone_before_approval_asks_again() {
+    let mut h = harness(FakeBackend::new());
+    remember(&h, "123456");
+    let pending = h.spawn(sign_req(ALLOWED, &sign_body(&[7; 32])));
+    let first = h.next_approval().await;
+    assert!(first.pin_remembered);
+    h.state.policy.lock().unwrap().forget_all();
+    first
+        .reply
+        .send(ApprovalDecision::ApproveWithRememberedPin {
+            silent_10min: false,
+        })
+        .ok()
+        .unwrap();
+    let second = h.next_approval().await;
+    assert!(!second.pin_remembered);
+    assert_eq!(second.previous_error, None);
+    assert_eq!(h.backend.signs.load(Ordering::SeqCst), 0);
+    second.reply.send(approve("123456")).ok().unwrap();
+    assert_eq!(pending.await.unwrap().0, StatusCode::OK);
+    assert_eq!(h.outcomes(), vec![Outcome::Signed]);
 }
 
 #[tokio::test]

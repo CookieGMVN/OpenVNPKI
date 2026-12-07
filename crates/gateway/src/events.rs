@@ -30,6 +30,10 @@ pub struct ApprovalRequest {
     pub token_serial: String,
     pub pin_state: PinState,
     pub previous_error: Option<String>,
+    /// A PIN is remembered for this token. The dialog then offers to sign
+    /// with it (`ApproveWithRememberedPin`) instead of asking for one. The
+    /// PIN itself stays in the gateway.
+    pub pin_remembered: bool,
     /// Closed (`reply.is_closed()`) once the HTTP client has gone away.
     pub reply: oneshot::Sender<ApprovalDecision>,
 }
@@ -44,6 +48,7 @@ impl fmt::Debug for ApprovalRequest {
             .field("token_serial", &self.token_serial)
             .field("pin_state", &self.pin_state)
             .field("previous_error", &self.previous_error)
+            .field("pin_remembered", &self.pin_remembered)
             .finish_non_exhaustive()
     }
 }
@@ -52,6 +57,10 @@ pub enum ApprovalDecision {
     Approve {
         pin: Zeroizing<String>,
         remember: bool,
+        silent_10min: bool,
+    },
+    /// Approve, signing with the PIN the gateway remembers for the token.
+    ApproveWithRememberedPin {
         silent_10min: bool,
     },
     Deny,
@@ -69,6 +78,10 @@ impl fmt::Debug for ApprovalDecision {
                 .debug_struct("Approve")
                 .field("pin", &"<redacted>")
                 .field("remember", remember)
+                .field("silent_10min", silent_10min)
+                .finish(),
+            ApprovalDecision::ApproveWithRememberedPin { silent_10min } => f
+                .debug_struct("ApproveWithRememberedPin")
                 .field("silent_10min", silent_10min)
                 .finish(),
             ApprovalDecision::Deny => f.write_str("Deny"),

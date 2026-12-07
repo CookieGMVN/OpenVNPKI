@@ -47,8 +47,24 @@ pub const INPUT_GUARD: Duration = Duration::from_millis(750);
 /// nobody has yet confirmed that it is actually delivered (an unsigned
 /// binary may be refused without an error). The checkbox shows "coming in a
 /// later version"; the gateway's silent path and revocation stay in place.
+///
+/// For that check only, a debug build started with
+/// `OVNP_TEST_SILENT_GRANTS=1` turns them on. Release builds never do.
 // TODO(M2): re-enable after a human verifies macOS notification delivery.
-const SILENT_GRANTS_ENABLED: bool = false;
+fn silent_grants_enabled() -> bool {
+    use std::sync::OnceLock;
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        silent_grants_from(
+            cfg!(debug_assertions),
+            std::env::var("OVNP_TEST_SILENT_GRANTS").ok().as_deref(),
+        )
+    })
+}
+
+fn silent_grants_from(debug_build: bool, env: Option<&str>) -> bool {
+    debug_build && env == Some("1")
+}
 
 fn empty_pin() -> Zeroizing<String> {
     Zeroizing::new(String::with_capacity(PIN_CAPACITY))
@@ -61,12 +77,17 @@ pub struct PendingApproval {
     /// The certificate shown in the read-only "Sign with" box: the one
     /// the site asked for. `ApprovalDecision` has no certificate field.
     pub cert_choice: CertId,
-    /// Remember the PIN after a successful sign; follows the Settings choice.
+    /// "Remember the PIN for this token": asked per token, off until the
+    /// user ticks it. Only offered when Settings allows remembering.
     pub remember: bool,
+    /// How long Settings lets a PIN be remembered (`Never`: not at all).
+    pub remember_mode: RememberPin,
     /// "Don't ask again for this site for 10 minutes".
     pub silent: bool,
     /// The site is set to "Ask every time" (Allowed sites): no silent grant.
     pub site_asks_every_time: bool,
+    /// The user chose "Use a different PIN" although one is remembered.
+    pub use_other_pin: bool,
     /// The gateway's error code from the previous try (`"pin_incorrect"`).
     pub error: Option<String>,
     pub arrived: Instant,
@@ -85,8 +106,10 @@ impl fmt::Debug for PendingApproval {
             .field("pin", &"<redacted>")
             .field("cert_choice", &self.cert_choice)
             .field("remember", &self.remember)
+            .field("remember_mode", &self.remember_mode)
             .field("silent", &self.silent)
             .field("site_asks_every_time", &self.site_asks_every_time)
+            .field("use_other_pin", &self.use_other_pin)
             .field("error", &self.error)
             .field("submitted", &self.submitted.is_some())
             .finish()
@@ -100,9 +123,11 @@ impl PendingApproval {
             error: req.previous_error.clone(),
             req,
             pin: empty_pin(),
-            remember: remember_mode != RememberPin::Never,
+            remember: false,
+            remember_mode,
             silent: false,
             site_asks_every_time: false,
+            use_other_pin: false,
             arrived: Instant::now(),
             submitted: None,
             autofocus_at: None,
@@ -129,8 +154,24 @@ impl PendingApproval {
         std::mem::replace(&mut self.req.reply, closed)
     }
 
+    /// Sign with the PIN the gateway remembers, rather than a typed one.
+    fn uses_remembered(&self) -> bool {
+        self.req.pin_remembered && !self.use_other_pin
+    }
+
+    /// "Don't ask again for 10 minutes" needs this token's PIN kept: either
+    /// already remembered, or ticked to be remembered now.
+    fn silent_possible(&self) -> bool {
+        silent_grants_enabled()
+            && self.remember_mode != RememberPin::Never
+            && (self.remember || self.uses_remembered())
+            && !self.site_asks_every_time
+    }
+
     fn can_sign(&self) -> bool {
-        self.submitted.is_none() && !self.pin.is_empty() && self.req.pin_state != PinState::Locked
+        self.submitted.is_none()
+            && (self.uses_remembered() || !self.pin.is_empty())
+            && self.req.pin_state != PinState::Locked
     }
 }
 
@@ -728,48 +769,77 @@ pub fn approval_modal(
                             ui.end_row();
 
                             let pin_label = ui.label(RichText::new(t!("sign.pin")).color(pal.weak));
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 10.0;
-                                let enabled = !busy && state != PinState::Locked;
-                                let edit = ui
-                                    .add_enabled(
-                                        enabled,
-                                        TextEdit::singleline(&mut *p.pin)
-                                            .id(pin_widget_id(p.req.id))
-                                            .password(true)
-                                            .char_limit(PIN_MAX_CHARS)
-                                            .font(fonts::mono(theme::NOTE))
-                                            .desired_width(130.0),
+                            if p.uses_remembered() {
+                                // No PIN field: the gateway holds the PIN. The
+                                // user still approves by pressing Sign.
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 10.0;
+                                    ui.label(
+                                        RichText::new(t!("sign.pin_remembered"))
+                                            .size(theme::CONTROL)
+                                            .color(pal.text),
                                     )
                                     .labelled_by(pin_label.id);
-                                // The cursor goes to the PIN field only when allowed
-                                // (see `autofocus_at`), once, and if nothing else
-                                // has focus.
-                                if let Some(at) = p.autofocus_at {
-                                    let now = Instant::now();
-                                    if now < at {
-                                        ui.ctx().request_repaint_after(at - now);
-                                    } else {
-                                        p.autofocus_at = None;
-                                        if enabled && ui.memory(|m| m.focused().is_none()) {
-                                            edit.request_focus();
+                                    if ui
+                                        .add_enabled(
+                                            !busy,
+                                            egui::Link::new(
+                                                RichText::new(t!("sign.use_other_pin"))
+                                                    .size(theme::NOTE),
+                                            ),
+                                        )
+                                        .clicked()
+                                    {
+                                        p.use_other_pin = true;
+                                    }
+                                });
+                                ui.end_row();
+                            } else {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 10.0;
+                                    let enabled = !busy && state != PinState::Locked;
+                                    let edit = ui
+                                        .add_enabled(
+                                            enabled,
+                                            TextEdit::singleline(&mut *p.pin)
+                                                .id(pin_widget_id(p.req.id))
+                                                .password(true)
+                                                .char_limit(PIN_MAX_CHARS)
+                                                .font(fonts::mono(theme::NOTE))
+                                                .desired_width(130.0),
+                                        )
+                                        .labelled_by(pin_label.id);
+                                    // The cursor goes to the PIN field only when allowed
+                                    // (see `autofocus_at`), once, and if nothing else
+                                    // has focus.
+                                    if let Some(at) = p.autofocus_at {
+                                        let now = Instant::now();
+                                        if now < at {
+                                            ui.ctx().request_repaint_after(at - now);
+                                        } else {
+                                            p.autofocus_at = None;
+                                            if enabled && ui.memory(|m| m.focused().is_none()) {
+                                                edit.request_focus();
+                                            }
                                         }
                                     }
-                                }
-                                // With few tries left a stray Enter could lock the
-                                // token: then only a click on Sign submits.
-                                if state == PinState::Ok
-                                    && edit.lost_focus()
-                                    && ui.input(|i| i.key_pressed(Key::Enter))
-                                {
-                                    submit = true;
-                                }
-                                if state != PinState::Ok {
-                                    let (text, color) = pin_state_label(state, pal);
-                                    ui.label(RichText::new(text).size(theme::NOTE).color(color));
-                                }
-                            });
-                            ui.end_row();
+                                    // With few tries left a stray Enter could lock the
+                                    // token: then only a click on Sign submits.
+                                    if state == PinState::Ok
+                                        && edit.lost_focus()
+                                        && ui.input(|i| i.key_pressed(Key::Enter))
+                                    {
+                                        submit = true;
+                                    }
+                                    if state != PinState::Ok {
+                                        let (text, color) = pin_state_label(state, pal);
+                                        ui.label(
+                                            RichText::new(text).size(theme::NOTE).color(color),
+                                        );
+                                    }
+                                });
+                                ui.end_row();
+                            }
                         });
 
                     if p.error.as_deref() == Some("pin_incorrect") {
@@ -783,8 +853,17 @@ pub fn approval_modal(
                         });
                     }
 
-                    let silent_possible =
-                        SILENT_GRANTS_ENABLED && p.remember && !p.site_asks_every_time;
+                    if p.remember_mode != RememberPin::Never && !p.uses_remembered() {
+                        let text = match p.remember_mode {
+                            RememberPin::UntilUnplug => t!("sign.remember_until_unplug"),
+                            _ => t!("sign.remember_five_minutes"),
+                        };
+                        ui.add_enabled_ui(!busy, |ui| {
+                            ui.checkbox(&mut p.remember, RichText::new(text).size(theme::CONTROL));
+                        });
+                    }
+
+                    let silent_possible = p.silent_possible();
                     ui.add_enabled_ui(silent_possible && !busy, |ui| {
                         let mut silent = p.silent && silent_possible;
                         let r = ui.checkbox(
@@ -794,10 +873,12 @@ pub fn approval_modal(
                         if r.changed() {
                             p.silent = silent;
                         }
-                        if !SILENT_GRANTS_ENABLED {
+                        if !silent_grants_enabled() {
                             r.on_disabled_hover_text(t!("common.coming_later"));
-                        } else if !p.remember {
+                        } else if p.remember_mode == RememberPin::Never {
                             r.on_disabled_hover_text(t!("sign.silent_needs_remember"));
+                        } else if !p.remember && !p.uses_remembered() {
+                            r.on_disabled_hover_text(t!("sign.silent_needs_tick"));
                         } else if p.site_asks_every_time {
                             r.on_disabled_hover_text(t!("sign.silent_site_asks"));
                         }
@@ -853,10 +934,15 @@ pub fn approval_modal(
 
 /// Moves the PIN buffer into the decision; `p.pin` starts over empty.
 fn approve(p: &mut PendingApproval) -> ApprovalDecision {
+    let silent_10min = p.silent && p.silent_possible();
+    if p.uses_remembered() {
+        p.pin = empty_pin();
+        return ApprovalDecision::ApproveWithRememberedPin { silent_10min };
+    }
     ApprovalDecision::Approve {
         pin: std::mem::replace(&mut p.pin, empty_pin()),
-        remember: p.remember,
-        silent_10min: SILENT_GRANTS_ENABLED && p.silent && p.remember && !p.site_asks_every_time,
+        remember: p.remember && p.remember_mode != RememberPin::Never,
+        silent_10min,
     }
 }
 
@@ -963,6 +1049,7 @@ pub mod tests {
             token_serial: "S1".into(),
             pin_state,
             previous_error: None,
+            pin_remembered: false,
             reply,
         };
         (req, rx)
@@ -1086,6 +1173,137 @@ pub mod tests {
         assert_eq!(h.state().pin.as_str(), "123456");
     }
 
+    fn remembered(mode: RememberPin) -> PendingApproval {
+        let mut p = pending(PinState::Ok, mode);
+        p.req.pin_remembered = true;
+        p
+    }
+
+    /// With a PIN remembered there is no PIN field: the dialog says the
+    /// remembered PIN will be used, and Sign works without typing.
+    /// Silent grants stay off, except in a debug build started with
+    /// OVNP_TEST_SILENT_GRANTS=1, so a person can check the notification.
+    #[test]
+    fn silent_grants_only_in_debug_test_builds() {
+        assert!(!silent_grants_from(false, Some("1")), "never in release");
+        assert!(!silent_grants_from(true, None));
+        assert!(!silent_grants_from(true, Some("0")));
+        assert!(!silent_grants_from(true, Some("yes")));
+        assert!(silent_grants_from(true, Some("1")));
+    }
+
+    fn remember_label(mode: RememberPin) -> String {
+        match mode {
+            RememberPin::UntilUnplug => t!("sign.remember_until_unplug"),
+            _ => t!("sign.remember_five_minutes"),
+        }
+        .into_owned()
+    }
+
+    /// Remembering is asked per token, in the dialog: off until ticked,
+    /// whatever Settings says. Settings only sets how long.
+    #[test]
+    fn remember_is_asked_per_token_and_off_by_default() {
+        let _l = crate::test_locale("en");
+        for mode in [RememberPin::FiveMinutes, RememberPin::UntilUnplug] {
+            let mut h = deciding_harness(pending(PinState::Ok, mode));
+            let label = remember_label(mode);
+            let cb = h.get_by_role_and_label(Role::CheckBox, &label);
+            assert!(!cb.accesskit_node().is_disabled(), "{mode:?}");
+            type_pin_and_enter(&mut h, "123456");
+            assert!(
+                matches!(
+                    h.state().1,
+                    Some(ApprovalDecision::Approve {
+                        remember: false,
+                        ..
+                    })
+                ),
+                "{mode:?}: not remembered unless ticked"
+            );
+
+            let mut h = deciding_harness(pending(PinState::Ok, mode));
+            h.get_by_role_and_label(Role::CheckBox, &label).click();
+            h.run_steps(2);
+            type_pin_and_enter(&mut h, "123456");
+            assert!(
+                matches!(
+                    h.state().1,
+                    Some(ApprovalDecision::Approve { remember: true, .. })
+                ),
+                "{mode:?}: ticked, so remembered"
+            );
+        }
+    }
+
+    /// Settings "Never" turns remembering off: no checkbox in the dialog.
+    #[test]
+    fn no_remember_checkbox_when_settings_say_never() {
+        let _l = crate::test_locale("en");
+        let h = harness(pending(PinState::Ok, RememberPin::Never));
+        assert!(
+            h.query_by_label(&remember_label(RememberPin::FiveMinutes))
+                .is_none()
+        );
+        assert!(
+            h.query_by_label(&remember_label(RememberPin::UntilUnplug))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn remembered_pin_signs_without_pin_field() {
+        let _l = crate::test_locale("en");
+        let mut h = deciding_harness(remembered(RememberPin::FiveMinutes));
+        assert!(h.query_by_role(Role::PasswordInput).is_none());
+        assert!(h.query_by_label(&t!("sign.pin_remembered")).is_some());
+        assert!(!sign_disabled_in(&h), "Sign must be enabled without typing");
+        h.get_by_role_and_label(Role::Button, &t!("sign.sign"))
+            .click();
+        h.run_steps(3);
+        assert!(
+            matches!(
+                h.state().1,
+                Some(ApprovalDecision::ApproveWithRememberedPin {
+                    silent_10min: false
+                })
+            ),
+            "{:?}",
+            h.state().1
+        );
+    }
+
+    /// "Use a different PIN" brings the PIN field back; the typed PIN is
+    /// then sent as usual.
+    #[test]
+    fn use_different_pin_shows_pin_field() {
+        let _l = crate::test_locale("en");
+        let mut h = deciding_harness(remembered(RememberPin::FiveMinutes));
+        h.get_by_label(&t!("sign.use_other_pin")).click();
+        h.run_steps(3);
+        assert!(sign_disabled_in(&h), "Sign waits for a typed PIN");
+        type_pin_and_enter(&mut h, "123456");
+        match &h.state().1 {
+            Some(ApprovalDecision::Approve { pin, .. }) => assert_eq!(pin.as_str(), "123456"),
+            other => panic!("expected a typed PIN, got {other:?}"),
+        }
+    }
+
+    /// A re-ask after the remembered PIN was rejected asks for a PIN, even
+    /// if the dialog showed the remembered-PIN line before.
+    #[test]
+    fn reask_without_remembered_pin_shows_field() {
+        let _l = crate::test_locale("en");
+        let mut p = remembered(RememberPin::FiveMinutes);
+        let (mut again, rx) = request(1, PinState::CountLow);
+        std::mem::forget(rx);
+        again.previous_error = Some("pin_incorrect".into());
+        p.update(again);
+        let h = harness(p);
+        assert!(h.query_by_role(Role::PasswordInput).is_some());
+        assert!(h.query_by_label(&t!("sign.pin_remembered")).is_none());
+    }
+
     #[test]
     fn silent_checkbox_disabled_when_remember_never() {
         let _l = crate::test_locale("en");
@@ -1095,7 +1313,7 @@ pub mod tests {
         assert!(cb.accesskit_node().is_disabled());
     }
 
-    /// Silent grants are off in M1 (see `SILENT_GRANTS_ENABLED`): the
+    /// Silent grants are off in M1 (see `silent_grants_enabled`): the
     /// checkbox is disabled even with Remember PIN on, says it comes later,
     /// and no silent grant is ever requested.
     #[test]
@@ -1115,13 +1333,14 @@ pub mod tests {
                 "{mode:?}: tooltip"
             );
             h.state_mut().pin.push('1');
+            h.state_mut().remember = true; // ticked for this token
             match approve(h.state_mut()) {
                 ApprovalDecision::Approve {
                     remember,
                     silent_10min,
                     ..
                 } => assert!(remember && !silent_10min, "{mode:?}"),
-                ApprovalDecision::Deny => panic!("expected Approve"),
+                other => panic!("expected Approve, got {other:?}"),
             }
         }
     }
@@ -1145,6 +1364,7 @@ pub mod tests {
         let mut p = pending(PinState::Ok, RememberPin::FiveMinutes);
         p.site_asks_every_time = true;
         p.silent = true;
+        p.remember = true;
         let mut h = harness(p);
         let cb = h.get_by_role_and_label(Role::CheckBox, &dont_ask);
         assert!(cb.accesskit_node().is_disabled());
@@ -1254,6 +1474,7 @@ pub mod tests {
         };
         p.pin.push_str("1111");
         p.silent = true;
+        p.remember = true;
         let d = approve(p);
         q.decide_front(d);
         match arx.try_recv() {

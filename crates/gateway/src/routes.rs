@@ -463,6 +463,13 @@ async fn sign_flow(
     let id = NEXT_APPROVAL_ID.fetch_add(1, Ordering::Relaxed);
     let mut previous_error = None;
     loop {
+        let pin_remembered = app
+            .state
+            .policy
+            .lock()
+            .expect("policy lock")
+            .pin_for(&serial)
+            .is_some();
         let (reply, rx) = oneshot::channel();
         let ask = GatewayEvent::Approval(ApprovalRequest {
             id,
@@ -471,6 +478,7 @@ async fn sign_flow(
             token_serial: serial.clone(),
             pin_state,
             previous_error: previous_error.take(),
+            pin_remembered,
             reply,
         });
         if app.state.events.send(ask).await.is_err() {
@@ -486,7 +494,8 @@ async fn sign_flow(
                 return Err(ApiError::CANCELLED);
             }
         };
-        let (pin, remember, silent_10min) = match decision {
+        // `typed` is false when the user chose the remembered PIN.
+        let (pin, remember, silent_10min, typed) = match decision {
             ApprovalDecision::Deny => {
                 outcome.finish(Outcome::Denied);
                 return Err(ApiError::DENIED);
@@ -495,13 +504,29 @@ async fn sign_flow(
                 pin,
                 remember,
                 silent_10min,
-            } => (pin, remember, silent_10min),
+            } => (pin, remember, silent_10min, true),
+            ApprovalDecision::ApproveWithRememberedPin { silent_10min } => {
+                let stored = app
+                    .state
+                    .policy
+                    .lock()
+                    .expect("policy lock")
+                    .pin_for(&serial);
+                match stored {
+                    Some(pin) => (pin, false, silent_10min, false),
+                    // Expired or cleared (screen lock) while the dialog was
+                    // open: sign nothing, ask for the PIN instead.
+                    None => continue,
+                }
+            }
         };
         match sign_with(app, req, pin.clone()).await {
             Ok(r) => {
                 let mode = *app.state.remember_mode.read().expect("remember lock");
                 let mut policy = app.state.policy.lock().expect("policy lock");
-                if remember && mode != RememberPin::Never {
+                // A remembered PIN keeps its original expiry: using it does
+                // not extend the time it is held.
+                if typed && remember && mode != RememberPin::Never {
                     policy.remember_pin(&serial, pin, mode);
                 }
                 if silent_10min {
@@ -512,6 +537,14 @@ async fn sign_flow(
                 return Ok(r);
             }
             Err(OvnpError::PinIncorrect) => {
+                if !typed {
+                    // The remembered PIN went stale: drop it and its grants.
+                    app.state
+                        .policy
+                        .lock()
+                        .expect("policy lock")
+                        .forget_token(&serial);
+                }
                 outcome.record(Outcome::WrongPin);
                 pin_state = fresh_pin_state(app, &serial, outcome).await?;
                 previous_error = Some("pin_incorrect".to_string());
