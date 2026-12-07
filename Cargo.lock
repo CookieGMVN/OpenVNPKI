@@ -3653,6 +3653,8 @@ dependencies = [
  "ovnp-core",
  "ovnp-pkcs11",
  "ovnp-store",
+ "ovnp-xmldsig",
+ "rsa",
  "serde",
  "serde_json",
  "tempfile",

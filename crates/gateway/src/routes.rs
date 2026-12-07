@@ -26,8 +26,11 @@ use crate::events::{ApprovalDecision, ApprovalRequest, GatewayEvent};
 use crate::origin::{self, Gate, RequestOrigin, ShowCounts};
 use crate::server::App;
 
-pub(crate) const PATHS: [&str; 3] = ["/v1/status", "/v1/certificates", "/v1/sign"];
+pub(crate) const PATHS: [&str; 4] = ["/v1/status", "/v1/certificates", "/v1/sign", "/v1/sign/xml"];
 const BODY_LIMIT: usize = 64 * 1024;
+/// Whole documents are larger than digests: an invoice with many lines
+/// easily passes 64 KiB, and base64 adds a third.
+const XML_BODY_LIMIT: usize = 4 * 1024 * 1024;
 const DIGEST_LEN: usize = 32;
 
 /// Approval ids, unique for the life of the process: Pause and Resume build
@@ -44,6 +47,15 @@ pub(crate) fn build(app: App) -> Router {
             origin::gate,
         )
     };
+    let deadline = |limit| {
+        from_fn_with_state(
+            BodyDeadline {
+                app: app.clone(),
+                limit,
+            },
+            body_deadline,
+        )
+    };
     Router::new()
         .route(
             "/v1/status",
@@ -56,7 +68,14 @@ pub(crate) fn build(app: App) -> Router {
         .route(
             "/v1/sign",
             post(sign)
-                .route_layer(from_fn_with_state(app.clone(), body_deadline))
+                .route_layer(deadline(BODY_LIMIT))
+                .route_layer(gate(Action::Sign)),
+        )
+        .route(
+            "/v1/sign/xml",
+            post(sign_xml)
+                .route_layer(DefaultBodyLimit::max(XML_BODY_LIMIT))
+                .route_layer(deadline(XML_BODY_LIMIT))
                 .route_layer(gate(Action::Sign)),
         )
         .layer(from_fn_with_state(app.clone(), origin::preflight))
@@ -68,16 +87,22 @@ pub(crate) fn build(app: App) -> Router {
         .with_state(app)
 }
 
+#[derive(Clone)]
+struct BodyDeadline {
+    app: App,
+    limit: usize,
+}
+
 /// Reads the whole request body within `body_read_timeout`, so a client
 /// that trickles its body cannot hold a connection slot. Answers `408` (no
-/// body) when it is late and `413` when it is over [`BODY_LIMIT`].
+/// body) when it is late and `413` when it is over the route's limit.
 async fn body_deadline(
-    State(app): State<App>,
+    State(BodyDeadline { app, limit }): State<BodyDeadline>,
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
     let (parts, body) = req.into_parts();
-    let read = axum::body::to_bytes(body, BODY_LIMIT);
+    let read = axum::body::to_bytes(body, limit);
     match tokio::time::timeout(app.body_read_timeout, read).await {
         Err(_) => StatusCode::REQUEST_TIMEOUT.into_response(),
         Ok(Err(e)) if is_length_limit(&e) => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
@@ -122,6 +147,8 @@ pub(crate) struct ApiError(StatusCode, &'static str);
 impl ApiError {
     pub(crate) const BAD_REQUEST: Self = Self(StatusCode::BAD_REQUEST, "bad_request");
     pub(crate) const BAD_DIGEST: Self = Self(StatusCode::BAD_REQUEST, "bad_digest");
+    pub(crate) const BAD_DOCUMENT: Self = Self(StatusCode::BAD_REQUEST, "bad_document");
+    pub(crate) const UNKNOWN_PROFILE: Self = Self(StatusCode::BAD_REQUEST, "unknown_profile");
     pub(crate) const ORIGIN_NOT_ALLOWED: Self = Self(StatusCode::FORBIDDEN, "origin_not_allowed");
     pub(crate) const DENIED: Self = Self(StatusCode::FORBIDDEN, "denied");
     /// 403 rather than a non-standard 499: the protocol uses RFC 9110 codes only.
@@ -310,6 +337,20 @@ async fn sign(
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
+    match run_sign(&app, &req, Ok).await {
+        Ok(r) => Json(SignJson::from(r)).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+/// Runs the approval-and-sign flow for `req` under the sign lock. `post`
+/// turns the token's result into the response value; when it fails, the
+/// request fails and that is the outcome logged.
+async fn run_sign<T>(
+    app: &App,
+    req: &SignRequest,
+    post: impl Fn(SignResult) -> Result<T, OvnpError>,
+) -> Result<T, ApiError> {
     // From here on exactly one outcome is logged: by `finish`, or as
     // Cancelled by the guard's drop if the client goes away first.
     let mut outcome = OutcomeGuard {
@@ -320,15 +361,92 @@ async fn sign(
         done: false,
     };
     let _serialized = app.sign_lock.lock().await;
-    let result = sign_flow(&app, &req, &mut outcome).await;
+    let result = sign_flow(app, req, &mut outcome, post).await;
     if !outcome.done {
         // An early `?` (e.g. a failed blocking task) is not a cancellation.
         outcome.finish(Outcome::Error("internal".into()));
     }
-    match result {
-        Ok(r) => Json(SignJson::from(r)).into_response(),
+    result
+}
+
+// ---- POST /v1/sign/xml ----
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct XmlBody {
+    cert_id: String,
+    profile: String,
+    xml: String,
+}
+
+#[derive(Serialize)]
+struct XmlJson {
+    xml: String,
+    certificate: String,
+}
+
+async fn sign_xml(
+    State(app): State<App>,
+    Extension(RequestOrigin(origin)): Extension<RequestOrigin>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let body = match body {
+        Ok(b) => b,
+        Err(r) if r.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+            return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+        }
+        Err(_) => return ApiError::BAD_REQUEST.into_response(),
+    };
+    match sign_xml_flow(&app, &body, origin).await {
+        Ok(r) => Json(r).into_response(),
         Err(e) => e.into_response(),
     }
+}
+
+/// Reads the document, shows what OVNP read in the dialog, signs the
+/// digest of its `SignedInfo` and returns the signed document. Nothing
+/// reaches the user or the token until the document has been read.
+async fn sign_xml_flow(app: &App, body: &[u8], origin: String) -> Result<XmlJson, ApiError> {
+    let b: XmlBody = serde_json::from_slice(body).map_err(|_| ApiError::BAD_REQUEST)?;
+    let bytes = B64.decode(&b.xml).map_err(|_| ApiError::BAD_REQUEST)?;
+    if b.profile != ovnp_xmldsig::einvoice::PROFILE {
+        return Err(ApiError::UNKNOWN_PROFILE);
+    }
+    let xml = String::from_utf8(bytes).map_err(|_| ApiError::BAD_DOCUMENT)?;
+    let cert_id = CertId(b.cert_id);
+    let Some((_, cert)) = find_cert(app, &cert_id).await? else {
+        return Err(ApiError::NO_SUCH_CERTIFICATE);
+    };
+    // The heavy part (parsing and canonicalizing a large document) runs off
+    // the async threads.
+    let prepared = tokio::task::spawn_blocking(move || {
+        ovnp_xmldsig::einvoice::prepare(&xml, &cert, OffsetDateTime::now_utc())
+    })
+    .await
+    .map_err(|_| ApiError::INTERNAL)?
+    .map_err(|_| ApiError::BAD_DOCUMENT)?;
+    let req = SignRequest {
+        origin,
+        cert_id,
+        digest_alg: DigestAlg::Sha256,
+        digest: prepared.digest.to_vec(),
+        document: DocumentMeta {
+            name: prepared.name.clone(),
+            kind: "xml".into(),
+            summary: None,
+            details: Some(prepared.details.clone()),
+        },
+    };
+    run_sign(app, &req, |r| {
+        let xml = prepared.finish(&r.signature).map_err(|_| {
+            OvnpError::Pkcs11("the token's signature did not verify against the certificate".into())
+        })?;
+        Ok(XmlJson {
+            xml: B64.encode(xml),
+            certificate: B64.encode(&r.certificate_der),
+        })
+    })
+    .await
 }
 
 /// Logs the request's single outcome. If dropped unfinished (the HTTP request
@@ -428,12 +546,14 @@ async fn fresh_pin_state(
     }
 }
 
-/// The approval-and-sign sequence. Runs under `sign_lock`.
-async fn sign_flow(
+/// The approval-and-sign sequence. Runs under `sign_lock`. `post` runs on
+/// the token's result before the outcome is logged.
+async fn sign_flow<T>(
     app: &App,
     req: &SignRequest,
     outcome: &mut OutcomeGuard,
-) -> Result<SignResult, ApiError> {
+    post: impl Fn(SignResult) -> Result<T, OvnpError>,
+) -> Result<T, ApiError> {
     let Some((token, cert)) = find_cert(app, &req.cert_id).await? else {
         return Err(outcome.fail(OvnpError::NoSuchCert));
     };
@@ -471,7 +591,7 @@ async fn sign_flow(
         // SilentSigned before signing. A closed channel (no UI) means no
         // silent sign; the dialog path below then ends as cancelled.
         if let Ok(permit) = app.state.events.reserve().await {
-            match sign_with(app, req, pin).await {
+            match sign_with(app, req, pin).await.and_then(&post) {
                 Ok(r) => {
                     permit.send(GatewayEvent::SilentSigned {
                         origin: req.origin.clone(),
@@ -564,6 +684,7 @@ async fn sign_flow(
         };
         match sign_with(app, req, pin.clone()).await {
             Ok(r) => {
+                // The PIN was right whatever `post` says, so it is kept.
                 let mode = *app.state.remember_mode.read().expect("remember lock");
                 let mut policy = app.state.policy.lock().expect("policy lock");
                 // A remembered PIN keeps its original expiry: using it does
@@ -575,8 +696,13 @@ async fn sign_flow(
                     policy.grant_silent(&req.origin, &cert.id);
                 }
                 drop(policy);
-                outcome.finish(Outcome::Signed);
-                return Ok(r);
+                return match post(r) {
+                    Ok(t) => {
+                        outcome.finish(Outcome::Signed);
+                        Ok(t)
+                    }
+                    Err(e) => Err(outcome.fail(e)),
+                };
             }
             Err(OvnpError::PinIncorrect) => {
                 if !typed {

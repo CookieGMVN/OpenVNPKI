@@ -12,6 +12,7 @@ name = "ovnp_gateway"
 ovnp-core = { path = "../core" }
 ovnp-store = { path = "../store" }
 ovnp-pkcs11 = { path = "../pkcs11" }
+ovnp-xmldsig = { path = "../xmldsig" }
 axum.workspace = true
 tokio.workspace = true
 base64.workspace = true
@@ -24,6 +25,7 @@ hyper-util.workspace = true
 http-body-util.workspace = true
 
 [dev-dependencies]
+rsa.workspace = true
 tower.workspace = true
 http-body-util.workspace = true
 tempfile.workspace = true
