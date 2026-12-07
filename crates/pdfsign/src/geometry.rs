@@ -27,6 +27,8 @@ pub struct Placement {
     /// Form `/Matrix`. PDF 12.5.5 transforms the BBox by it and fits the
     /// result to `rect`; the result is `rect` exactly, so nothing is squashed.
     pub matrix: [f32; 6],
+    /// The visible page's width and height as viewed (after `/Rotate`).
+    pub viewed: (f32, f32),
 }
 
 /// Place `b` on a page whose visible area (CropBox, or MediaBox) is
@@ -84,6 +86,7 @@ pub fn place(b: &ViewedBox, visible: [f32; 4], rotate: i64) -> Result<Placement,
         rect,
         bbox: [0.0, 0.0, w, h],
         matrix,
+        viewed: (vw, vh),
     })
 }
 

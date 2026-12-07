@@ -96,6 +96,7 @@ impl Runtime {
         let state = GatewayState {
             // Tests never reach a timestamp server.
             timestamper: Arc::new(ovnp_gateway::UnavailableTimestamper),
+            local_offset: time::UtcOffset::UTC,
             backend: Arc::new(rt.tokens.clone()),
             sites: Arc::clone(&rt.sites),
             ask_unknown: Arc::clone(&rt.ask_unknown),
@@ -262,6 +263,7 @@ pub fn start_runtime(store: &Store, egui_ctx: egui::Context) -> Runtime {
         let (gw_tx, gw_rx) = mpsc::channel(EVENTS_CAPACITY);
         let state = GatewayState {
             timestamper: Arc::new(ovnp_gateway::HttpTimestamper::new(Arc::clone(&tsa_url))),
+            local_offset: crate::app::local_offset(),
             backend: Arc::new(tokens.clone()),
             sites: Arc::clone(&sites),
             ask_unknown: Arc::clone(&ask_unknown),

@@ -62,6 +62,11 @@ pub trait Timestamper: Send + Sync {
         &self,
         req: TsaCall,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, TsaError>> + Send>>;
+
+    /// The host a request carrying `url` would ask, and whether that is the
+    /// built-in default server. For the approval dialog, which must name the
+    /// server without knowing the user's setting.
+    fn target(&self, url: Option<&str>) -> (String, bool);
 }
 
 /// Every request fails; for tests that must not reach any server.
@@ -73,6 +78,10 @@ impl Timestamper for UnavailableTimestamper {
         _req: TsaCall,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, TsaError>> + Send>> {
         Box::pin(async { Err(TsaError::Unreachable) })
+    }
+
+    fn target(&self, _url: Option<&str>) -> (String, bool) {
+        ("unavailable.invalid".to_string(), false)
     }
 }
 
@@ -145,7 +154,6 @@ fn select_url(
 
 /// The host that will be asked, and whether it is the built-in default, for
 /// the approval dialog.
-#[allow(dead_code)] // the PDF route (next task) is its caller
 pub(crate) fn tsa_target(call: &TsaCall, setting: Option<&str>) -> (String, bool) {
     match select_url(call, setting, DEFAULT_TSA) {
         Ok((u, is_default)) => {
@@ -233,6 +241,19 @@ impl Timestamper for HttpTimestamper {
                 other => other.map_err(|f| f.error),
             }
         })
+    }
+
+    fn target(&self, url: Option<&str>) -> (String, bool) {
+        let setting = self
+            .setting
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let call = TsaCall {
+            request_der: Vec::new(),
+            url: url.map(str::to_string),
+        };
+        tsa_target(&call, setting.as_deref())
     }
 }
 
@@ -373,6 +394,18 @@ mod tests {
             request_der: vec![0x30, 0x00],
             url: url.map(str::to_string),
         }
+    }
+
+    #[test]
+    fn http_timestamper_target_follows_its_setting() {
+        let s = stamper(Some("https://set.example/x"));
+        assert_eq!(s.target(None), ("set.example".to_string(), false));
+        assert_eq!(
+            s.target(Some("http://site.example:8080/")),
+            ("site.example".to_string(), false)
+        );
+        let d = stamper(None);
+        assert_eq!(d.target(None), ("tsa.ca.gov.vn".to_string(), true));
     }
 
     fn stamper(setting: Option<&str>) -> HttpTimestamper {

@@ -56,6 +56,9 @@ pub struct Prepared {
     pub attrs: SignedAttrs,
     pub alg: KeyAlg,
     pub warnings: Vec<PdfWarning>,
+    /// Width and height, as viewed, of the page the box was placed on;
+    /// `None` for an invisible signature.
+    pub viewed_size: Option<(f32, f32)>,
     /// The original followed by the update, `/Contents` still zeros.
     out: Vec<u8>,
     original_len: usize,
@@ -353,7 +356,7 @@ fn visible_objects(
     b: &ViewedBox,
     text: &BoxText,
     nums: &mut Numbers,
-) -> Result<([f32; 4], Stream, Numbered), PdfError> {
+) -> Result<(geometry::Placement, Stream, Numbered), PdfError> {
     let visible = inherited(doc, page, b"CropBox")
         .and_then(|o| rect_of(doc, o))
         .or_else(|| inherited(doc, page, b"MediaBox").and_then(|o| rect_of(doc, o)))
@@ -395,7 +398,7 @@ fn visible_objects(
         (file2, Object::Stream(fonts.file2)),
         (to_unicode, Object::Stream(fonts.to_unicode)),
     ];
-    Ok((placement.rect, form, objs))
+    Ok((placement, form, objs))
 }
 
 fn rect_obj(r: [f32; 4]) -> Object {
@@ -457,14 +460,17 @@ pub fn prepare(
     if inspected.signatures > 0 {
         warnings.push(PdfWarning::AlreadySigned(inspected.signatures));
     }
+    let mut viewed_size = None;
     let rect = match &opts.appearance {
         Some(b) => {
-            let (rect, form, fonts) = visible_objects(&doc, page, b, &text, &mut nums)?;
+            let (placed, form, fonts) = visible_objects(&doc, page, b, &text, &mut nums)?;
+            let rect = placed.rect;
             if overlaps_signature(&doc, page, rect) {
                 warnings.push(PdfWarning::BoxOverlapsSignature);
             }
             new_objs.push((form_id, Object::Stream(form)));
             new_objs.extend(fonts);
+            viewed_size = Some(placed.viewed);
             rect
         }
         None => {
@@ -590,6 +596,7 @@ pub fn prepare(
         attrs,
         alg,
         warnings,
+        viewed_size,
         out,
         original_len: pdf.len(),
         gap: (a, b),
@@ -1186,6 +1193,43 @@ OKtsows015YYVFPt3XXNBOzS\n\
             .map(|n| n.as_float().unwrap())
             .collect();
         assert_eq!(rect, want.rect);
+    }
+
+    #[test]
+    fn viewed_size_is_the_page_as_viewed() {
+        let s = rsa_signer();
+        let p = prepare(&testpdf::simple(1), &s.cert, &visible(1), now()).unwrap();
+        let (w, h) = p.viewed_size.unwrap();
+        assert!(w > 300.0 && h > 700.0, "{w} x {h}");
+        let p = prepare(&testpdf::simple(1), &s.cert, &invisible(), now()).unwrap();
+        assert_eq!(p.viewed_size, None);
+        // Rotated 90: width and height swap.
+        let opts = SignOptions {
+            appearance: Some(ViewedBox {
+                page: 1,
+                x: 10.0,
+                y: 10.0,
+                width: 200.0,
+                height: 60.0,
+            }),
+            text: text(),
+        };
+        let r0 = prepare(
+            &testpdf::rotated(0, [0.0, 0.0, 612.0, 792.0]),
+            &s.cert,
+            &opts,
+            now(),
+        )
+        .unwrap();
+        let r90 = prepare(
+            &testpdf::rotated(90, [0.0, 0.0, 612.0, 792.0]),
+            &s.cert,
+            &opts,
+            now(),
+        )
+        .unwrap();
+        assert_eq!(r0.viewed_size, Some((612.0, 792.0)));
+        assert_eq!(r90.viewed_size, Some((792.0, 612.0)));
     }
 
     #[test]

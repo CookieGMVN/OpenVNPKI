@@ -163,6 +163,7 @@ fn harness_with_capacity(backend: FakeBackend, capacity: usize) -> Harness {
     let backend = Arc::new(backend);
     let state = GatewayState {
         timestamper: Arc::new(ovnp_gateway::UnavailableTimestamper),
+        local_offset: time::UtcOffset::UTC,
         backend: backend.clone(),
         sites: Arc::new(RwLock::new(sites)),
         ask_unknown: Arc::new(AtomicBool::new(true)),

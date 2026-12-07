@@ -1,7 +1,7 @@
 //! The `/v1` endpoints and the approval-and-sign flow.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
@@ -14,8 +14,9 @@ use axum::{Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use ovnp_core::{
-    Action, CertId, CertInfo, DigestAlg, DocumentMeta, KeyKind, Outcome, OvnpError, PinState,
-    SignRequest, SignResult, TokenInfo,
+    Action, CertId, CertInfo, DetailLabel, DetailRow, DetailWarning, DigestAlg, DocumentDetails,
+    DocumentKind, DocumentMeta, KeyKind, Outcome, OvnpError, PinState, SignRequest, SignResult,
+    TokenInfo,
 };
 use ovnp_store::RememberPin;
 use serde::{Deserialize, Serialize};
@@ -27,11 +28,21 @@ use crate::events::{ApprovalDecision, ApprovalRequest, GatewayEvent};
 use crate::origin::{self, Gate, RequestOrigin, ShowCounts};
 use crate::server::App;
 
-pub(crate) const PATHS: [&str; 4] = ["/v1/status", "/v1/certificates", "/v1/sign", "/v1/sign/xml"];
+pub(crate) const PATHS: [&str; 5] = [
+    "/v1/status",
+    "/v1/certificates",
+    "/v1/sign",
+    "/v1/sign/xml",
+    "/v1/sign/pdf",
+];
 const BODY_LIMIT: usize = 64 * 1024;
 /// Whole documents are larger than digests: an invoice with many lines
 /// easily passes 64 KiB, and base64 adds a third.
 const XML_BODY_LIMIT: usize = 4 * 1024 * 1024;
+/// A PDF up to 16 MiB decoded travels as base64 inside this.
+const PDF_BODY_LIMIT: usize = 22 * 1024 * 1024;
+/// The largest PDF accepted, decoded.
+const PDF_MAX: usize = 16 * 1024 * 1024;
 const DIGEST_LEN: usize = 32;
 
 /// Approval ids, unique for the life of the process: Pause and Resume build
@@ -77,6 +88,13 @@ pub(crate) fn build(app: App) -> Router {
             post(sign_xml)
                 .route_layer(DefaultBodyLimit::max(XML_BODY_LIMIT))
                 .route_layer(deadline(XML_BODY_LIMIT))
+                .route_layer(gate(Action::Sign)),
+        )
+        .route(
+            "/v1/sign/pdf",
+            post(sign_pdf)
+                .route_layer(DefaultBodyLimit::max(PDF_BODY_LIMIT))
+                .route_layer(deadline(PDF_BODY_LIMIT))
                 .route_layer(gate(Action::Sign)),
         )
         .layer(from_fn_with_state(app.clone(), origin::preflight))
@@ -157,6 +175,8 @@ impl ApiError {
     pub(crate) const NO_SUCH_CERTIFICATE: Self = Self(StatusCode::NOT_FOUND, "no_such_certificate");
     pub(crate) const TOKEN_REMOVED: Self = Self(StatusCode::CONFLICT, "token_removed");
     pub(crate) const PIN_LOCKED: Self = Self(StatusCode::LOCKED, "pin_locked");
+    pub(crate) const TOO_LARGE: Self = Self(StatusCode::PAYLOAD_TOO_LARGE, "too_large");
+    pub(crate) const TIMESTAMP_FAILED: Self = Self(StatusCode::BAD_GATEWAY, "timestamp_failed");
     pub(crate) const INTERNAL: Self = Self(StatusCode::INTERNAL_SERVER_ERROR, "internal");
 }
 
@@ -474,6 +494,324 @@ async fn sign_xml_flow(app: &App, body: &[u8], origin: String) -> Result<XmlJson
         }
     })
     .await
+}
+
+// ---- POST /v1/sign/pdf ----
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PdfBody {
+    cert_id: String,
+    pdf: String,
+    #[serde(default)]
+    file_name: Option<String>,
+    #[serde(default)]
+    appearance: Option<AppearanceBody>,
+    #[serde(default)]
+    timestamp: Option<TimestampOpt>,
+}
+
+#[derive(Deserialize)]
+struct AppearanceBody {
+    page: u32,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+/// `true` (the default), `false`, or `{ "url": … }`.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum TimestampOpt {
+    Flag(bool),
+    Site { url: String },
+}
+
+#[derive(Serialize)]
+struct PdfJson {
+    pdf: String,
+    certificate: String,
+    timestamp: Option<PdfTimestamp>,
+}
+
+#[derive(Serialize)]
+struct PdfTimestamp {
+    time: String,
+    tsa: String,
+}
+
+/// Where a file name stops being worth showing.
+const FILE_NAME_CHARS: usize = 255;
+
+/// The site's text without control characters, cut to `max` characters.
+fn clean_text(s: &str, max: usize) -> String {
+    s.chars().filter(|c| !c.is_control()).take(max).collect()
+}
+
+/// The response for a PDF the library refused.
+fn pdf_error(e: &ovnp_pdfsign::PdfError) -> ApiError {
+    use ovnp_pdfsign::PdfError;
+    match e {
+        // Something about the requested box; the site can retry without it.
+        PdfError::BadBox(_) | PdfError::UnsupportedChar(_) => ApiError::BAD_REQUEST,
+        _ => ApiError::BAD_DOCUMENT,
+    }
+}
+
+/// Which ninth of the viewed page holds the box's centre.
+fn region_key(b: &ovnp_pdfsign::ViewedBox, viewed: (f32, f32)) -> &'static str {
+    const KEYS: [[&str; 3]; 3] = [
+        ["top-left", "top", "top-right"],
+        ["left", "center", "right"],
+        ["bottom-left", "bottom", "bottom-right"],
+    ];
+    let cell = |centre: f32, size: f32| ((centre / (size / 3.0)).floor().max(0.0) as usize).min(2);
+    let col = cell(b.x + b.width / 2.0, viewed.0);
+    let row = cell(b.y + b.height / 2.0, viewed.1);
+    KEYS[row][col]
+}
+
+fn upper_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    bytes.iter().fold(String::new(), |mut s, b| {
+        let _ = write!(s, "{b:02X}");
+        s
+    })
+}
+
+async fn sign_pdf(
+    State(app): State<App>,
+    Extension(RequestOrigin(origin)): Extension<RequestOrigin>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let body = match body {
+        Ok(b) => b,
+        Err(r) if r.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+            return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+        }
+        Err(_) => return ApiError::BAD_REQUEST.into_response(),
+    };
+    match sign_pdf_flow(&app, &body, origin).await {
+        Ok(r) => Json(r).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+/// Reads the PDF, shows what OVNP read in the dialog, signs the digest of the
+/// signed attributes, timestamps the signature if asked, and returns the
+/// signed file. Nothing reaches the user or the token until the PDF has been
+/// read. Never prints the request: `preview` holds the whole file.
+async fn sign_pdf_flow(app: &App, body: &[u8], origin: String) -> Result<PdfJson, ApiError> {
+    let b: PdfBody = serde_json::from_slice(body).map_err(|_| ApiError::BAD_REQUEST)?;
+    let bytes = B64.decode(&b.pdf).map_err(|_| ApiError::BAD_REQUEST)?;
+    if bytes.len() > PDF_MAX {
+        return Err(ApiError::TOO_LARGE);
+    }
+    // The site's choice of timestamp server is checked before anything else.
+    let (stamp, site_url) = match b.timestamp {
+        None | Some(TimestampOpt::Flag(true)) => (true, None),
+        Some(TimestampOpt::Flag(false)) => (false, None),
+        Some(TimestampOpt::Site { url }) => {
+            let url = url.trim().to_string();
+            if !ovnp_store::valid_tsa_url(&url) {
+                return Err(ApiError::BAD_REQUEST);
+            }
+            (true, Some(url))
+        }
+    };
+    let tsa_target = stamp.then(|| app.state.timestamper.target(site_url.as_deref()));
+    let viewed_box = b.appearance.map(|a| ovnp_pdfsign::ViewedBox {
+        page: a.page,
+        x: a.x as f32,
+        y: a.y as f32,
+        width: a.width as f32,
+        height: a.height as f32,
+    });
+    let file_name = b
+        .file_name
+        .map(|n| clean_text(&n, FILE_NAME_CHARS))
+        .filter(|n| !n.is_empty());
+    let cert_id = CertId(b.cert_id);
+    let Some((_, cert)) = find_cert(app, &cert_id).await? else {
+        return Err(ApiError::NO_SUCH_CERTIFICATE);
+    };
+    // The heavy part (parsing, laying out, hashing) runs off the async
+    // threads, a few files at a time.
+    let reading = app
+        .pdf_readers
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|_| ApiError::INTERNAL)?;
+    let now = OffsetDateTime::now_utc().to_offset(app.state.local_offset);
+    let options = ovnp_pdfsign::SignOptions {
+        appearance: viewed_box,
+        text: ovnp_pdfsign::BoxText {
+            signer: cert.subject_cn.clone(),
+            org: cert.organization.clone(),
+            when: now,
+        },
+    };
+    let bytes: Arc<[u8]> = bytes.into();
+    let prepared = {
+        let (bytes, cert_der) = (Arc::clone(&bytes), cert.der.clone());
+        tokio::task::spawn_blocking(move || {
+            let _reading = reading;
+            ovnp_pdfsign::prepare(&bytes, &cert_der, &options, now)
+        })
+    }
+    .await
+    .map_err(|_| ApiError::INTERNAL)?
+    .map_err(|e| pdf_error(&e))?;
+
+    let info = &prepared.inspected;
+    let title = info
+        .title
+        .as_deref()
+        .map(|t| clean_text(t, usize::MAX))
+        .filter(|t| !t.is_empty());
+    let mut rows = Vec::new();
+    if let Some(name) = &file_name {
+        rows.push(DetailRow {
+            label: DetailLabel::FileName,
+            value: name.clone(),
+        });
+    }
+    rows.push(DetailRow {
+        label: DetailLabel::Title,
+        value: title.clone().unwrap_or_else(|| "—".into()),
+    });
+    rows.push(DetailRow {
+        label: DetailLabel::Pages,
+        value: format!("{}|{}", info.pages, info.version),
+    });
+    if let (Some(vb), Some(viewed)) = (&viewed_box, prepared.viewed_size) {
+        rows.push(DetailRow {
+            label: DetailLabel::Appearance,
+            value: format!("{}|{}", vb.page, region_key(vb, viewed)),
+        });
+    }
+    rows.push(match &tsa_target {
+        Some((host, true)) => DetailRow {
+            label: DetailLabel::TimestampDefault,
+            value: host.clone(),
+        },
+        Some((host, false)) => DetailRow {
+            label: DetailLabel::Timestamp,
+            value: host.clone(),
+        },
+        None => DetailRow {
+            label: DetailLabel::Timestamp,
+            value: String::new(),
+        },
+    });
+    rows.push(DetailRow {
+        label: DetailLabel::Sha256,
+        value: upper_hex(&info.sha256),
+    });
+    let warnings = prepared
+        .warnings
+        .iter()
+        .map(|w| match w {
+            ovnp_pdfsign::PdfWarning::AlreadySigned(n) => {
+                DetailWarning::AlreadySigned { count: *n }
+            }
+            ovnp_pdfsign::PdfWarning::BoxOverlapsSignature => DetailWarning::BoxOverlapsSignature,
+        })
+        .collect();
+    let req = SignRequest {
+        origin,
+        cert_id,
+        digest_alg: DigestAlg::Sha256,
+        digest: prepared.attrs.digest.to_vec(),
+        document: DocumentMeta {
+            name: title.or(file_name).unwrap_or_else(|| "PDF".to_string()),
+            kind: "pdf".into(),
+            summary: None,
+            details: Some(DocumentDetails {
+                kind: DocumentKind::Pdf,
+                size_bytes: bytes.len(),
+                rows,
+                warnings,
+            }),
+            preview: Some(bytes),
+        },
+    };
+    let prepared = Arc::new(prepared);
+    let timestamper = Arc::clone(&app.state.timestamper);
+    let stamp_failed = Arc::new(AtomicBool::new(false));
+    let signed = run_sign(app, &req, |r| {
+        let prepared = Arc::clone(&prepared);
+        let timestamper = Arc::clone(&timestamper);
+        let stamp_failed = Arc::clone(&stamp_failed);
+        let site_url = site_url.clone();
+        let tsa_host = tsa_target.as_ref().map(|(h, _)| h.clone());
+        async move {
+            let unverified = || {
+                OvnpError::Pkcs11(
+                    "the token's signature did not verify against the certificate".into(),
+                )
+            };
+            let failed_stamp = |why: String| {
+                stamp_failed.store(true, Ordering::SeqCst);
+                OvnpError::Pkcs11(format!("timestamp failed: {why}"))
+            };
+            let mut token = None;
+            if let Some(host) = tsa_host {
+                let value = prepared
+                    .signature_value_for_tsa(&r.signature)
+                    .map_err(|_| unverified())?;
+                let ts_req = ovnp_cms::ts_request(&value);
+                let resp = timestamper
+                    .stamp(crate::tsa::TsaCall {
+                        request_der: ts_req.der.clone(),
+                        url: site_url,
+                    })
+                    .await
+                    .map_err(|e| failed_stamp(format!("{e:?}")))?;
+                let stamp = ovnp_cms::check_ts_response(&resp, &ts_req, OffsetDateTime::now_utc())
+                    .map_err(|e| failed_stamp(e.to_string()))?;
+                token = Some((stamp, host));
+            }
+            let signature = r.signature.clone();
+            let der = token.as_ref().map(|(t, _)| t.token_der.clone());
+            // The self-check re-reads the whole file, so it runs off the
+            // async threads too.
+            let pdf =
+                tokio::task::spawn_blocking(move || prepared.finish(&signature, der.as_deref()))
+                    .await
+                    .map_err(|_| unverified())?
+                    .map_err(|_| unverified())?;
+            let timestamp = token.map(|(t, host)| PdfTimestamp {
+                time: rfc3339_utc(t.gen_time),
+                tsa: host,
+            });
+            Ok(PdfJson {
+                pdf: B64.encode(pdf),
+                certificate: B64.encode(&r.certificate_der),
+                timestamp,
+            })
+        }
+    })
+    .await;
+    match signed {
+        // `run_sign` reports every post failure as internal; a failed
+        // timestamp is the one the site can tell apart.
+        Err(e) if e.1 == ApiError::INTERNAL.1 && stamp_failed.load(Ordering::SeqCst) => {
+            Err(ApiError::TIMESTAMP_FAILED)
+        }
+        other => other,
+    }
+}
+
+/// `2026-12-07T05:01:02Z`: UTC, whole seconds.
+fn rfc3339_utc(t: OffsetDateTime) -> String {
+    let t = t.to_offset(time::UtcOffset::UTC);
+    t.replace_nanosecond(0)
+        .unwrap_or(t)
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap_or_default()
 }
 
 /// Logs the request's single outcome. If dropped unfinished (the HTTP request

@@ -125,6 +125,7 @@ fn harness(wrong_key: bool) -> Harness {
     });
     let state = GatewayState {
         timestamper: Arc::new(ovnp_gateway::UnavailableTimestamper),
+        local_offset: time::UtcOffset::UTC,
         backend: backend.clone(),
         sites: Arc::new(RwLock::new(sites)),
         ask_unknown: Arc::new(AtomicBool::new(true)),
