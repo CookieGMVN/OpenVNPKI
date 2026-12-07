@@ -83,7 +83,7 @@ Tried OVNP with a token that is not in this table? Please [report it](https://gi
 
 ## Install
 
-There are no installers yet; they come with milestone 3. For now, build from source on macOS with Rust 1.88 or newer:
+Signed releases go on the [Releases page](https://github.com/CookieGMVN/OpenVNPKI/releases): a notarized `.dmg` for Macs with Apple Silicon, and Windows once milestone 3 lands. They are signed by StickUpz LLC; see [Who makes OpenVNPKI](#who-makes-openvnpki) to check a download. Until the first release is out, build from source on macOS with Rust 1.88 or newer:
 
 ```sh
 git clone https://github.com/CookieGMVN/OpenVNPKI.git
@@ -155,6 +155,13 @@ Bug reports, token reports and protocol feedback are very welcome. Please use th
 You may use AI tools for code and commits, but a person must open and handle every issue and pull request. Ones opened by a bot or an AI agent are closed automatically. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 To build, test and run OVNP with a software test token, see [docs/development.md](docs/development.md). The design is in [docs/superpowers/specs/2026-12-07-openvnpki-design.md](docs/superpowers/specs/2026-12-07-openvnpki-design.md).
+
+## Who makes OpenVNPKI
+
+OpenVNPKI is part of [Maby](https://maby.vn)'s open-source projects. Release builds are signed with certificates issued to **StickUpz LLC**. If a download says it is OpenVNPKI but is signed by anyone else, don't run it. To check:
+
+- **macOS:** `codesign -dv --verbose=2 /Applications/OpenVNPKI.app` shows `Authority=Developer ID Application: StickUpz LLC (…)`, and `spctl -a -vv /Applications/OpenVNPKI.app` shows `source=Notarized Developer ID`.
+- **Windows:** in the file's **Properties → Digital Signatures**, the signer is StickUpz LLC.
 
 ## License
 
