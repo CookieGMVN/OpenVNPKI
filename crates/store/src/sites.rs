@@ -36,6 +36,11 @@ pub struct BlockedSite {
     pub document: Option<String>,
 }
 
+/// Most blocked origins kept. A page can mint endless subdomains, so the
+/// list is capped; the entry with the oldest attempt goes first. A dropped
+/// origin is unknown again, never allowed.
+pub const MAX_BLOCKED: usize = 200;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Sites {
@@ -125,11 +130,28 @@ impl Sites {
                 b.last_attempt = at;
                 b.document = document;
             }
-            None => self.blocked.push(BlockedSite {
-                origin: o,
-                last_attempt: at,
-                document,
-            }),
+            None => {
+                self.blocked.push(BlockedSite {
+                    origin: o,
+                    last_attempt: at,
+                    document,
+                });
+                self.trim_blocked();
+            }
+        }
+    }
+
+    /// Drops the oldest blocked entries until at most [`MAX_BLOCKED`] remain.
+    pub fn trim_blocked(&mut self) {
+        while self.blocked.len() > MAX_BLOCKED {
+            let oldest = self
+                .blocked
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, b)| b.last_attempt)
+                .map(|(i, _)| i)
+                .expect("list is not empty");
+            self.blocked.remove(oldest);
         }
     }
 }
@@ -137,6 +159,71 @@ impl Sites {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fill_blocked(sites: &mut Sites, n: usize) -> OffsetDateTime {
+        let t0 = OffsetDateTime::UNIX_EPOCH;
+        for i in 0..n {
+            sites.block(
+                &format!("https://s{i}.example"),
+                None,
+                t0 + time::Duration::seconds(i as i64),
+            );
+        }
+        t0
+    }
+
+    #[test]
+    fn block_drops_oldest_beyond_cap() {
+        let mut sites = Sites::default();
+        let t0 = fill_blocked(&mut sites, MAX_BLOCKED);
+        sites.block(
+            "https://new.example",
+            None,
+            t0 + time::Duration::seconds(1000),
+        );
+        assert_eq!(sites.blocked.len(), MAX_BLOCKED);
+        assert!(
+            !sites
+                .blocked
+                .iter()
+                .any(|b| b.origin == "https://s0.example")
+        );
+        assert!(
+            sites
+                .blocked
+                .iter()
+                .any(|b| b.origin == "https://new.example")
+        );
+    }
+
+    #[test]
+    fn reblocking_existing_origin_does_not_evict() {
+        let mut sites = Sites::default();
+        let t0 = fill_blocked(&mut sites, MAX_BLOCKED);
+        sites.block(
+            "https://s5.example",
+            None,
+            t0 + time::Duration::seconds(1000),
+        );
+        assert_eq!(sites.blocked.len(), MAX_BLOCKED);
+        assert!(
+            sites
+                .blocked
+                .iter()
+                .any(|b| b.origin == "https://s0.example")
+        );
+    }
+
+    #[test]
+    fn eviction_never_allows() {
+        let mut sites = Sites::default();
+        sites.ensure_builtins();
+        let allowed = sites.allowed.clone();
+        let t0 = fill_blocked(&mut sites, MAX_BLOCKED + 5);
+        let _ = t0;
+        assert_eq!(sites.allowed, allowed);
+        assert!(!sites.is_allowed("https://s0.example"));
+    }
 
     #[test]
     fn origin_normalization() {

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 pub use log::RequestLog;
 pub use settings::{Language, RememberPin, Settings, ThemePref};
-pub use sites::{AllowedSite, BlockedSite, SiteKind, Sites, normalize_origin};
+pub use sites::{AllowedSite, BlockedSite, MAX_BLOCKED, SiteKind, Sites, normalize_origin};
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -140,6 +140,7 @@ impl Store {
         let mut sites = load_json::<Sites>(&dir.join("sites.json"))?.unwrap_or_default();
         let before = sites.clone();
         sites.ensure_builtins();
+        sites.trim_blocked();
         let store = Store {
             dir: dir.to_path_buf(),
             settings,
@@ -235,6 +236,39 @@ mod tests {
         s.save_sites(s.sites().clone()).unwrap();
         assert_eq!(mode(&dir), 0o700);
         assert_eq!(mode(&dir.join("sites.json")), 0o600);
+    }
+
+    #[test]
+    fn open_trims_oversized_blocked_list() {
+        let d = tempfile::tempdir().unwrap();
+        let t0 = time::OffsetDateTime::UNIX_EPOCH;
+        let mut sites = Sites::default();
+        for i in 0..250 {
+            sites.blocked.push(sites::BlockedSite {
+                origin: format!("https://s{i}.example"),
+                last_attempt: t0 + time::Duration::seconds(i),
+                document: None,
+            });
+        }
+        fs::write(
+            d.path().join("sites.json"),
+            serde_json::to_vec(&sites).unwrap(),
+        )
+        .unwrap();
+        let s = Store::open(d.path()).unwrap();
+        assert_eq!(s.sites().blocked.len(), sites::MAX_BLOCKED);
+        assert!(
+            !s.sites()
+                .blocked
+                .iter()
+                .any(|b| b.origin == "https://s49.example")
+        );
+        assert!(
+            s.sites()
+                .blocked
+                .iter()
+                .any(|b| b.origin == "https://s50.example")
+        );
     }
 
     #[test]
