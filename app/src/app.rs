@@ -560,6 +560,10 @@ impl OvnpApp {
             .show(ctx, |ui| change_pin::change_pin_modal(ui, state, pin, pal));
         match r.inner {
             Some(ChangePinResult::Submit) => {
+                // Before the token is asked, so no silent signature can try
+                // the old PIN once the new one may be set. Again after the
+                // answer, for a PIN remembered in the meantime.
+                wiring::forget_token(&self.policy, &state.serial);
                 let (tx, rx) = std_mpsc::channel();
                 let changer = Arc::clone(&self.pin_changer);
                 let serial = state.serial.clone();

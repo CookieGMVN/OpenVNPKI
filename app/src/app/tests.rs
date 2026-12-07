@@ -1004,3 +1004,28 @@ fn escape_does_not_close_change_pin_while_the_token_works() {
     f.harness.run_steps(3);
     assert!(f.harness.state().change_pin.is_none());
 }
+
+#[test]
+fn the_remembered_pin_is_forgotten_before_the_token_is_asked() {
+    // A silent signature during the change would otherwise use the old PIN
+    // against a token that may already have the new one, costing a try.
+    let _l = crate::test_locale("en");
+    let mut f = app();
+    remember_s1(&f);
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let wait = Mutex::new(wait);
+    f.harness.state_mut().pin_changer = Arc::new(move |_: &str, _: &str, _: &str| {
+        let _ = wait.lock().unwrap().recv();
+        Ok(())
+    });
+    open_change_pin(&mut f, "1234", "5678");
+    button(&f.harness, &t!("change_pin.change")).click();
+    run_until(&mut f, |app| {
+        app.change_pin.as_ref().is_some_and(|d| d.busy())
+    });
+    assert!(f.policy.lock().unwrap().pin_for("S1").is_none());
+    release.send(()).unwrap();
+    run_until(&mut f, |app| {
+        app.change_pin.as_ref().is_some_and(|d| d.done)
+    });
+}
