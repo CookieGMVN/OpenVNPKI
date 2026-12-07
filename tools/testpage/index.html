@@ -21,6 +21,9 @@
   #result.bad { border-color: #b3261e; }
   #invoice { font: 13px/1.4 ui-monospace, Menlo, Consolas, monospace; }
   #result a { display: inline-block; margin-top: 0.4rem; }
+  .row { display: flex; flex-wrap: wrap; gap: 0.6rem 1rem; margin-top: 0.4rem; align-items: center; }
+  .row label { display: inline-flex; gap: 0.3rem; align-items: center; }
+  .row input[type=number] { width: 5rem; font: inherit; padding: 0.2rem; }
 </style>
 </head>
 <body>
@@ -38,6 +41,21 @@
 <p class="note">Sent whole to <code>POST /v1/sign/xml</code> with profile <code>vn-einvoice</code>. OVNP reads the invoice, shows it, signs it as the seller and returns it signed. The sample is invented.</p>
 <textarea id="invoice" rows="12" spellcheck="false"></textarea>
 <button id="sign-xml" disabled>Sign invoice</button>
+
+<h2>PDF</h2>
+<p class="note">Sent whole to <code>POST /v1/sign/pdf</code>. OVNP reads the file, shows what it found, signs it (PAdES) and returns it signed. Choose a file of your own; nothing is uploaded anywhere but to OVNP.</p>
+<input type="file" id="pdf" accept="application/pdf,.pdf">
+<div class="row">
+  <label><input type="checkbox" id="pdf-visible" checked> Visible box</label>
+  <label>Page <input type="number" id="pdf-page" value="1" min="1" step="1"></label>
+  <label>x <input type="number" id="pdf-x" value="60" step="1"></label>
+  <label>y <input type="number" id="pdf-y" value="60" step="1"></label>
+  <label>Width <input type="number" id="pdf-width" value="200" min="120" step="1"></label>
+  <label>Height <input type="number" id="pdf-height" value="70" min="36" step="1"></label>
+</div>
+<p class="note">Points (1/72 inch) from the top-left of the page as viewed. At least 120 × 36.</p>
+<div class="row"><label><input type="checkbox" id="pdf-timestamp" checked> Timestamp</label></div>
+<button id="sign-pdf" disabled>Sign PDF</button>
 
 <div id="result" hidden></div>
 
@@ -124,7 +142,36 @@ function toB64(buf) {
 }
 const fromB64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
+// The object URL of the download link now on the page, if any.
+let downloadUrl = null;
+function revokeDownload() {
+  if (downloadUrl) URL.revokeObjectURL(downloadUrl);
+  downloadUrl = null;
+}
+
+// A download link for `blob`. The URL is revoked a moment after the click,
+// or when the result is replaced.
+function offerDownload(blob, name, text) {
+  revokeDownload();
+  downloadUrl = URL.createObjectURL(blob);
+  const url = downloadUrl;
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  link.textContent = text;
+  link.addEventListener("click", () => {
+    setTimeout(() => {
+      if (downloadUrl === url) revokeDownload();
+      else URL.revokeObjectURL(url);
+      link.removeAttribute("href");
+      link.textContent = `${name} downloaded`;
+    }, 10000);
+  });
+  $("result").append("\n", link);
+}
+
 function show(text, cls) {
+  revokeDownload();
   const el = $("result");
   el.hidden = false;
   el.className = cls || "";
@@ -172,6 +219,7 @@ async function loadCerts() {
   });
   $("sign").disabled = certs.length === 0;
   $("sign-xml").disabled = certs.length === 0;
+  $("sign-pdf").disabled = certs.length === 0;
 }
 
 // The helper signs the SHA-256 digest we sent. WebCrypto hashes the data
@@ -246,15 +294,54 @@ async function signXml() {
     show(`Signed (HTTP ${r.status}). OVNP verified the signature before returning it.\n` +
          `Certificate: ${cert.subjectCn}, ${cert.key}\n` +
          `SignatureValue: ${value}...`, "ok");
-    const link = document.createElement("a");
-    link.href = URL.createObjectURL(new Blob([signed], { type: "application/xml" }));
-    link.download = "invoice-signed.xml";
-    link.textContent = "Download the signed invoice";
-    $("result").append("\n", link);
+    offerDownload(new Blob([signed], { type: "application/xml" }), "invoice-signed.xml", "Download the signed invoice");
   } catch (e) {
     show(`Request failed: ${e.message}`, "bad");
   } finally {
     $("sign-xml").disabled = false;
+  }
+}
+
+// The helper reads the file, shows the user what it found, and checks its
+// own result before returning it, so this page does not verify again.
+async function signPdf() {
+  const cert = certs[Number(document.querySelector("input[name=cert]:checked").value)];
+  const file = $("pdf").files[0];
+  if (!file) {
+    show("Choose a PDF first.", "bad");
+    return;
+  }
+  const request = { certId: cert.id, fileName: file.name, timestamp: $("pdf-timestamp").checked };
+  if ($("pdf-visible").checked) {
+    request.appearance = {};
+    for (const key of ["page", "x", "y", "width", "height"]) {
+      request.appearance[key] = Number($(`pdf-${key}`).value);
+    }
+  }
+  $("sign-pdf").disabled = true;
+  show("Waiting for approval in the OVNP window...");
+  try {
+    request.pdf = toB64(await file.arrayBuffer());
+    const r = await api("/v1/sign/pdf", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(request),
+    });
+    if (!r.ok) {
+      show(`Error: ${errorCode(r)} (HTTP ${r.status})`, "bad");
+      return;
+    }
+    const stamp = r.body.timestamp
+      ? `Timestamp: ${r.body.timestamp.time} from ${r.body.timestamp.tsa}`
+      : "No timestamp";
+    show(`Signed (HTTP ${r.status}). OVNP verified the signature before returning it.\n` +
+         `Certificate: ${cert.subjectCn}, ${cert.key}\n${stamp}`, "ok");
+    const name = file.name.replace(/\.pdf$/i, "") + "-signed.pdf";
+    offerDownload(new Blob([fromB64(r.body.pdf)], { type: "application/pdf" }), name, "Download the signed PDF");
+  } catch (e) {
+    show(`Request failed: ${e.message}`, "bad");
+  } finally {
+    $("sign-pdf").disabled = false;
   }
 }
 
@@ -269,6 +356,7 @@ async function main() {
     $("status").textContent = `Helper found at ${base}`;
     $("sign").addEventListener("click", sign);
     $("sign-xml").addEventListener("click", signXml);
+    $("sign-pdf").addEventListener("click", signPdf);
     await loadCerts();
   } catch (e) {
     show(`Could not talk to the helper: ${e.message}`, "bad");

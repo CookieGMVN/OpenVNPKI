@@ -12,6 +12,7 @@ export type OvnpErrorCode =
   | "no_such_certificate"
   | "token_removed"
   | "pin_locked"
+  | "timestamp_failed"
   | "internal"
   | "not_found"
   | "blocked"
@@ -107,6 +108,31 @@ export interface XmlSignResult {
   certificate: Uint8Array;
 }
 
+/** A visible signature box, in PDF points from the top-left corner of the
+ * page as viewed (after /Rotate). At least 120 × 36, inside the page. */
+export interface PdfAppearance {
+  /** 1-based. */
+  page: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** `true` (default): the site's server if given, else the user's, else the
+ * Government CA's. `false`: no timestamp (PAdES B-B). `{ url }`: this server
+ * first. */
+export type PdfTimestamp = boolean | { url: string };
+
+export interface PdfSignResult {
+  /** The signed file: the original bytes followed by an incremental update. */
+  pdf: Uint8Array;
+  /** DER X.509 signing certificate. */
+  certificate: Uint8Array;
+  /** The trusted time and the host that answered; `null` when `timestamp` was `false`. */
+  timestamp: { time: Date; tsa: string } | null;
+}
+
 export type Data = string | ArrayBuffer | ArrayBufferView | Blob;
 
 export interface OvnpClient {
@@ -135,6 +161,18 @@ export interface OvnpClient {
     xml: string | Uint8Array;
     signal?: AbortSignal;
   }): Promise<XmlSignResult>;
+  /** Sends a whole PDF (up to 16 MiB); OVNP shows what it read and returns it
+   * signed (PAdES B-B, or B-T with a timestamp). */
+  signPdf(request: {
+    certId: string;
+    pdf: Blob | ArrayBuffer | Uint8Array;
+    /** Shown in the approval dialog as named by the site. At most 255 characters. */
+    fileName?: string;
+    /** Without it the signature is invisible. */
+    appearance?: PdfAppearance;
+    timestamp?: PdfTimestamp;
+    signal?: AbortSignal;
+  }): Promise<PdfSignResult>;
 }
 
 /** One sentence for the page to show the user about `error`. */

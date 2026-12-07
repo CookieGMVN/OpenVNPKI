@@ -69,6 +69,16 @@ Trang tự kiểm tra chữ ký và hiện "Signature valid" hoặc mã lỗi.
 
 Trang còn có mục "E-invoice (XML)", điền sẵn một hóa đơn mẫu do dự án tự tạo. Nút "Sign invoice" gửi cả hóa đơn đến `POST /v1/sign/xml`. Cửa sổ OVNP hiển thị số hóa đơn, người mua và tổng tiền mà OVNP đọc được từ hóa đơn. Với chứng thư RSA của SoftHSM, mã số thuế người bán khớp; với chứng thư EC, OVNP sẽ cảnh báo là không khớp. Sau khi bạn duyệt, trang cho tải về hóa đơn đã ký.
 
+## Kiểm tra chữ ký PDF bằng một trình xác minh khác
+
+OVNP tự xác minh mọi chữ ký PDF trước khi trả về. Để kiểm tra một tệp PDF đã ký bằng các công cụ độc lập, hãy chạy `scripts/verify-pdf.sh` kèm đường dẫn của tệp. Tập lệnh này dùng pyHanko (trong một virtualenv riêng) để xác thực chữ ký, dấu thời gian và bản cập nhật gia tăng, đồng thời chạy `openssl cms -verify` trên `ByteRange` của tệp:
+
+```sh
+scripts/verify-pdf.sh path/to/signed.pdf
+```
+
+Mục PDF của trang kiểm thử ký một tệp do bạn chọn và cho tải kết quả về. Hãy dùng tài liệu tự tạo, đừng dùng tài liệu thật.
+
 ## Kiểm tra chữ ký XML bằng một trình xác minh khác
 
 OVNP tự xác minh mọi chữ ký XML trước khi trả về. Để kiểm tra kết quả bằng một bản triển khai độc lập là signxml (lxml và libxml2):

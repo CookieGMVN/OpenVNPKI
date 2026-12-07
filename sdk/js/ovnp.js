@@ -196,6 +196,36 @@ class OvnpClient {
     );
   }
 
+  /** `POST /v1/sign/pdf`: sends the whole file (a Blob, an ArrayBuffer or a
+   * Uint8Array, up to 16 MiB); OVNP shows the user what it read, signs it
+   * (PAdES, with a timestamp unless `timestamp` is `false`) and returns it
+   * signed. `appearance` places a visible box, in points from the top-left
+   * of the page as viewed. The original bytes are unchanged: OVNP appends
+   * an incremental update. */
+  async signPdf({ certId, pdf, fileName, appearance, timestamp, signal }) {
+    if (typeof pdf === "string") throw new TypeError("Expected a Blob, an ArrayBuffer or a Uint8Array.");
+    const bytes = await toBytes(pdf);
+    const body = { certId, pdf: toBase64(bytes) };
+    if (fileName !== undefined) body.fileName = fileName;
+    if (appearance !== undefined) body.appearance = appearance;
+    if (timestamp !== undefined) body.timestamp = timestamp;
+    return this._call("POST", "/v1/sign/pdf", body, signal, (r) => {
+      let stamp = null;
+      if (r.timestamp != null) {
+        const time = new Date(r.timestamp.time);
+        if (Number.isNaN(time.getTime()) || typeof r.timestamp.tsa !== "string") {
+          throw new TypeError("bad timestamp");
+        }
+        stamp = { time, tsa: r.timestamp.tsa };
+      }
+      return {
+        pdf: fromBase64(r.pdf),
+        certificate: fromBase64(r.certificate),
+        timestamp: stamp,
+      };
+    });
+  }
+
   /** One request. `read` turns a successful answer into the result; if it
    * throws, the answer was not what the protocol says (`bad_response`). */
   async _call(method, path, body, signal, read = (r) => r) {
@@ -260,7 +290,9 @@ const HELP = {
     pin_locked: "The token's PIN is locked. Ask your certificate authority to unlock it.",
     bad_document: "OVNP could not read this document, so it was not signed.",
     unknown_profile: "This version of OVNP cannot sign this kind of document. Update OVNP.",
-    too_large: "The document is too large for OVNP.",
+    timestamp_failed:
+      "The timestamp server did not answer. Try again, or ask the site to sign without a timestamp.",
+    too_large: "The document is too large for OVNP. A PDF can be up to 16 MiB.",
     other: "OVNP could not complete the request.",
   },
   vi: {
@@ -278,7 +310,9 @@ const HELP = {
     pin_locked: "Mã PIN của token đã bị khóa. Hãy liên hệ tổ chức cung cấp chứng thư số để mở khóa.",
     bad_document: "OVNP không đọc được tài liệu này nên đã không ký.",
     unknown_profile: "Phiên bản OVNP này chưa ký được loại tài liệu này. Hãy cập nhật OVNP.",
-    too_large: "Tài liệu quá lớn so với giới hạn của OVNP.",
+    timestamp_failed:
+      "Máy chủ dấu thời gian không trả lời. Hãy thử lại, hoặc đề nghị trang web ký không kèm dấu thời gian.",
+    too_large: "Tài liệu quá lớn so với giới hạn của OVNP. Tệp PDF tối đa 16 MiB.",
     other: "OVNP không thực hiện được yêu cầu.",
   },
 };

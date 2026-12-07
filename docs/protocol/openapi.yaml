@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: OVNP Local Signing Protocol
   version: "1.0.0-draft"
-  summary: Loopback HTTP API for listing certificates and signing SHA-256 digests or XML documents with a PKCS#11 token after user approval.
+  summary: Loopback HTTP API for listing certificates and signing SHA-256 digests, XML documents or PDF files with a PKCS#11 token after user approval.
   description: |
     Machine-readable form of docs/protocol/ovnp-local-signing-protocol-v1.md.
     The prose document is normative; where they differ, the prose wins.
@@ -198,6 +198,80 @@ paths:
       responses:
         "204": { $ref: "#/components/responses/Preflight" }
         "403": { description: Origin blocked, or unknown while the helper is set to refuse. }
+  /v1/sign/pdf:
+    parameters:
+      - $ref: "#/components/parameters/Origin"
+    post:
+      operationId: signPdf
+      summary: Ask the user to approve one signature on a whole PDF, read by the helper.
+      description: |
+        The client sends the file itself. The helper reads it, shows the user what it read,
+        signs it as PAdES B-B (B-T with a timestamp), checks its own result and returns the
+        signed file as an incremental update (protocol Section 6.5). Checks run in this
+        order before anything is shown: JSON, base64, `fileName`, `appearance` and
+        `timestamp.url` (`bad_request`), certificate (`no_such_certificate`), file and box
+        (`bad_document` or `bad_request`). The timestamp is requested after the token has
+        signed; if it cannot be obtained, nothing is returned (`timestamp_failed`).
+        At most 2 PDF requests are handled at once; others wait before their body is read.
+        Clients should not time out in less than 5 minutes. The file may be up to 16 MiB
+        decoded; request bodies over 22 MiB get 413.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PdfSignRequest" }
+      responses:
+        "200":
+          description: Signed.
+          headers:
+            Access-Control-Allow-Origin: { $ref: "#/components/headers/AccessControlAllowOrigin" }
+            Vary: { $ref: "#/components/headers/Vary" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PdfSignResult" }
+        "400":
+          description: "`bad_request` (including a box that is too small or outside the page, an unacceptable `timestamp.url` or `fileName`, or a signer's name the box's font cannot show) or `bad_document`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: "`origin_not_allowed`, `denied` or `cancelled`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: "`no_such_certificate`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: "`token_removed`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413":
+          description: The PDF is over 16 MiB decoded, or the request body is over 22 MiB. No body is defined.
+        "423":
+          description: "`pin_locked`. Refused without attempting a login."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          $ref: "#/components/responses/Internal"
+          description: Also returned, with no file, when the helper's check of its own result fails.
+        "502":
+          description: "`timestamp_failed`. The timestamp server was unreachable, refused, timed out, answered with something that does not check out, or was at a non-public address. The signature made on the token is discarded and no file is returned."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+    options:
+      operationId: preflightSignPdf
+      summary: CORS preflight.
+      parameters:
+        - $ref: "#/components/parameters/AccessControlRequestPrivateNetwork"
+      responses:
+        "204": { $ref: "#/components/responses/Preflight" }
+        "403": { description: Origin blocked, or unknown while the helper is set to refuse. }
 components:
   parameters:
     Origin:
@@ -324,6 +398,54 @@ components:
         certificate:
           $ref: "#/components/schemas/Base64"
           description: DER X.509 signing certificate.
+    PdfSignRequest:
+      type: object
+      required: [certId, pdf]
+      properties:
+        certId: { type: string }
+        pdf:
+          $ref: "#/components/schemas/Base64"
+          description: The PDF file, at most 16 MiB decoded.
+        fileName:
+          type: string
+          description: Shown to the user as named by the site; not put into the PDF. At most 255 characters after control characters are removed, with no default-ignorable or bidirectional-override characters.
+        appearance:
+          $ref: "#/components/schemas/PdfAppearance"
+        timestamp:
+          description: "`true` (default): the server from the user's settings, else the Government CA's. `false`: no timestamp. An object names a server, which comes first."
+          oneOf:
+            - type: boolean
+            - type: object
+              required: [url]
+              properties:
+                url: { type: string, description: "An `http` or `https` URL with a host and no user information. Its host must resolve only to public addresses." }
+    PdfAppearance:
+      type: object
+      description: A visible signature box, in PDF points from the top-left corner of the visible page as viewed (CropBox, after /Rotate). At least 120 by 36 points and inside the page.
+      required: [page, x, y, width, height]
+      properties:
+        page: { type: integer, minimum: 1 }
+        x: { type: number }
+        y: { type: number }
+        width: { type: number, minimum: 120 }
+        height: { type: number, minimum: 36 }
+    PdfSignResult:
+      type: object
+      required: [pdf, certificate, timestamp]
+      properties:
+        pdf:
+          $ref: "#/components/schemas/Base64"
+          description: The signed file, the original bytes followed by an incremental update.
+        certificate:
+          $ref: "#/components/schemas/Base64"
+          description: DER X.509 signing certificate.
+        timestamp:
+          type: [object, "null"]
+          description: "`null` when the request said `timestamp: false`."
+          required: [time, tsa]
+          properties:
+            time: { type: string, pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$", description: The time in the timestamp token. }
+            tsa: { type: string, description: The host of the server that actually answered. }
     Error:
       type: object
       required: [error]
@@ -331,4 +453,4 @@ components:
         error:
           type: string
           description: Error code. Clients must treat unknown codes as failures.
-          examples: [bad_request, bad_digest, unknown_profile, bad_document, origin_not_allowed, denied, cancelled, no_such_certificate, token_removed, pin_locked, internal]
+          examples: [bad_request, bad_digest, unknown_profile, bad_document, origin_not_allowed, denied, cancelled, no_such_certificate, token_removed, pin_locked, timestamp_failed, internal]

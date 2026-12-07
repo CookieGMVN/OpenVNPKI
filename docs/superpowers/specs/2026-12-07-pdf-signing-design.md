@@ -211,7 +211,7 @@ It is sent with HTTP POST, `Content-Type: application/timestamp-query`. The time
 
 OVNP does not check the TSA's chain of trust. Verifiers do that, and the dialog names the TSA.
 
-**What the user sees:** the timestamp request goes out after the token has signed, so the PIN has already been typed. If it fails, the dialog's status line says that the timestamp could not be obtained and nothing was signed. The site gets `timestamp_failed`.
+**What the user sees:** the timestamp request goes out after the token has signed, so the PIN has already been typed. If it fails, the dialog has already closed, so the app shows a failure message saying that the timestamp could not be obtained and nothing was signed. The site gets `timestamp_failed`.
 
 **Settings:** a "Timestamp server" field on the Settings page. Empty means the Government CA (the default). A non-empty value must be an http(s) URL; it is checked when saved, and the address filter applies when it is used. It is stored in the existing settings file.
 

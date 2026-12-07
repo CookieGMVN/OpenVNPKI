@@ -18,7 +18,7 @@ The protocol is not tied to OVNP. Any signing helper, from any vendor, may imple
 
 ## Status of this document
 
-This is a draft. Version 1 describes what the OVNP reference implementation does in milestone 1, plus format-aware XML signing ([Section 6.4](#64-post-v1signxml)), added in milestone 2 as an extension under [Section 10](#10-versioning-and-extensions). Changes are discussed in the repository's issue tracker. Breaking changes will go to a new major version (`/v2`); version 1 will stay as written once it leaves draft.
+This is a draft. Version 1 describes what the OVNP reference implementation does in milestone 1, plus format-aware XML signing ([Section 6.4](#64-post-v1signxml)) and PDF signing ([Section 6.5](#65-post-v1signpdf)), added in milestone 2 as extensions under [Section 10](#10-versioning-and-extensions). PDF signing is a minor revision: a new endpoint and a new error code, `timestamp_failed`. Changes are discussed in the repository's issue tracker. Breaking changes will go to a new major version (`/v2`); version 1 will stay as written once it leaves draft.
 
 ## Copyright and license
 
@@ -349,9 +349,94 @@ Unlike `/v1/sign`, the client sends the document, not a digest, and no descripti
    - already uses the `Id` values `seller` or `SigningTime` (as `Id`, `ID`, `id` or `xml:id`);
    - has an `xml:` attribute on `HDon`, `DSCKS` or `NBan`. Implementations of Canonical XML 1.0 disagree on how such attributes are inherited, so a signature under them might not verify everywhere.
 
+### 6.5 `POST /v1/sign/pdf`
+
+Asks the user to approve a signature on a whole PDF file, which the helper reads itself. Requires an allowed origin. The file MUST NOT exceed 16 MiB once decoded, and the request body MUST NOT exceed 22 MiB. Larger bodies get `413 Content Too Large` [RFC9110].
+
+As with `/v1/sign/xml`, the client sends the document, not a digest. The helper reads the PDF, shows the user what it read, signs it, obtains a timestamp, checks its own result and returns the signed file. The site controls nothing the dialog or the visible box shows, apart from the file name, which the dialog marks as named by the site.
+
+**Request:**
+
+```json
+{
+  "certId": "A1B2C3D4E5:01",
+  "pdf": "JVBERi0xLjcK...",
+  "fileName": "hop-dong-12.pdf",
+  "appearance": { "page": 1, "x": 360, "y": 730, "width": 200, "height": 70 },
+  "timestamp": true
+}
+```
+
+| Member | Type | Required | Meaning |
+|---|---|---|---|
+| `certId` | string | yes | An `id` from `/v1/certificates`. |
+| `pdf` | string | yes | Base64 of the file, at most 16 MiB decoded. |
+| `fileName` | string | no | The file's name, shown to the user as named by the site. At most 255 characters after control characters are removed, and without invisible or bidirectional-override characters (default-ignorable code points). It is not put into the PDF. |
+| `appearance` | object | no | A visible signature box. Without it the signature is invisible. |
+| `timestamp` | boolean or object | no | `true` (the default): a timestamp from the server chosen as below. `false`: no timestamp. `{ "url": "http://…" }` or `{ "url": "https://…" }`: this timestamp server first. |
+
+`appearance` has these members, all numbers except where noted:
+
+| Member | Meaning |
+|---|---|
+| `page` | The page, counted from 1. |
+| `x`, `y` | The box's top-left corner, in PDF points (1/72 inch), measured **as the page is viewed**: the origin is the top-left corner of the visible page (the CropBox, or the MediaBox when there is no CropBox), after `/Rotate` is applied, with x to the right and y down. A site that draws the page with pdf.js at scale 1 can pass the coordinates of its own overlay unchanged. |
+| `width`, `height` | The box's size in points, as viewed. At least 120 × 36. |
+
+The box MUST lie inside the visible page. The helper converts it to the page's own coordinate system, taking the CropBox origin and `/Rotate` (0, 90, 180 or 270) into account; the text always reads upright as the page is viewed. The helper chooses the box's text and layout: the signer's name (`Ký bởi: …`), the organization when the certificate has one (`Tổ chức: …`), and the signing time on the helper's clock with its UTC offset (`Ngày ký: dd/MM/yyyy HH:mm`), inside a thin border. The site cannot change them.
+
+**Response `200`:**
+
+```json
+{
+  "pdf": "JVBERi0xLjcK...",
+  "certificate": "MIIE...",
+  "timestamp": { "time": "2026-12-07T05:01:02Z", "tsa": "tsa.ca.gov.vn" }
+}
+```
+
+| Member | Type | Meaning |
+|---|---|---|
+| `pdf` | string | Base64 of the signed file. |
+| `certificate` | string | The signing certificate, base64 DER. |
+| `timestamp` | object or null | `null` when the request said `timestamp: false`. Otherwise `time` is the time in the timestamp token, `YYYY-MM-DDTHH:MM:SSZ`, and `tsa` is the host of the server that actually answered. |
+
+**Signature format.** PAdES baseline [PADES]: B-B, or B-T when timestamped. The signature is a CMS SignedData [RFC5652] with `SubFilter` `ETSI.CAdES.detached`, over a SHA-256 digest of the file's `ByteRange`, signed with RSA PKCS#1 v1.5 or ECDSA P-256 (as ECDSA, a DER `ECDSA-Sig-Value`, not `r ‖ s`). It is added as an incremental update: the original bytes are unchanged and followed by the new objects, so signatures already in the file stay valid. The helper only adds objects and replaces the catalog, the page that gets the box and its `/Annots`, as PDF allows for adding a signature. Only the signer's certificate is embedded.
+
+**Timestamps.** The helper sends an RFC 3161 request [RFC3161] after the token has signed, so the user has already typed the PIN. It uses the first of these that exists:
+
+1. the `url` in the request;
+2. the timestamp server the user has set in the helper's settings;
+3. the default, `http://tsa.ca.gov.vn`, then `http://ca.gov.vn/tsa` if the default fails to connect (name lookup, refusal, or no connection within 5 seconds). The fallback is not tried for any other failure.
+
+Only one of these is used for a request; the fallback applies to the default alone. For every server:
+
+- the URL MUST be `http` or `https`, with a host and no user information;
+- the host is resolved once, and every address MUST be a public one (no loopback, private, link-local, shared-address, multicast, unspecified or documentation address, including IPv4-mapped IPv6); the connection goes to the address that was checked;
+- no proxy is used, and redirects are not followed;
+- one attempt takes at most 15 seconds, and the answer MUST NOT exceed 64 KiB.
+
+The helper checks the answer: the status is granted, the nonce and the message imprint match, the token's signature verifies with the certificate it carries, that certificate has the time-stamping extended key usage, and the token's time is within 10 minutes of the helper's clock. It does not check the timestamp server's chain of trust; verifiers do, and the approval dialog names the server. If no timestamp can be obtained, the helper discards the signature made on the token, returns `502 timestamp_failed` and no file. A client that can do without a timestamp MAY retry with `timestamp: false`.
+
+**Concurrency.** The helper handles at most 2 PDF requests at a time. Others wait for a slot before their body is read.
+
+**Processing order.** As for the other signing endpoints, nothing reaches the approval dialog or the token until the request is checked: the JSON shape, base64, `fileName`, `appearance` and `timestamp.url` (`bad_request`); the certificate (`no_such_certificate`); then the file and the box (`bad_document`, or `bad_request` for the box). The helper answers `400 bad_request` when the box is smaller than 120 × 36 points or not inside the visible page, when `timestamp.url` is not an `http` or `https` URL with a host and no user information, when `fileName` is too long or has invisible characters, and when the signer's name has a character that the box's font cannot show (the site can retry without `appearance`).
+
+The helper MUST answer `400 bad_document`, before showing anything, when the file:
+
+- does not start with `%PDF-1.` or `%PDF-2.`, cannot be read, or has a broken cross-reference chain;
+- is encrypted;
+- has an XFA form;
+- is certified with a DocMDP signature that permits no change or only form filling (`/P 1` or `/P 2`), because the signature the helper adds would be a forbidden change; `/P 3` is accepted;
+- has more than 2,000 pages or 500,000 objects.
+
+**What the user sees.** The approval dialog shows the file name (as named by the site), the title, the number of pages, the size, the PDF version, where the box goes (in words), the timestamp server (marked as the default when it is) or that there is no timestamp, and a shortened SHA-256 of the file. On macOS it has a button to open the exact file in Preview. It warns when the file already has signatures, which stay valid, or when the box covers one. If the timestamp fails after the user has approved, the user is told that nothing was signed.
+
+**Self-check.** Before it returns the file, the helper MUST re-read it, check that the `ByteRange` covers the whole file except the signature's `/Contents`, recompute the digest, verify the signature against the certificate and, when timestamped, verify the timestamp token. If that fails, it returns `500 internal` and no file.
+
 ## 7. Signature formats
 
-This section applies to `POST /v1/sign`; signatures made by `POST /v1/sign/xml` are described in [Section 6.4.1](#641-profile-vn-einvoice). The helper signs the digest it receives. It does not hash again.
+This section applies to `POST /v1/sign`; signatures made by `POST /v1/sign/xml` are described in [Section 6.4.1](#641-profile-vn-einvoice), and those made by `POST /v1/sign/pdf` in [Section 6.5](#65-post-v1signpdf). The helper signs the digest it receives. It does not hash again.
 
 | `key` | Algorithm | `signature` contents |
 |---|---|---|
@@ -370,17 +455,18 @@ Every error response listed below, except `413`, has the body:
 
 | HTTP status | `error` | When |
 |---|---|---|
-| 400 Bad Request | `bad_request` | The body is not valid JSON or a required member is missing or has the wrong type. |
+| 400 Bad Request | `bad_request` | The body is not valid JSON or a required member is missing or has the wrong type. For `/v1/sign/pdf` also a box that is too small or outside the page, a `timestamp.url` that is not acceptable, a `fileName` that is too long or has invisible characters, or a signer's name the box's font cannot show ([Section 6.5](#65-post-v1signpdf)). |
 | 400 Bad Request | `bad_digest` | `digestAlg` is not `SHA-256`, or `digest` is not valid base64 or does not decode to exactly 32 bytes. |
 | 400 Bad Request | `unknown_profile` | `/v1/sign/xml`: the helper does not support the requested `profile`. |
-| 400 Bad Request | `bad_document` | `/v1/sign/xml`: the document cannot be signed under the profile ([Section 6.4.1](#641-profile-vn-einvoice)). |
+| 400 Bad Request | `bad_document` | `/v1/sign/xml`: the document cannot be signed under the profile ([Section 6.4.1](#641-profile-vn-einvoice)). `/v1/sign/pdf`: the file cannot be read or signed ([Section 6.5](#65-post-v1signpdf)). |
 | 403 Forbidden | `origin_not_allowed` | See [Section 4.1](#41-origin-check). |
 | 403 Forbidden | `denied` | The user refused the signature. |
 | 403 Forbidden | `cancelled` | The request was abandoned before the user decided, for example because the helper is closing. |
 | 404 Not Found | `no_such_certificate` | `certId` does not match a certificate on a present token. |
 | 409 Conflict | `token_removed` | The token was unplugged between listing and signing, or during the approval. |
-| 413 Content Too Large | (no body defined) | The request body exceeds 64 KiB (`/v1/sign`) or 4 MiB (`/v1/sign/xml`). |
+| 413 Content Too Large | (no body defined) | The request body exceeds 64 KiB (`/v1/sign`), 4 MiB (`/v1/sign/xml`) or 22 MiB (`/v1/sign/pdf`), or the PDF exceeds 16 MiB decoded. |
 | 423 Locked [RFC4918] | `pin_locked` | The token's user PIN is locked. The helper MUST refuse without attempting a login, so no try is used. |
+| 502 Bad Gateway | `timestamp_failed` | `/v1/sign/pdf`: no timestamp could be obtained. The timestamp server was unreachable, refused, timed out, answered with something that does not check out, or was at a non-public address. Nothing is returned; the signature made on the token is discarded. |
 | 500 Internal Server Error | `internal` | Any other failure. The helper MUST NOT include a PIN or other secret in any response. |
 
 Responses to paths or methods that this specification does not define, such as `404 Not Found` for an unknown path or `405 Method Not Allowed`, are not defined by this specification and MAY have no body.
@@ -431,8 +517,9 @@ Clients MUST treat any `error` value they do not recognize as a failure. Helpers
 - **Origin checks and DNS rebinding.** Because the helper accepts requests only from allowed origins ([Section 4](#4-origins-consent-and-cors)), a page that rebinds its own host name to `127.0.0.1` still sends its own origin and is refused. Helpers MUST NOT trust the `Host` header or the request path in place of the `Origin` check. As a second layer, helpers SHOULD reject any request whose `Host` header is not `127.0.0.1:<port>` or `localhost:<port>` with `403 origin_not_allowed`.
 - **The `Origin` header is not authentication.** Browsers set `Origin` and pages cannot forge it, but any local program can. The origin check protects the user from websites, not from programs on the same computer. On a computer shared by several OS accounts, every account shares the loopback interface, so a program in another account can impersonate an allowed origin. For requests that need an approval this gains nothing, because the user still sees the dialog. A silent grant ([Section 9.3](#93-silent-grant)), however, could be used by such a program while it lasts. The notification would still appear. Helpers SHOULD offer silent grants only where this risk is acceptable. Checking which OS user owns the connecting process, and local HTTPS with pairing, are planned to close this gap.
 - **Port squatting.** Any local program, including one run by another OS account on a shared computer, can listen on `127.0.0.1:52080` before the helper starts and answer as if it were the helper. Clients try that port first ([Section 3.2](#32-ports-and-discovery)), so they would talk to the impostor. It would learn which sites the user signs on and the document descriptions and digests they send, and it could return false results. Version 1 gives clients no way to authenticate the helper, and clients and users need to be aware of this. Local HTTPS with pairing is planned to close this gap ([Appendix B](#appendix-b-planned-for-later-versions)).
-- **What you see is what you sign.** The helper sees only a digest and the description supplied by the client. A malicious but allowed origin could describe one document and send the digest of another. This is why a site should be allowed only if the user trusts it, and why built-in allowed origins should be few. With format-aware signing ([Section 6.4](#64-post-v1signxml)) the helper reads the document itself and shows what it says, which closes this gap for the document types it supports. Clients SHOULD use it where a profile exists.
+- **What you see is what you sign.** The helper sees only a digest and the description supplied by the client. A malicious but allowed origin could describe one document and send the digest of another. This is why a site should be allowed only if the user trusts it, and why built-in allowed origins should be few. With format-aware signing ([Section 6.4](#64-post-v1signxml)) the helper reads the document itself and shows what it says, which closes this gap for the document types it supports. Clients SHOULD use it where a profile exists, and `POST /v1/sign/pdf` for PDF files.
 - **Reading documents.** A helper that reads documents MUST NOT process DTDs or expand entities. It SHOULD refuse documents whose shown values could be read in more than one way, such as repeated elements, decoys elsewhere in the signed part, values split by comments, or invisible characters ([Section 6.4.1](#641-profile-vn-einvoice)), because another program could display such a document differently from the helper. It SHOULD bound the depth, width and size of what it reads, since documents arrive from websites.
+- **Timestamp servers.** A site can name the timestamp server, so the helper would otherwise make requests to addresses the site chooses. It refuses any server that resolves to a non-public address, connects to the address it checked, follows no redirect, uses no proxy, and bounds the time and the size of the answer ([Section 6.5](#65-post-v1signpdf)).
 - **Who wrote the description.** A site using `POST /v1/sign` can word its description to look like a document the helper read. The approval dialog SHOULD say which it shows: details the helper read from the document, or a description written by the site that the helper cannot check.
 - **Exactly 32 bytes.** Rejecting digests of any other length stops a client from using the RSA path to sign arbitrary `DigestInfo` structures or other data.
 - **Loopback only.** Listening on other interfaces would expose the token to the local network. Helpers MUST NOT do so, even as an option.
@@ -470,6 +557,9 @@ This document has no IANA actions.
 - [C14N] W3C, "Canonical XML Version 1.0", https://www.w3.org/TR/2001/REC-xml-c14n-20010315.
 - [RFC4514] Zeilenga, K., "Lightweight Directory Access Protocol (LDAP): String Representation of Distinguished Names", RFC 4514.
 - [RFC6931] Eastlake 3rd, D., "Additional XML Security Uniform Resource Identifiers (URIs)", RFC 6931.
+- [RFC3161] Adams, C., et al., "Internet X.509 Public Key Infrastructure Time-Stamp Protocol (TSP)", RFC 3161.
+- [RFC5652] Housley, R., "Cryptographic Message Syntax (CMS)", RFC 5652.
+- [PADES] ETSI, "PAdES digital signatures", ETSI EN 319 142-1.
 
 ### Informative
 
@@ -527,7 +617,8 @@ These items are not part of version 1. They are listed so that implementers can 
 
 - Local HTTPS on loopback, for browsers that do not treat `http://127.0.0.1` as trustworthy.
 - Pairing for desktop programs that cannot send an `Origin` header.
-- Format-aware signing for more document types: XML-DSig for tax filings, and PAdES for PDF. E-invoices are covered by [Section 6.4](#64-post-v1signxml).
-- Timestamps (RFC 3161) for format-aware signing. A request may name the TSA to use. Otherwise the helper uses the TSA the user configured, or its own default. A request that requires a timestamp fails if none can be obtained. With version 1, a client that needs a timestamp obtains it itself, over the returned `signature`.
+- Format-aware signing for more document types, such as XML-DSig for tax filings. E-invoices are covered by [Section 6.4](#64-post-v1signxml) and PDF by [Section 6.5](#65-post-v1signpdf).
+- PAdES B-LT and B-LTA for PDF: embedded revocation data and document timestamps.
+- Timestamps (RFC 3161) for `POST /v1/sign/xml`. PDF signing ([Section 6.5](#65-post-v1signpdf)) already obtains a timestamp itself, from the server named in the request, the one the user configured, or the helper's default, and fails with `timestamp_failed` if none can be had. XML signing does not yet; a client that needs a timestamp there obtains it itself.
 - Hash algorithms other than SHA-256, and key types other than RSA and P-256, if Vietnamese CAs require them.
 - Compatibility adapters that let OVNP answer existing vendor plugin protocols. These sit beside this protocol, not inside it.

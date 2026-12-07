@@ -188,6 +188,143 @@ test("signXml sends the document and returns it signed", async () => {
   assert.deepEqual(r.certificate, new Uint8Array([1, 2, 3]));
 });
 
+const PDF = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37, 0x0a, 0xff, 0x00, 0x80]);
+
+/** A fake helper whose `/v1/sign/pdf` records the body and returns the file with a marker. */
+function pdfHelper(timestamp = { time: "2026-12-07T05:01:02Z", tsa: "tsa.ca.gov.vn" }) {
+  const sent = [];
+  const h = helper(52080, {
+    "POST /v1/sign/pdf": (body) => {
+      sent.push(body);
+      const doc = Buffer.from(body.pdf, "base64");
+      return json(200, {
+        pdf: b64(Buffer.concat([doc, Buffer.from("%signed")])),
+        certificate: "AQID",
+        timestamp,
+      });
+    },
+  });
+  return { ...h, sent };
+}
+
+test("signPdf posts base64 and decodes the result", async () => {
+  const h = pdfHelper();
+  const appearance = { page: 1, x: 360, y: 730, width: 200, height: 70 };
+  const r = await (await connect({ fetch: h.fetch })).signPdf({
+    certId: "c",
+    pdf: PDF,
+    fileName: "hop-dong-12.pdf",
+    appearance,
+  });
+  assert.equal(h.sent[0].certId, "c");
+  assert.equal(h.sent[0].fileName, "hop-dong-12.pdf");
+  assert.deepEqual(h.sent[0].appearance, appearance);
+  assert.equal(h.sent[0].pdf, b64(PDF));
+  assert.ok(r.pdf instanceof Uint8Array);
+  assert.deepEqual(r.pdf, new Uint8Array([...PDF, ...Buffer.from("%signed")]));
+  assert.deepEqual(r.certificate, new Uint8Array([1, 2, 3]));
+  const call = h.calls.find((c) => c.url.endsWith("/v1/sign/pdf"));
+  assert.equal(call.init.targetAddressSpace, "loopback");
+});
+
+test("signPdf accepts Blob, ArrayBuffer and Uint8Array", async () => {
+  for (const pdf of [new Blob([PDF]), PDF.slice().buffer, PDF]) {
+    const h = pdfHelper();
+    await (await connect({ fetch: h.fetch })).signPdf({ certId: "c", pdf });
+    assert.equal(h.sent[0].pdf, b64(PDF));
+  }
+});
+
+test("signPdf leaves out what the caller did not give", async () => {
+  const h = pdfHelper();
+  await (await connect({ fetch: h.fetch })).signPdf({ certId: "c", pdf: PDF });
+  assert.deepEqual(Object.keys(h.sent[0]).sort(), ["certId", "pdf"]);
+});
+
+test("signPdf timestamp time is a Date", async () => {
+  const h = pdfHelper();
+  const r = await (await connect({ fetch: h.fetch })).signPdf({ certId: "c", pdf: PDF });
+  assert.ok(r.timestamp.time instanceof Date);
+  assert.equal(r.timestamp.time.toISOString(), "2026-12-07T05:01:02.000Z");
+  assert.equal(r.timestamp.tsa, "tsa.ca.gov.vn");
+});
+
+test("signPdf with timestamp false sends false and returns null", async () => {
+  const h = pdfHelper(null);
+  const r = await (await connect({ fetch: h.fetch })).signPdf({ certId: "c", pdf: PDF, timestamp: false });
+  assert.equal(h.sent[0].timestamp, false);
+  assert.equal(r.timestamp, null);
+});
+
+test("signPdf sends a timestamp server as given", async () => {
+  const h = pdfHelper();
+  await (await connect({ fetch: h.fetch })).signPdf({
+    certId: "c",
+    pdf: PDF,
+    timestamp: { url: "https://tsa.example.vn/ts" },
+  });
+  assert.deepEqual(h.sent[0].timestamp, { url: "https://tsa.example.vn/ts" });
+});
+
+test("signPdf encodes a large file without overflowing the stack", async () => {
+  const big = new Uint8Array(3 * 1024 * 1024 + 7);
+  for (let i = 0; i < big.length; i++) big[i] = (i * 31 + 7) & 0xff;
+  const h = pdfHelper();
+  const r = await (await connect({ fetch: h.fetch })).signPdf({ certId: "c", pdf: big });
+  assert.equal(h.sent[0].pdf, Buffer.from(big).toString("base64"));
+  assert.equal(r.pdf.length, big.length + 7);
+  assert.deepEqual(r.pdf.subarray(0, 100), big.subarray(0, 100));
+});
+
+test("signPdf rejects a timestamp_failed answer with its code and status", async () => {
+  const h = helper(52080, { "POST /v1/sign/pdf": () => json(502, { error: "timestamp_failed" }) });
+  await assert.rejects((await connect({ fetch: h.fetch })).signPdf({ certId: "c", pdf: PDF }), {
+    code: "timestamp_failed",
+    status: 502,
+  });
+});
+
+test("signPdf passes the abort signal on", async () => {
+  const h = pdfHelper();
+  const controller = new AbortController();
+  await (await connect({ fetch: h.fetch })).signPdf({ certId: "c", pdf: PDF, signal: controller.signal });
+  const call = h.calls.find((c) => c.url.endsWith("/v1/sign/pdf"));
+  assert.equal(call.init.signal, controller.signal);
+});
+
+test("signPdf refuses something that is not bytes without calling the helper", async () => {
+  const h = pdfHelper();
+  const ovnp = await connect({ fetch: h.fetch });
+  const before = h.calls.length;
+  await assert.rejects(ovnp.signPdf({ certId: "c", pdf: 42 }), TypeError);
+  assert.equal(h.calls.length, before);
+});
+
+test("an answer to signPdf that is not what the protocol says is bad_response", async () => {
+  const h = helper(52080, { "POST /v1/sign/pdf": () => json(200, { pdf: 5, certificate: "", timestamp: null }) });
+  await assert.rejects((await connect({ fetch: h.fetch })).signPdf({ certId: "c", pdf: PDF }), {
+    code: "bad_response",
+  });
+});
+
+test("helpText timestamp_failed en/vi", () => {
+  const e = new OvnpError("timestamp_failed", 502, "x");
+  assert.equal(
+    helpText(e),
+    "The timestamp server did not answer. Try again, or ask the site to sign without a timestamp.",
+  );
+  assert.equal(
+    helpText(e, "vi"),
+    "Máy chủ dấu thời gian không trả lời. Hãy thử lại, hoặc đề nghị trang web ký không kèm dấu thời gian.",
+  );
+});
+
+test("helpText too_large mentions the PDF limit", () => {
+  const e = new OvnpError("too_large", 413, "x");
+  assert.match(helpText(e), /16 MiB/);
+  assert.match(helpText(e, "vi"), /16 MiB/);
+});
+
 test("sign calls wait for the user: no timeout, but the page can cancel", async () => {
   const h = helper(52080, {
     "POST /v1/sign": () => json(200, { signature: "", certificate: "", publicKey: "" }),

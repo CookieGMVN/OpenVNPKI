@@ -65,8 +65,9 @@ sequenceDiagram
 
 - Finds plugged-in tokens through its built-in OpenSC (which also reads MATBAO-CA's "Castle" tokens), through vendor drivers installed in known locations, or through any PKCS#11 library you add in Settings.
 - Shows each certificate: holder, tax code (MST) or ID number, issuer, validity and PIN state. You can export it.
-- Serves the [OVNP Local Signing Protocol](docs/protocol/ovnp-local-signing-protocol-v1.md) on `127.0.0.1:52080`: `GET /v1/status`, `GET /v1/certificates`, `POST /v1/sign` (RSA, or ECDSA P-256, over a SHA-256 digest) and `POST /v1/sign/xml`.
+- Serves the [OVNP Local Signing Protocol](docs/protocol/ovnp-local-signing-protocol-v1.md) on `127.0.0.1:52080`: `GET /v1/status`, `GET /v1/certificates`, `POST /v1/sign` (RSA, or ECDSA P-256, over a SHA-256 digest) `POST /v1/sign/xml` and `POST /v1/sign/pdf`.
 - Signs e-invoices in the Tax Department's XML format as the seller. The website sends the whole invoice; OVNP reads it, shows the invoice number, buyer and total in the approval dialog, warns when the seller's tax code is not the certificate's, and returns the invoice signed. This is new and has not yet been checked against a real Tax Department invoice.
+- Signs PDF files as PAdES (B-B, or B-T with a timestamp from the Government CA's TSA), with an optional visible box. The website sends the whole file; OVNP reads it, shows the name, title, pages and a SHA-256 in the approval dialog, and returns it signed as an incremental update, so earlier signatures stay valid. It checks its own result before returning it. Encrypted, XFA and certified (DocMDP) files are refused.
 - Runs from the menu bar, in Vietnamese or English, with light and dark themes. It can open when you log in; that is off until you turn it on.
 
 ## Tokens
@@ -123,7 +124,7 @@ For e-invoices, send the invoice itself to `POST /v1/sign/xml` with `profile: "v
 
 ## Roadmap
 
-- **Milestone 2:** XML signing for e-invoices (done; to be checked against real invoices) and tax filings, PDF signing, timestamps from the Government CA's TSA, a local HTTPS certificate (for Safari), a JS SDK, and Change PIN (done).
+- **Milestone 2:** XML signing for e-invoices (done; to be checked against real invoices) and tax filings, PDF signing with timestamps from the Government CA's TSA (done; to be checked against the real TSA), a local HTTPS certificate (for Safari), a JS SDK, and Change PIN (done).
 - **Milestone 3:** Windows and Linux, installers, code signing and auto-update.
 - **Later:** adapters for the local protocols of existing CA plugins, so that sites built for those plugins work with OVNP unchanged.
 

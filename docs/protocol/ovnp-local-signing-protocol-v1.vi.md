@@ -18,7 +18,7 @@ Giao thức này không gắn với OVNP. Phần mềm hỗ trợ ký của bấ
 
 ## Tình trạng của tài liệu
 
-Đây là bản dự thảo. Phiên bản 1 mô tả những gì bản triển khai tham chiếu OVNP thực hiện ở giai đoạn 1 (milestone 1), cùng với tính năng ký XML có nhận biết định dạng ([Mục 6.4](#64-post-v1signxml)), được bổ sung ở giai đoạn 2 dưới dạng phần mở rộng theo [Mục 10](#10-quản-lý-phiên-bản-và-phần-mở-rộng). Các thay đổi được thảo luận trên trình theo dõi issue của kho mã. Những thay đổi phá vỡ tương thích sẽ được đưa vào một phiên bản chính mới (`/v2`); phiên bản 1 sẽ được giữ nguyên như đã viết sau khi không còn là dự thảo.
+Đây là bản dự thảo. Phiên bản 1 mô tả những gì bản triển khai tham chiếu OVNP thực hiện ở giai đoạn 1 (milestone 1), cùng với tính năng ký XML có nhận biết định dạng ([Mục 6.4](#64-post-v1signxml)) và ký PDF ([Mục 6.5](#65-post-v1signpdf)), được bổ sung ở giai đoạn 2 dưới dạng phần mở rộng theo [Mục 10](#10-quản-lý-phiên-bản-và-phần-mở-rộng). Ký PDF là một bản sửa đổi nhỏ: thêm một điểm cuối và một mã lỗi mới, `timestamp_failed`. Các thay đổi được thảo luận trên trình theo dõi issue của kho mã. Những thay đổi phá vỡ tương thích sẽ được đưa vào một phiên bản chính mới (`/v2`); phiên bản 1 sẽ được giữ nguyên như đã viết sau khi không còn là dự thảo.
 
 ## Bản quyền và giấy phép
 
@@ -359,9 +359,94 @@ Khác với `/v1/sign`, máy khách gửi chính tài liệu chứ không gửi 
    - đã dùng các giá trị `Id` là `seller` hoặc `SigningTime` (dưới dạng `Id`, `ID`, `id` hay `xml:id`);
    - có thuộc tính `xml:` trên `HDon`, `DSCKS` hoặc `NBan`. Các bản triển khai Canonical XML 1.0 xử lý việc kế thừa những thuộc tính này khác nhau, nên chữ ký nằm dưới chúng có thể không xác minh được ở mọi nơi.
 
+### 6.5 `POST /v1/sign/pdf`
+
+Yêu cầu người dùng phê duyệt một chữ ký số trên toàn bộ một tệp PDF, do chính phần mềm hỗ trợ ký đọc. Cần có nguồn gốc được phép. Tệp KHÔNG ĐƯỢC vượt quá 16 MiB sau khi giải mã, và thân yêu cầu KHÔNG ĐƯỢC vượt quá 22 MiB. Thân lớn hơn sẽ nhận `413 Content Too Large` [RFC9110].
+
+Giống `/v1/sign/xml`, máy khách gửi chính tài liệu chứ không gửi giá trị băm. Phần mềm hỗ trợ ký đọc tệp PDF, cho người dùng thấy những gì nó đọc được, ký, lấy dấu thời gian, tự kiểm tra kết quả rồi trả về tệp đã ký. Trang web không quyết định được gì mà hộp thoại hay khung chữ ký hiển thị, trừ tên tệp, mà hộp thoại ghi rõ là do trang web đặt.
+
+**Yêu cầu:**
+
+```json
+{
+  "certId": "A1B2C3D4E5:01",
+  "pdf": "JVBERi0xLjcK...",
+  "fileName": "hop-dong-12.pdf",
+  "appearance": { "page": 1, "x": 360, "y": 730, "width": 200, "height": 70 },
+  "timestamp": true
+}
+```
+
+| Trường | Kiểu | Bắt buộc | Ý nghĩa |
+|---|---|---|---|
+| `certId` | string | có | Một giá trị `id` lấy từ `/v1/certificates`. |
+| `pdf` | string | có | Base64 của tệp, tối đa 16 MiB sau khi giải mã. |
+| `fileName` | string | không | Tên tệp, hiển thị cho người dùng là do trang web đặt. Tối đa 255 ký tự sau khi bỏ các ký tự điều khiển, và không chứa ký tự vô hình hay ký tự ghi đè chiều văn bản (các điểm mã bị bỏ qua mặc định, default-ignorable). Tên này không được đưa vào tệp PDF. |
+| `appearance` | object | không | Khung chữ ký hiển thị. Không có thì chữ ký không hiển thị trên trang. |
+| `timestamp` | boolean hoặc object | không | `true` (mặc định): lấy dấu thời gian từ máy chủ được chọn theo quy tắc bên dưới. `false`: không có dấu thời gian. `{ "url": "http://…" }` hoặc `{ "url": "https://…" }`: dùng máy chủ dấu thời gian này trước. |
+
+`appearance` có các trường sau, đều là số trừ khi ghi khác:
+
+| Trường | Ý nghĩa |
+|---|---|
+| `page` | Trang, đếm từ 1. |
+| `x`, `y` | Góc trên bên trái của khung, tính bằng point của PDF (1/72 inch), đo **theo trang như khi xem**: gốc tọa độ là góc trên bên trái của trang nhìn thấy (CropBox, hoặc MediaBox nếu không có CropBox), sau khi áp dụng `/Rotate`, x sang phải và y xuống dưới. Trang web vẽ trang bằng pdf.js ở tỉ lệ 1 có thể dùng nguyên tọa độ của lớp phủ của mình. |
+| `width`, `height` | Kích thước khung tính bằng point, theo trang như khi xem. Tối thiểu 120 × 36. |
+
+Khung PHẢI nằm trong trang nhìn thấy. Phần mềm hỗ trợ ký chuyển khung sang hệ tọa độ riêng của trang, có tính đến gốc của CropBox và `/Rotate` (0, 90, 180 hoặc 270); chữ luôn đọc xuôi khi xem trang. Nội dung và bố cục của khung do phần mềm hỗ trợ ký quyết định: tên người ký (`Ký bởi: …`), tổ chức nếu chứng thư số có (`Tổ chức: …`), và thời điểm ký theo đồng hồ của phần mềm kèm chênh lệch múi giờ UTC (`Ngày ký: dd/MM/yyyy HH:mm`), trong một đường viền mảnh. Trang web không thay đổi được các nội dung này.
+
+**Phản hồi `200`:**
+
+```json
+{
+  "pdf": "JVBERi0xLjcK...",
+  "certificate": "MIIE...",
+  "timestamp": { "time": "2026-12-07T05:01:02Z", "tsa": "tsa.ca.gov.vn" }
+}
+```
+
+| Trường | Kiểu | Ý nghĩa |
+|---|---|---|
+| `pdf` | string | Base64 của tệp đã ký. |
+| `certificate` | string | Chứng thư số dùng để ký, dạng DER mã hóa base64. |
+| `timestamp` | object hoặc null | `null` khi yêu cầu có `timestamp: false`. Ngược lại, `time` là thời điểm ghi trong dấu thời gian, dạng `YYYY-MM-DDTHH:MM:SSZ`, và `tsa` là tên máy chủ đã thực sự trả lời. |
+
+**Định dạng chữ ký.** PAdES mức cơ bản [PADES]: B-B, hoặc B-T khi có dấu thời gian. Chữ ký là CMS SignedData [RFC5652] với `SubFilter` là `ETSI.CAdES.detached`, trên giá trị băm SHA-256 của `ByteRange` của tệp, ký bằng RSA PKCS#1 v1.5 hoặc ECDSA P-256 (với ECDSA là `ECDSA-Sig-Value` dạng DER, không phải `r ‖ s`). Chữ ký được thêm vào dưới dạng cập nhật gia tăng: các byte gốc không đổi và được nối thêm các đối tượng mới, nên những chữ ký đã có trong tệp vẫn còn hiệu lực. Phần mềm hỗ trợ ký chỉ thêm đối tượng và thay thế catalog, trang được đặt khung và `/Annots` của trang đó, đúng như PDF cho phép khi thêm chữ ký. Chỉ chứng thư số của người ký được nhúng vào.
+
+**Dấu thời gian.** Phần mềm hỗ trợ ký gửi yêu cầu RFC 3161 [RFC3161] sau khi token đã ký, nghĩa là người dùng đã nhập PIN rồi. Phần mềm dùng mục đầu tiên có trong danh sách sau:
+
+1. `url` trong yêu cầu;
+2. máy chủ dấu thời gian mà người dùng đặt trong phần cài đặt của phần mềm;
+3. mặc định, `http://tsa.ca.gov.vn`, rồi `http://ca.gov.vn/tsa` nếu máy chủ mặc định không kết nối được (không phân giải được tên, bị từ chối, hoặc không kết nối được trong 5 giây). Máy chủ dự phòng không được thử với bất kỳ lỗi nào khác.
+
+Mỗi yêu cầu chỉ dùng một trong các mục trên; cơ chế dự phòng chỉ áp dụng cho máy chủ mặc định. Với mọi máy chủ:
+
+- URL PHẢI là `http` hoặc `https`, có tên máy chủ và không chứa thông tin người dùng;
+- tên máy chủ được phân giải một lần, và mọi địa chỉ PHẢI là địa chỉ công khai (không phải loopback, riêng tư, link-local, địa chỉ dùng chung, multicast, chưa xác định hoặc địa chỉ dùng cho tài liệu, kể cả IPv6 ánh xạ từ IPv4); kết nối đi tới đúng địa chỉ đã kiểm tra;
+- không dùng proxy, và không đi theo chuyển hướng;
+- mỗi lần thử tối đa 15 giây, và phản hồi KHÔNG ĐƯỢC vượt quá 64 KiB.
+
+Phần mềm hỗ trợ ký kiểm tra phản hồi: trạng thái là được cấp, nonce và dấu vân tay thông điệp (message imprint) khớp, chữ ký của dấu thời gian xác minh được bằng chứng thư số mà nó mang theo, chứng thư số đó có mục đích sử dụng khóa mở rộng là đóng dấu thời gian, và thời điểm trong dấu thời gian lệch không quá 10 phút so với đồng hồ của phần mềm. Phần mềm không kiểm tra chuỗi tin cậy của máy chủ dấu thời gian; việc đó do bên xác minh làm, và hộp thoại phê duyệt nêu tên máy chủ. Nếu không lấy được dấu thời gian, phần mềm hủy chữ ký đã tạo trên token, trả về `502 timestamp_failed` và không trả tệp nào. Máy khách có thể bỏ qua dấu thời gian CÓ THỂ thử lại với `timestamp: false`.
+
+**Xử lý đồng thời.** Phần mềm hỗ trợ ký xử lý tối đa 2 yêu cầu PDF cùng lúc. Các yêu cầu khác chờ có chỗ trước khi thân của chúng được đọc.
+
+**Thứ tự xử lý.** Như các điểm cuối ký khác, không có gì đến được hộp thoại phê duyệt hay token cho đến khi yêu cầu được kiểm tra: cấu trúc JSON, base64, `fileName`, `appearance` và `timestamp.url` (`bad_request`); chứng thư số (`no_such_certificate`); rồi tệp và khung chữ ký (`bad_document`, hoặc `bad_request` với khung). Phần mềm trả `400 bad_request` khi khung nhỏ hơn 120 × 36 point hoặc không nằm trong trang nhìn thấy, khi `timestamp.url` không phải URL `http` hoặc `https` có tên máy chủ và không chứa thông tin người dùng, khi `fileName` quá dài hoặc có ký tự vô hình, và khi tên người ký có ký tự mà phông chữ của khung không hiển thị được (trang web có thể thử lại mà không có `appearance`).
+
+Phần mềm hỗ trợ ký PHẢI trả `400 bad_document`, trước khi hiển thị bất cứ điều gì, khi tệp:
+
+- không bắt đầu bằng `%PDF-1.` hoặc `%PDF-2.`, không đọc được, hoặc có chuỗi bảng tham chiếu chéo (cross-reference) bị hỏng;
+- bị mã hóa;
+- có biểu mẫu XFA;
+- đã được chứng nhận bằng chữ ký DocMDP không cho phép thay đổi hoặc chỉ cho điền biểu mẫu (`/P 1` hoặc `/P 2`), vì chữ ký mà phần mềm thêm vào sẽ là một thay đổi bị cấm; `/P 3` được chấp nhận;
+- có hơn 2.000 trang hoặc 500.000 đối tượng.
+
+**Người dùng thấy gì.** Hộp thoại phê duyệt hiển thị tên tệp (do trang web đặt), tiêu đề, số trang, dung lượng, phiên bản PDF, vị trí đặt khung (bằng lời), máy chủ dấu thời gian (ghi là mặc định khi đúng như vậy) hoặc việc không có dấu thời gian, và giá trị SHA-256 rút gọn của tệp. Trên macOS có nút mở đúng tệp đó bằng Preview. Hộp thoại cảnh báo khi tệp đã có chữ ký, những chữ ký này vẫn còn hiệu lực, hoặc khi khung đè lên một chữ ký. Nếu dấu thời gian thất bại sau khi người dùng đã phê duyệt, người dùng được báo rằng chưa có gì được ký.
+
+**Tự kiểm tra.** Trước khi trả tệp, phần mềm hỗ trợ ký PHẢI đọc lại tệp, kiểm tra `ByteRange` bao phủ toàn bộ tệp trừ `/Contents` của chữ ký, tính lại giá trị băm, xác minh chữ ký với chứng thư số và, khi có dấu thời gian, xác minh dấu thời gian. Nếu không đạt, phần mềm trả `500 internal` và không trả tệp.
+
 ## 7. Định dạng chữ ký số
 
-Mục này áp dụng cho `POST /v1/sign`; chữ ký do `POST /v1/sign/xml` tạo ra được mô tả tại [Mục 6.4.1](#641-cấu-hình-vn-einvoice). Phần mềm hỗ trợ ký ký trực tiếp giá trị băm nhận được. Phần mềm không băm lại.
+Mục này áp dụng cho `POST /v1/sign`; chữ ký do `POST /v1/sign/xml` tạo ra được mô tả tại [Mục 6.4.1](#641-cấu-hình-vn-einvoice), và chữ ký do `POST /v1/sign/pdf` tạo ra tại [Mục 6.5](#65-post-v1signpdf). Phần mềm hỗ trợ ký ký trực tiếp giá trị băm nhận được. Phần mềm không băm lại.
 
 | `key` | Thuật toán | Nội dung `signature` |
 |---|---|---|
@@ -380,17 +465,18 @@ Mọi phản hồi lỗi được liệt kê dưới đây, trừ `413`, đều 
 
 | Mã trạng thái HTTP | `error` | Khi nào |
 |---|---|---|
-| 400 Bad Request | `bad_request` | Thân không phải JSON hợp lệ, hoặc thiếu một trường bắt buộc, hoặc một trường có kiểu sai. |
+| 400 Bad Request | `bad_request` | Thân không phải JSON hợp lệ, hoặc thiếu một trường bắt buộc, hoặc một trường có kiểu sai. Với `/v1/sign/pdf` còn gồm: khung quá nhỏ hoặc nằm ngoài trang, `timestamp.url` không chấp nhận được, `fileName` quá dài hoặc có ký tự vô hình, hoặc tên người ký có ký tự mà phông chữ của khung không hiển thị được ([Mục 6.5](#65-post-v1signpdf)). |
 | 400 Bad Request | `bad_digest` | `digestAlg` không phải `SHA-256`, hoặc `digest` không phải base64 hợp lệ hoặc không giải mã ra đúng 32 byte. |
 | 400 Bad Request | `unknown_profile` | `/v1/sign/xml`: phần mềm hỗ trợ ký không hỗ trợ cấu hình `profile` được yêu cầu. |
-| 400 Bad Request | `bad_document` | `/v1/sign/xml`: không thể ký tài liệu theo cấu hình đó ([Mục 6.4.1](#641-cấu-hình-vn-einvoice)). |
+| 400 Bad Request | `bad_document` | `/v1/sign/xml`: không thể ký tài liệu theo cấu hình đó ([Mục 6.4.1](#641-cấu-hình-vn-einvoice)). `/v1/sign/pdf`: không thể đọc hoặc ký tệp ([Mục 6.5](#65-post-v1signpdf)). |
 | 403 Forbidden | `origin_not_allowed` | Xem [Mục 4.1](#41-kiểm-tra-nguồn-gốc). |
 | 403 Forbidden | `denied` | Người dùng từ chối ký. |
 | 403 Forbidden | `cancelled` | Yêu cầu bị bỏ dở trước khi người dùng quyết định, ví dụ vì phần mềm hỗ trợ ký đang đóng. |
 | 404 Not Found | `no_such_certificate` | `certId` không khớp với chứng thư số nào trên các token đang có mặt. |
 | 409 Conflict | `token_removed` | Token bị rút ra trong khoảng giữa lúc liệt kê và lúc ký, hoặc trong quá trình phê duyệt. |
-| 413 Content Too Large | (không định nghĩa thân) | Thân yêu cầu vượt quá 64 KiB (`/v1/sign`) hoặc 4 MiB (`/v1/sign/xml`). |
+| 413 Content Too Large | (không định nghĩa thân) | Thân yêu cầu vượt quá 64 KiB (`/v1/sign`), 4 MiB (`/v1/sign/xml`) hoặc 22 MiB (`/v1/sign/pdf`), hoặc tệp PDF vượt quá 16 MiB sau khi giải mã. |
 | 423 Locked [RFC4918] | `pin_locked` | Mã PIN người dùng (user PIN) của token đã bị khóa. Phần mềm hỗ trợ ký PHẢI từ chối mà không thử đăng nhập, nhờ đó không tốn lượt thử nào. |
+| 502 Bad Gateway | `timestamp_failed` | `/v1/sign/pdf`: không lấy được dấu thời gian. Máy chủ dấu thời gian không kết nối được, từ chối, quá thời gian chờ, trả lời không hợp lệ, hoặc nằm ở địa chỉ không công khai. Không có gì được trả về; chữ ký đã tạo trên token bị hủy. |
 | 500 Internal Server Error | `internal` | Mọi lỗi khác. Phần mềm hỗ trợ ký KHÔNG ĐƯỢC đưa mã PIN hoặc bất kỳ bí mật nào khác vào bất kỳ phản hồi nào. |
 
 Phản hồi cho các đường dẫn hoặc phương thức mà đặc tả này không định nghĩa, chẳng hạn `404 Not Found` cho đường dẫn không tồn tại hoặc `405 Method Not Allowed`, không thuộc phạm vi định nghĩa của đặc tả này và CÓ THỂ không có thân.
@@ -441,8 +527,9 @@ Máy khách PHẢI coi mọi giá trị `error` mà mình không nhận ra là t
 - **Kiểm tra nguồn gốc và tấn công DNS rebinding.** Vì phần mềm hỗ trợ ký chỉ chấp nhận yêu cầu từ các nguồn gốc được phép ([Mục 4](#4-nguồn-gốc-sự-đồng-ý-và-cors)), một trang web trỏ lại (rebind) tên máy chủ của chính nó về `127.0.0.1` vẫn gửi nguồn gốc của chính nó và bị từ chối. Phần mềm hỗ trợ ký KHÔNG ĐƯỢC dựa vào header `Host` hoặc đường dẫn yêu cầu để thay cho việc kiểm tra `Origin`. Như một lớp bảo vệ thứ hai, phần mềm hỗ trợ ký NÊN từ chối bằng `403 origin_not_allowed` mọi yêu cầu có header `Host` không phải là `127.0.0.1:<port>` hoặc `localhost:<port>`.
 - **Header `Origin` không phải là cơ chế xác thực.** Trình duyệt đặt giá trị `Origin` và trang web không giả mạo được, nhưng bất kỳ chương trình cục bộ nào cũng giả mạo được. Việc kiểm tra nguồn gốc bảo vệ người dùng trước các website, chứ không bảo vệ trước các chương trình trên cùng máy tính. Trên một máy tính dùng chung bởi nhiều tài khoản hệ điều hành, mọi tài khoản đều dùng chung giao diện loopback, nên một chương trình trong tài khoản khác có thể mạo danh một nguồn gốc được phép. Với các yêu cầu cần phê duyệt, việc này không đem lại lợi ích gì, vì người dùng vẫn thấy hộp thoại. Tuy nhiên, chương trình đó có thể lợi dụng một cấp quyền ký không hỏi ([Mục 9.3](#93-cấp-quyền-ký-không-hỏi)) trong thời gian quyền này còn hiệu lực. Thông báo vẫn sẽ hiện ra. Phần mềm hỗ trợ ký NÊN chỉ cung cấp cấp quyền ký không hỏi ở những nơi rủi ro này là chấp nhận được. Việc kiểm tra tài khoản hệ điều hành nào sở hữu tiến trình đang kết nối, cùng với HTTPS cục bộ có ghép cặp, đã được dự kiến để khắc phục lỗ hổng này.
 - **Chiếm cổng trước (port squatting).** Bất kỳ chương trình cục bộ nào, kể cả chương trình chạy dưới một tài khoản hệ điều hành khác trên máy tính dùng chung, đều có thể lắng nghe trên `127.0.0.1:52080` trước khi phần mềm hỗ trợ ký khởi động và trả lời như thể chính nó là phần mềm hỗ trợ ký. Máy khách thử cổng này trước tiên ([Mục 3.2](#32-cổng-và-phát-hiện)), nên sẽ giao tiếp với kẻ mạo danh. Kẻ mạo danh sẽ biết người dùng ký trên những trang nào, xem được phần mô tả tài liệu và giá trị băm mà máy khách gửi, và có thể trả về kết quả sai. Phiên bản 1 không cho máy khách cách nào để xác thực phần mềm hỗ trợ ký, và máy khách cũng như người dùng cần biết điều này. HTTPS cục bộ có ghép cặp đã được dự kiến để khắc phục lỗ hổng này ([Phụ lục B](#phụ-lục-b-dự-kiến-cho-các-phiên-bản-sau)).
-- **Thấy gì ký nấy (what you see is what you sign).** Phần mềm hỗ trợ ký chỉ thấy giá trị băm và phần mô tả do máy khách cung cấp. Một nguồn gốc độc hại nhưng đã được phép có thể mô tả một tài liệu nhưng lại gửi giá trị băm của một tài liệu khác. Đây là lý do chỉ nên cho phép một trang web khi người dùng tin tưởng trang đó, và lý do các nguồn gốc được phép cài sẵn nên ít. Với tính năng ký có nhận biết định dạng ([Mục 6.4](#64-post-v1signxml)), phần mềm hỗ trợ ký tự đọc tài liệu và hiển thị nội dung của nó, nhờ đó khắc phục lỗ hổng này cho các loại tài liệu được hỗ trợ. Máy khách NÊN dùng tính năng này khi đã có cấu hình phù hợp.
+- **Thấy gì ký nấy (what you see is what you sign).** Phần mềm hỗ trợ ký chỉ thấy giá trị băm và phần mô tả do máy khách cung cấp. Một nguồn gốc độc hại nhưng đã được phép có thể mô tả một tài liệu nhưng lại gửi giá trị băm của một tài liệu khác. Đây là lý do chỉ nên cho phép một trang web khi người dùng tin tưởng trang đó, và lý do các nguồn gốc được phép cài sẵn nên ít. Với tính năng ký có nhận biết định dạng ([Mục 6.4](#64-post-v1signxml)), phần mềm hỗ trợ ký tự đọc tài liệu và hiển thị nội dung của nó, nhờ đó khắc phục lỗ hổng này cho các loại tài liệu được hỗ trợ. Máy khách NÊN dùng tính năng này khi đã có cấu hình phù hợp, và dùng `POST /v1/sign/pdf` cho tệp PDF.
 - **Đọc tài liệu.** Phần mềm hỗ trợ ký có đọc tài liệu KHÔNG ĐƯỢC xử lý DTD hay mở rộng entity. Phần mềm NÊN từ chối tài liệu có giá trị hiển thị có thể được đọc theo nhiều cách, chẳng hạn phần tử lặp lại, phần tử mồi ở nơi khác trong phần được ký, giá trị bị chú thích chia cắt, hoặc ký tự vô hình ([Mục 6.4.1](#641-cấu-hình-vn-einvoice)), vì một chương trình khác có thể hiển thị tài liệu đó khác với phần mềm hỗ trợ ký. Phần mềm NÊN giới hạn độ sâu, độ rộng và kích thước của những gì nó đọc, vì tài liệu đến từ các trang web.
+- **Máy chủ dấu thời gian.** Trang web có thể nêu tên máy chủ dấu thời gian, nên nếu không có biện pháp, phần mềm hỗ trợ ký sẽ gửi yêu cầu tới những địa chỉ do trang web chọn. Phần mềm từ chối mọi máy chủ phân giải ra địa chỉ không công khai, kết nối tới đúng địa chỉ đã kiểm tra, không đi theo chuyển hướng, không dùng proxy, và giới hạn thời gian cũng như kích thước phản hồi ([Mục 6.5](#65-post-v1signpdf)).
 - **Ai viết phần mô tả.** Một trang web dùng `POST /v1/sign` có thể viết phần mô tả giống như một tài liệu do phần mềm hỗ trợ ký tự đọc. Hộp thoại phê duyệt NÊN cho biết nó đang hiển thị gì: thông tin phần mềm đọc từ tài liệu, hay phần mô tả do trang web viết mà phần mềm không thể kiểm tra.
 - **Đúng 32 byte.** Việc từ chối giá trị băm có bất kỳ độ dài nào khác ngăn máy khách lợi dụng nhánh xử lý RSA để ký các cấu trúc `DigestInfo` tùy ý hoặc dữ liệu khác.
 - **Chỉ loopback.** Lắng nghe trên các giao diện khác sẽ làm lộ token ra mạng cục bộ. Phần mềm hỗ trợ ký KHÔNG ĐƯỢC làm vậy, kể cả dưới dạng một tùy chọn cấu hình.
@@ -480,6 +567,9 @@ Tài liệu này không có yêu cầu nào đối với IANA.
 - [C14N] W3C, "Canonical XML Version 1.0", https://www.w3.org/TR/2001/REC-xml-c14n-20010315.
 - [RFC4514] Zeilenga, K., "Lightweight Directory Access Protocol (LDAP): String Representation of Distinguished Names", RFC 4514.
 - [RFC6931] Eastlake 3rd, D., "Additional XML Security Uniform Resource Identifiers (URIs)", RFC 6931.
+- [RFC3161] Adams, C., et al., "Internet X.509 Public Key Infrastructure Time-Stamp Protocol (TSP)", RFC 3161.
+- [RFC5652] Housley, R., "Cryptographic Message Syntax (CMS)", RFC 5652.
+- [PADES] ETSI, "PAdES digital signatures", ETSI EN 319 142-1.
 
 ### Tài liệu tham khảo thêm
 
@@ -537,7 +627,8 @@ Các mục dưới đây không thuộc phiên bản 1. Chúng được liệt k
 
 - HTTPS cục bộ trên loopback, cho các trình duyệt không coi `http://127.0.0.1` là đáng tin cậy.
 - Ghép cặp cho các chương trình máy tính để bàn không gửi được header `Origin`.
-- Ký có nhận biết định dạng cho thêm loại tài liệu: XML-DSig cho hồ sơ khai thuế, PAdES cho PDF. Hóa đơn điện tử đã có tại [Mục 6.4](#64-post-v1signxml).
-- Dấu thời gian (RFC 3161) cho tính năng ký có nhận biết định dạng. Yêu cầu có thể chỉ định TSA cần dùng. Nếu không, phần mềm hỗ trợ ký dùng TSA do người dùng cấu hình, hoặc TSA mặc định của nó. Nếu yêu cầu bắt buộc có dấu thời gian mà không lấy được, yêu cầu đó thất bại. Với phiên bản 1, máy khách cần dấu thời gian thì tự lấy, dựa trên giá trị `signature` được trả về.
+- Ký có nhận biết định dạng cho thêm loại tài liệu, chẳng hạn XML-DSig cho hồ sơ khai thuế. Hóa đơn điện tử đã có tại [Mục 6.4](#64-post-v1signxml) và PDF tại [Mục 6.5](#65-post-v1signpdf).
+- PAdES B-LT và B-LTA cho PDF: nhúng dữ liệu thu hồi chứng thư và dấu thời gian cho tài liệu.
+- Dấu thời gian (RFC 3161) cho `POST /v1/sign/xml`. Ký PDF ([Mục 6.5](#65-post-v1signpdf)) đã tự lấy dấu thời gian, từ máy chủ nêu trong yêu cầu, máy chủ người dùng đã cấu hình, hoặc máy chủ mặc định của phần mềm, và thất bại với `timestamp_failed` nếu không lấy được. Ký XML thì chưa; máy khách cần dấu thời gian ở đó thì tự lấy.
 - Thuật toán băm khác SHA-256, và loại khóa khác RSA và P-256, nếu các tổ chức cung cấp dịch vụ chứng thực chữ ký số của Việt Nam yêu cầu.
 - Các bộ chuyển đổi tương thích (adapter) cho phép OVNP đáp ứng các giao thức plugin hiện có của các nhà cung cấp. Các bộ chuyển đổi này nằm bên cạnh giao thức này, không nằm bên trong nó.

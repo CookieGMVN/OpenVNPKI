@@ -67,6 +67,16 @@ The page checks the signature itself. It says "Signature valid" or shows the err
 
 The page also has an "E-invoice (XML)" section, filled with an invented sample invoice. "Sign invoice" sends the whole invoice to `POST /v1/sign/xml`. The OVNP window shows the invoice number, buyer and total it read from the invoice. With the SoftHSM RSA certificate, the seller's tax code matches; with the EC certificate, OVNP warns that it does not. After you approve, the page offers the signed invoice as a download.
 
+## Check PDF signatures with another verifier
+
+OVNP verifies every PDF signature itself before returning it. To check a signed PDF with independent tools, run `scripts/verify-pdf.sh` with the path of the file. It validates the signature, the timestamp and the incremental update with pyHanko (in its own virtualenv), and runs `openssl cms -verify` over the file's `ByteRange`:
+
+```sh
+scripts/verify-pdf.sh path/to/signed.pdf
+```
+
+The test page's PDF section signs a file of your choice and offers the result as a download. Use a made-up document, not a real one.
+
 ## Check XML signatures with another verifier
 
 OVNP verifies every XML signature itself before returning it. To check its output with an independent implementation, signxml (lxml and libxml2):

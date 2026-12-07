@@ -16,6 +16,9 @@
   #out { margin-top: 1rem; padding: 0.6rem 0.8rem; border-left: 4px solid #999; background: #f5f5f5; white-space: pre-wrap; }
   #out.ok { border-color: #2d7a3e; }
   #out.bad { border-color: #b3261e; }
+  .row { display: flex; flex-wrap: wrap; gap: 0.4rem 1rem; margin-top: 0.4rem; align-items: center; }
+  .row label { display: inline-flex; gap: 0.3rem; align-items: center; }
+  .row input[type=number] { width: 5rem; font: inherit; padding: 0.2rem; }
 </style>
 </head>
 <body>
@@ -32,6 +35,20 @@
 <h2>Sign the sample e-invoice</h2>
 <p class="note">The invoice is invented. OVNP reads it and shows what it says.</p>
 <button id="sign-xml" disabled>Sign invoice</button>
+
+<h2>Sign a PDF</h2>
+<p class="note">OVNP reads the file and shows what it found. Without a box the signature is invisible. Points are measured from the top-left of the page as viewed.</p>
+<input type="file" id="pdf" accept="application/pdf,.pdf">
+<div class="row">
+  <label><input type="checkbox" id="pdf-visible" checked> Visible box</label>
+  <label>Page <input type="number" id="pdf-page" value="1" min="1" step="1"></label>
+  <label>x <input type="number" id="pdf-x" value="60" step="1"></label>
+  <label>y <input type="number" id="pdf-y" value="60" step="1"></label>
+  <label>Width <input type="number" id="pdf-width" value="200" min="120" step="1"></label>
+  <label>Height <input type="number" id="pdf-height" value="70" min="36" step="1"></label>
+  <label><input type="checkbox" id="pdf-timestamp" checked> Timestamp</label>
+</div>
+<button id="sign-pdf" disabled>Sign PDF</button>
 
 <div id="out" hidden></div>
 
@@ -91,7 +108,25 @@
 import { connect, helpText, OvnpError } from "../ovnp.js";
 
 const $ = (id) => document.getElementById(id);
-const show = (text, cls = "") => Object.assign($("out"), { hidden: false, className: cls, textContent: text });
+let downloadUrl = null;
+const revokeDownload = () => { if (downloadUrl) URL.revokeObjectURL(downloadUrl); downloadUrl = null; };
+const show = (text, cls = "") => {
+  revokeDownload();
+  Object.assign($("out"), { hidden: false, className: cls, textContent: text });
+};
+// A download link; its URL is revoked a moment after the click, or when the result is replaced.
+function offerDownload(blob, name, text) {
+  revokeDownload();
+  const url = (downloadUrl = URL.createObjectURL(blob));
+  const link = Object.assign(document.createElement("a"), { href: url, download: name, textContent: text });
+  link.addEventListener("click", () => setTimeout(() => {
+    URL.revokeObjectURL(url);
+    if (downloadUrl === url) downloadUrl = null;
+    link.removeAttribute("href");
+    link.textContent = `${name} downloaded`;
+  }, 10000));
+  $("out").append(link);
+}
 const hex = (bytes, n = 24) => [...bytes.slice(0, n)].map((b) => b.toString(16).padStart(2, "0")).join("");
 let ovnp, certs = [];
 
@@ -123,12 +158,25 @@ $("sign").onclick = () => run($("sign"), async (cert) => {
 $("sign-xml").onclick = () => run($("sign-xml"), async (cert) => {
   const r = await ovnp.signXml({ certId: cert.id, profile: "vn-einvoice", xml: $("invoice").textContent.trim() });
   show("Signed. OVNP verified the signature before returning it.\n", "ok");
-  const link = Object.assign(document.createElement("a"), {
-    href: URL.createObjectURL(new Blob([r.xml], { type: "application/xml" })),
-    download: "invoice-signed.xml",
-    textContent: "Download the signed invoice",
+  offerDownload(new Blob([r.xml], { type: "application/xml" }), "invoice-signed.xml", "Download the signed invoice");
+});
+
+$("sign-pdf").onclick = () => run($("sign-pdf"), async (cert) => {
+  const file = $("pdf").files[0];
+  if (!file) return show("Choose a PDF first.", "bad");
+  const appearance = $("pdf-visible").checked
+    ? Object.fromEntries(["page", "x", "y", "width", "height"].map((k) => [k, Number($(`pdf-${k}`).value)]))
+    : undefined;
+  const r = await ovnp.signPdf({
+    certId: cert.id,
+    pdf: file,
+    fileName: file.name,
+    appearance,
+    timestamp: $("pdf-timestamp").checked,
   });
-  $("out").append(link);
+  const stamp = r.timestamp ? `Timestamp: ${r.timestamp.time.toISOString()} from ${r.timestamp.tsa}` : "No timestamp";
+  show(`Signed. OVNP verified the signature before returning it.\n${stamp}\n`, "ok");
+  offerDownload(new Blob([r.pdf], { type: "application/pdf" }), file.name.replace(/\.pdf$/i, "") + "-signed.pdf", "Download the signed PDF");
 });
 
 try {
@@ -139,7 +187,7 @@ try {
     $("cert").append(new Option(`${c.subjectCn} (${c.key}, until ${c.notAfter.toLocaleDateString()})`));
   }
   const ready = certs.length > 0;
-  for (const id of ["cert", "sign", "sign-xml"]) $(id).disabled = !ready;
+  for (const id of ["cert", "sign", "sign-xml", "sign-pdf"]) $(id).disabled = !ready;
   if (!ready) $("status").textContent += ". No certificates: plug in a token.";
 } catch (e) {
   $("status").textContent = "OVNP is not available.";
