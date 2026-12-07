@@ -122,5 +122,6 @@ Một số token ePass2003 của MATBAO-CA cần bản OpenSC riêng của OVNP.
 | `crates/store/` | cài đặt, danh sách trang web được phép và nhật ký yêu cầu |
 | `crates/xmldsig/` | đọc và ký tài liệu XML: chuẩn hóa (canonicalization) và cấu hình hóa đơn điện tử |
 | `adapters/opensc-castle/` | trình giả lập OpenSC cho token Feitian Castle (giấy phép LGPL) |
+| `sdk/js/` | JavaScript SDK cho trang web (`npm test` chạy kiểm thử của nó) |
 | `tools/testpage/` | trang web để thử giao thức |
 | `docs/protocol/` | đặc tả giao thức và mô tả OpenAPI |

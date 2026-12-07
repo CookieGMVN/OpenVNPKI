@@ -117,6 +117,7 @@ Với hóa đơn điện tử, hãy gửi chính hóa đơn đến `POST /v1/sig
 
 - Đặc tả: [docs/protocol/ovnp-local-signing-protocol-v1.vi.md](docs/protocol/ovnp-local-signing-protocol-v1.vi.md) (bản gốc tiếng Anh: [ovnp-local-signing-protocol-v1.md](docs/protocol/ovnp-local-signing-protocol-v1.md))
 - OpenAPI 3.1: [docs/protocol/openapi.yaml](docs/protocol/openapi.yaml)
+- [JavaScript SDK](sdk/js/README.vi.md) gói tất cả những việc trên trong một tệp, kể cả lời nhắc Local Network Access của Chrome.
 - Ví dụ đầy đủ nằm ở Phụ lục A của đặc tả, và một trang thử chạy được nằm trong [tools/testpage/](tools/testpage/).
 
 ## Lộ trình

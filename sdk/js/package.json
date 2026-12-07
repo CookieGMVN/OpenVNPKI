@@ -1,0 +1,28 @@
+{
+  "name": "@openvnpki/sdk",
+  "version": "0.1.0",
+  "description": "Call OVNP, the open-source signing helper for Vietnamese USB tokens, from a web page.",
+  "type": "module",
+  "main": "./ovnp.js",
+  "types": "./ovnp.d.ts",
+  "exports": {
+    ".": {
+      "types": "./ovnp.d.ts",
+      "default": "./ovnp.js"
+    }
+  },
+  "files": ["ovnp.js", "ovnp.d.ts", "README.md", "README.vi.md"],
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "keywords": ["openvnpki", "ovnp", "pkcs11", "digital-signature", "vietnam", "e-invoice"],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/CookieGMVN/OpenVNPKI.git",
+    "directory": "sdk/js"
+  }
+}

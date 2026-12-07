@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<!-- OVNP SDK example. English only on purpose; a developer page. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OVNP SDK example</title>
+<style>
+  body { font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; max-width: 42rem; margin: 2rem auto; padding: 0 1rem; color: #222; }
+  h1 { font-size: 1.4rem; margin-bottom: 0.2rem; }
+  h2 { font-size: 1.05rem; margin: 1.6rem 0 0.4rem; }
+  p.note { margin: 0; color: #555; }
+  select, textarea, button { font: inherit; }
+  select, textarea { width: 100%; box-sizing: border-box; padding: 0.3rem; }
+  button { padding: 0.35rem 0.9rem; margin-top: 0.5rem; }
+  #out { margin-top: 1rem; padding: 0.6rem 0.8rem; border-left: 4px solid #999; background: #f5f5f5; white-space: pre-wrap; }
+  #out.ok { border-color: #2d7a3e; }
+  #out.bad { border-color: #b3261e; }
+</style>
+</head>
+<body>
+<h1>OVNP SDK example</h1>
+<p class="note" id="status">Looking for OVNP...</p>
+
+<h2>Certificate</h2>
+<select id="cert" disabled></select>
+
+<h2>Sign a text</h2>
+<textarea id="text" rows="3">Xin chào từ OVNP SDK</textarea>
+<button id="sign" disabled>Sign text</button>
+
+<h2>Sign the sample e-invoice</h2>
+<p class="note">The invoice is invented. OVNP reads it and shows what it says.</p>
+<button id="sign-xml" disabled>Sign invoice</button>
+
+<div id="out" hidden></div>
+
+<script type="text/plain" id="invoice"><?xml version="1.0" encoding="UTF-8"?>
+<HDon>
+  <DLHDon Id="data">
+    <TTChung>
+      <PBan>2.1.0</PBan>
+      <THDon>Hóa đơn giá trị gia tăng</THDon>
+      <KHMSHDon>1</KHMSHDon>
+      <KHHDon>C26TAA</KHHDon>
+      <SHDon>185</SHDon>
+      <NLap>2026-12-07</NLap>
+      <DVTTe>VND</DVTTe>
+      <TGia>1</TGia>
+      <HTTToan>Chuyển khoản</HTTToan>
+    </TTChung>
+    <NDHDon>
+      <NBan>
+        <Ten>CÔNG TY TNHH GIẢI PHÁP ABC</Ten>
+        <MST>0101234567</MST>
+        <DChi>1 Phố Huế, Hà Nội</DChi>
+      </NBan>
+      <NMua>
+        <Ten>CÔNG TY CP XYZ</Ten>
+        <MST>0309876543</MST>
+        <DChi>2 Lê Lợi, TP. Hồ Chí Minh</DChi>
+      </NMua>
+      <DSHHDVu>
+        <HHDVu>
+          <TChat>1</TChat>
+          <STT>1</STT>
+          <THHDVu>Dịch vụ tư vấn &amp; triển khai</THHDVu>
+          <DVTinh>Gói</DVTinh>
+          <SLuong>1</SLuong>
+          <DGia>11400000</DGia>
+          <ThTien>11400000</ThTien>
+          <TSuat>10%</TSuat>
+        </HHDVu>
+      </DSHHDVu>
+      <TToan>
+        <TgTCThue>11400000</TgTCThue>
+        <TgTThue>1140000</TgTThue>
+        <TgTTTBSo>12540000</TgTTTBSo>
+        <TgTTTBChu>Mười hai triệu năm trăm bốn mươi nghìn đồng</TgTTTBChu>
+      </TToan>
+    </NDHDon>
+  </DLHDon>
+  <DSCKS>
+    <NBan/>
+    <NMua/>
+    <CCKSKhac/>
+  </DSCKS>
+</HDon>
+</script>
+<script type="module">
+import { connect, helpText, OvnpError } from "../ovnp.js";
+
+const $ = (id) => document.getElementById(id);
+const show = (text, cls = "") => Object.assign($("out"), { hidden: false, className: cls, textContent: text });
+const hex = (bytes, n = 24) => [...bytes.slice(0, n)].map((b) => b.toString(16).padStart(2, "0")).join("");
+let ovnp, certs = [];
+
+function report(e) {
+  if (e instanceof OvnpError) show(`${helpText(e)}\n(${e.code}, HTTP ${e.status})`, "bad");
+  else show(`Unexpected error: ${e.message}`, "bad");
+}
+
+async function verify(cert, data, r) {
+  const rsa = cert.key.startsWith("RSA");
+  const alg = rsa ? { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" } : { name: "ECDSA", namedCurve: "P-256" };
+  const key = await crypto.subtle.importKey("spki", r.publicKey, alg, false, ["verify"]);
+  return crypto.subtle.verify(rsa ? alg : { name: "ECDSA", hash: "SHA-256" }, key, r.signature, data);
+}
+
+async function run(button, work) {
+  button.disabled = true;
+  show("Waiting for approval in the OVNP window...");
+  try { await work(certs[$("cert").selectedIndex]); } catch (e) { report(e); } finally { button.disabled = false; }
+}
+
+$("sign").onclick = () => run($("sign"), async (cert) => {
+  const text = $("text").value;
+  const r = await ovnp.sign({ certId: cert.id, data: text, document: { name: "example.txt", kind: "text", summary: text.slice(0, 80) } });
+  const ok = await verify(cert, new TextEncoder().encode(text), r);
+  show(`${ok ? "Signature valid" : "Signature INVALID"}\nSignature: ${hex(r.signature)}...`, ok ? "ok" : "bad");
+});
+
+$("sign-xml").onclick = () => run($("sign-xml"), async (cert) => {
+  const r = await ovnp.signXml({ certId: cert.id, profile: "vn-einvoice", xml: $("invoice").textContent.trim() });
+  show("Signed. OVNP verified the signature before returning it.\n", "ok");
+  const link = Object.assign(document.createElement("a"), {
+    href: URL.createObjectURL(new Blob([r.xml], { type: "application/xml" })),
+    download: "invoice-signed.xml",
+    textContent: "Download the signed invoice",
+  });
+  $("out").append(link);
+});
+
+try {
+  ovnp = await connect();
+  $("status").textContent = `OVNP found at ${ovnp.base}`;
+  certs = await ovnp.certificates();
+  for (const c of certs) {
+    $("cert").append(new Option(`${c.subjectCn} (${c.key}, until ${c.notAfter.toLocaleDateString()})`));
+  }
+  const ready = certs.length > 0;
+  for (const id of ["cert", "sign", "sign-xml"]) $(id).disabled = !ready;
+  if (!ready) $("status").textContent += ". No certificates: plug in a token.";
+} catch (e) {
+  $("status").textContent = "OVNP is not available.";
+  report(e);
+}
+</script>
+</body>
+</html>
