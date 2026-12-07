@@ -159,6 +159,7 @@ impl Store {
         let settings = load_json::<Settings>(&dir.join("settings.json"))?.unwrap_or_default();
         let mut sites = load_json::<Sites>(&dir.join("sites.json"))?.unwrap_or_default();
         let before = sites.clone();
+        sites.normalize();
         sites.ensure_builtins();
         sites.trim_blocked();
         let store = Store {
@@ -346,6 +347,40 @@ mod tests {
         .unwrap();
         let s = Store::open(d.path()).unwrap();
         assert!(s.sites().is_allowed("https://dichvucong.gov.vn"));
+    }
+
+    #[test]
+    fn origins_from_disk_are_normalized() {
+        let d = tempfile::tempdir().unwrap();
+        fs::write(
+            d.path().join("sites.json"),
+            r#"{"allowed":[
+                {"origin":"HTTPS://HoaDon.Example.vn:443/","kind":"website","builtin":false,"ask_every_time":true,"added":"2026-11-02"},
+                {"origin":"https://hoadon.example.vn","kind":"website","builtin":false,"ask_every_time":false,"added":"2026-11-03"},
+                {"origin":"not an origin","kind":"website","builtin":false,"ask_every_time":false,"added":"2026-11-02"}
+            ],"blocked":[
+                {"origin":"HTTP://Bad.Example","last_attempt":"2026-11-02T00:00:00Z"},
+                {"origin":"null","last_attempt":"2026-11-02T00:00:00Z"}
+            ]}"#,
+        )
+        .unwrap();
+        let s = Store::open(d.path()).unwrap();
+        let mine: Vec<_> = s.sites().allowed.iter().filter(|a| !a.builtin).collect();
+        assert_eq!(mine.len(), 1, "{mine:?}");
+        assert_eq!(mine[0].origin, "https://hoadon.example.vn");
+        assert!(mine[0].ask_every_time, "the first entry wins");
+        let blocked: Vec<_> = s
+            .sites()
+            .blocked
+            .iter()
+            .map(|b| b.origin.as_str())
+            .collect();
+        assert_eq!(blocked, ["http://bad.example"]);
+        // And on disk, so the next open reads it as it is used.
+        let again = Store::open(d.path()).unwrap();
+        assert_eq!(again.sites(), s.sites());
+        let raw = fs::read_to_string(d.path().join("sites.json")).unwrap();
+        assert!(!raw.contains("HTTPS://"), "{raw}");
     }
 
     #[test]

@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 use time::{Date, OffsetDateTime};
 use url::Url;
@@ -90,6 +92,30 @@ impl Sites {
         }
         self.blocked
             .retain(|b| !BUILTIN_ORIGINS.contains(&b.origin.as_str()));
+    }
+
+    /// Normalizes origins read from disk, which may have been edited by
+    /// hand: invalid ones are dropped, and of duplicates the first wins. A
+    /// site both allowed and blocked stays allowed.
+    pub fn normalize(&mut self) {
+        let mut allowed = HashSet::new();
+        self.allowed
+            .retain_mut(|a| match normalize_origin(&a.origin) {
+                Some(o) if allowed.insert(o.clone()) => {
+                    a.origin = o;
+                    true
+                }
+                _ => false,
+            });
+        let mut blocked = HashSet::new();
+        self.blocked
+            .retain_mut(|b| match normalize_origin(&b.origin) {
+                Some(o) if !allowed.contains(&o) && blocked.insert(o.clone()) => {
+                    b.origin = o;
+                    true
+                }
+                _ => false,
+            });
     }
 
     pub fn is_allowed(&self, origin: &str) -> bool {
