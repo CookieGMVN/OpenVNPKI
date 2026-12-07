@@ -17,12 +17,9 @@ use crate::CmsError;
 use crate::asn1::{
     Attribute, ContentInfo, ECDSA_WITH_SHA256, EncapsulatedContentInfo, EssCertIdV2,
     ID_AA_SIGNATURE_TIMESTAMP, ID_AA_SIGNING_CERT_V2, ID_CONTENT_TYPE, ID_DATA, ID_MESSAGE_DIGEST,
-    ID_SHA256, ID_SIGNED_DATA, IssuerAndSerialNumber, RSA_ENCRYPTION, SignedData, SignerInfo,
-    SigningCertificateV2,
+    ID_SHA256, ID_SIGNED_DATA, IssuerAndSerialNumber, RSA_ENCRYPTION, SHA256_WITH_RSA, SignedData,
+    SignerInfo, SigningCertificateV2,
 };
-
-/// `sha256WithRSAEncryption`, accepted on verification next to `rsaEncryption`.
-const SHA256_WITH_RSA: Oid = Oid::new_unwrap("1.2.840.113549.1.1.11");
 
 /// The key kinds the token worker signs with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,7 +140,7 @@ pub(crate) fn build_signed_data(
     let cert = Certificate::from_der(cert_der)?;
     let (sig_oid, sig_params, sig) = match alg {
         KeyAlg::Rsa => (
-            RSA_ENCRYPTION,
+            SHA256_WITH_RSA,
             Some(Any::from(der::asn1::Null)),
             signature.to_vec(),
         ),
@@ -386,6 +383,7 @@ mod tests {
     use rsa::signature::hazmat::PrehashSigner;
     use sha2::{Digest, Sha256};
 
+    // A made-up RSA-2048 test key, generated for these tests only. It protects nothing.
     const RSA_KEY_PEM: &str = "\
 -----BEGIN PRIVATE KEY-----\n\
 MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQDWJtuqKQYrANbw\n\
@@ -472,6 +470,12 @@ OKtsows015YYVFPt3XXNBOzS\n\
         assert_eq!(v.cert_der, s.cert);
         assert_eq!(v.tst, None);
         assert_eq!(v.signature_value, signature_value(&cms).unwrap());
+        // sha256WithRSAEncryption, as the spec requires (the verifier also accepts rsaEncryption).
+        let (_, signer) = parse(&cms).unwrap();
+        assert_eq!(
+            signer.signature_alg.oid.to_string(),
+            "1.2.840.113549.1.1.11"
+        );
     }
 
     #[test]
