@@ -63,6 +63,8 @@ pub(crate) struct App {
     pub(crate) stopping: watch::Receiver<bool>,
     /// When each blocked origin was last logged (see [`BlockedLog`]).
     pub(crate) blocked_log: Arc<Mutex<BlockedLog>>,
+    /// A request body must arrive in full within this time.
+    pub(crate) body_read_timeout: Duration,
 }
 
 impl App {
@@ -70,6 +72,7 @@ impl App {
         state: GatewayState,
         bound_port: Option<u16>,
         stopping: watch::Receiver<bool>,
+        body_read_timeout: Duration,
     ) -> App {
         App {
             state,
@@ -78,6 +81,7 @@ impl App {
             bound_port,
             stopping,
             blocked_log: Arc::new(Mutex::new(BlockedLog::default())),
+            body_read_timeout,
         }
     }
 
@@ -124,11 +128,21 @@ impl App {
 pub fn router(state: GatewayState) -> Router {
     // The sender is dropped at once: such a router never stops by itself.
     let (_, stopping) = watch::channel(false);
-    build(state, None, stopping)
+    build(state, None, stopping, ServeLimits::default())
 }
 
-fn build(state: GatewayState, bound_port: Option<u16>, stopping: watch::Receiver<bool>) -> Router {
-    crate::routes::build(App::new(state, bound_port, stopping))
+fn build(
+    state: GatewayState,
+    bound_port: Option<u16>,
+    stopping: watch::Receiver<bool>,
+    limits: ServeLimits,
+) -> Router {
+    crate::routes::build(App::new(
+        state,
+        bound_port,
+        stopping,
+        limits.body_read_timeout,
+    ))
 }
 
 /// How many ports after `first_port` to try.
@@ -141,6 +155,9 @@ pub struct ServeLimits {
     /// dropped. The approval wait inside `POST /v1/sign` happens after the
     /// headers, so it is not affected.
     pub header_read_timeout: Duration,
+    /// A client that has not sent its full request body by then gets
+    /// `408`. The body is read before the approval dialog opens.
+    pub body_read_timeout: Duration,
     /// Connections open at once. Further connections wait in the OS accept
     /// queue until one closes.
     pub max_connections: usize,
@@ -150,6 +167,7 @@ impl Default for ServeLimits {
     fn default() -> Self {
         ServeLimits {
             header_read_timeout: Duration::from_secs(10),
+            body_read_timeout: Duration::from_secs(10),
             max_connections: 64,
         }
     }
@@ -220,7 +238,7 @@ async fn serve_until(
             Ok(listener) => {
                 let addr = listener.local_addr()?;
                 let (stop_tx, stopping) = watch::channel(false);
-                let app = build(state, Some(addr.port()), stopping);
+                let app = build(state, Some(addr.port()), stopping, limits);
                 let signal = async move {
                     shutdown.await;
                     let _ = stop_tx.send(true);
@@ -318,7 +336,7 @@ mod tests {
             )),
         };
         let (_, stopping) = watch::channel(false);
-        let app = App::new(state.clone(), None, stopping);
+        let app = App::new(state.clone(), None, stopping, Duration::from_secs(10));
         let long = "x".repeat(10_000);
         app.record(
             "https://a.vn",

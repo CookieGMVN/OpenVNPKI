@@ -1528,6 +1528,7 @@ async fn slow_headers_are_dropped() {
     let limits = ServeLimits {
         header_read_timeout: Duration::from_millis(200),
         max_connections: 64,
+        ..ServeLimits::default()
     };
     let (addr, _stop) = serve_limited(&h, limits).await;
     let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
@@ -1551,6 +1552,7 @@ async fn connections_beyond_cap_wait_for_a_free_slot() {
     let limits = ServeLimits {
         header_read_timeout: Duration::from_secs(5),
         max_connections: 2,
+        ..ServeLimits::default()
     };
     let (addr, _stop) = serve_limited(&h, limits).await;
     let a = tokio::net::TcpStream::connect(addr).await.unwrap();
@@ -1586,6 +1588,7 @@ async fn sign_waiting_longer_than_header_timeout_still_succeeds() {
     let limits = ServeLimits {
         header_read_timeout: Duration::from_millis(200),
         max_connections: 64,
+        ..ServeLimits::default()
     };
     let (addr, _stop) = serve_limited(&h, limits).await;
     let body = sign_body(&[7; 32]).to_string();
@@ -1601,4 +1604,56 @@ async fn sign_waiting_longer_than_header_timeout_still_succeeds() {
     a.reply.send(approve("123456")).ok().unwrap();
     let text = pending.await.unwrap();
     assert!(text.starts_with("HTTP/1.1 200"), "{text}");
+}
+
+#[tokio::test]
+async fn slow_body_is_dropped() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut h = harness(FakeBackend::new());
+    let limits = ServeLimits {
+        body_read_timeout: Duration::from_millis(200),
+        ..ServeLimits::default()
+    };
+    let (addr, _stop) = serve_limited(&h, limits).await;
+    let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let head = format!(
+        "POST /v1/sign HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nOrigin: {ALLOWED}\r\n\
+         Content-Type: application/json\r\nContent-Length: 100\r\n\r\n{{\"certId\"",
+        addr.port()
+    );
+    s.write_all(head.as_bytes()).await.unwrap();
+    let mut buf = Vec::new();
+    timeout(HANG, s.read_to_end(&mut buf))
+        .await
+        .expect("a client sending its body slowly must be dropped")
+        .ok();
+    let text = String::from_utf8_lossy(&buf);
+    assert!(
+        text.is_empty() || text.starts_with("HTTP/1.1 408"),
+        "{text}"
+    );
+    assert!(no_approval(&h.drain()));
+}
+
+#[tokio::test]
+async fn idle_keep_alive_connection_is_closed() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let h = harness(FakeBackend::new());
+    let limits = ServeLimits {
+        header_read_timeout: Duration::from_millis(200),
+        ..ServeLimits::default()
+    };
+    let (addr, _stop) = serve_limited(&h, limits).await;
+    let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let get = format!(
+        "GET /v1/status HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n",
+        addr.port()
+    );
+    s.write_all(get.as_bytes()).await.unwrap();
+    let mut buf = Vec::new();
+    timeout(HANG, s.read_to_end(&mut buf))
+        .await
+        .expect("an idle keep-alive connection must not hold its slot forever")
+        .unwrap();
+    assert!(String::from_utf8_lossy(&buf).starts_with("HTTP/1.1 200"));
 }

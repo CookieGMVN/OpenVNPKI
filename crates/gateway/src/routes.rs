@@ -53,7 +53,12 @@ pub(crate) fn build(app: App) -> Router {
             "/v1/certificates",
             get(certificates).route_layer(gate(Action::ListCertificates)),
         )
-        .route("/v1/sign", post(sign).route_layer(gate(Action::Sign)))
+        .route(
+            "/v1/sign",
+            post(sign)
+                .route_layer(from_fn_with_state(app.clone(), body_deadline))
+                .route_layer(gate(Action::Sign)),
+        )
         .layer(from_fn_with_state(app.clone(), origin::preflight))
         // Outermost: refuse non-loopback Host headers (DNS rebinding).
         .layer(from_fn_with_state(app.clone(), origin::host_check))
@@ -61,6 +66,38 @@ pub(crate) fn build(app: App) -> Router {
         // Outermost of all: a shutdown ends every request still in flight.
         .layer(from_fn_with_state(app.clone(), cancel_on_shutdown))
         .with_state(app)
+}
+
+/// Reads the whole request body within `body_read_timeout`, so a client
+/// that trickles its body cannot hold a connection slot. Answers `408` (no
+/// body) when it is late and `413` when it is over [`BODY_LIMIT`].
+async fn body_deadline(
+    State(app): State<App>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let (parts, body) = req.into_parts();
+    let read = axum::body::to_bytes(body, BODY_LIMIT);
+    match tokio::time::timeout(app.body_read_timeout, read).await {
+        Err(_) => StatusCode::REQUEST_TIMEOUT.into_response(),
+        Ok(Err(e)) if is_length_limit(&e) => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+        Ok(Err(_)) => ApiError::BAD_REQUEST.into_response(),
+        Ok(Ok(bytes)) => {
+            next.run(axum::extract::Request::from_parts(parts, bytes.into()))
+                .await
+        }
+    }
+}
+
+fn is_length_limit(e: &axum::Error) -> bool {
+    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(e);
+    while let Some(s) = source {
+        if s.is::<http_body_util::LengthLimitError>() {
+            return true;
+        }
+        source = s.source();
+    }
+    false
 }
 
 /// Answers `cancelled` once the server starts shutting down. Dropping the
