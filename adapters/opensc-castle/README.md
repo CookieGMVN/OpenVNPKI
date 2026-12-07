@@ -26,26 +26,29 @@ Signing uses the card's raw RSA operation: OpenSC hashes and pads on the compute
 macOS with Homebrew:
 
 ```sh
-brew install autoconf automake libtool pkgconf openssl@3 cmocka
+brew install autoconf automake libtool pkgconf cmocka
 bash adapters/opensc-castle/build.sh          # add --clean to start from scratch
 ```
 
 The script:
 
-1. clones OpenSC tag 0.27.1 into `target/opensc-castle/src` and checks the commit,
-2. applies `opensc-0.27.1-castle.patch` (build files and the emulator list) and copies in the new sources from `src/`,
-3. configures and builds OpenSC, then runs the emulator's unit tests (`src/tests/unittests/ftcastle.c`),
-4. copies the module to **`target/opensc-castle/out/opensc-castle-pkcs11.so`**.
+1. downloads OpenSSL 3.5.10, checks the tarball against its published SHA-256, and builds it as a static library with the legacy provider built in,
+2. clones OpenSC tag 0.27.1 into `target/opensc-castle/src` and checks the commit,
+3. applies `opensc-0.27.1-castle.patch` (build files and the emulator list) and copies in the new sources from `src/`,
+4. configures and builds OpenSC, then runs the emulator's unit tests (`src/tests/unittests/ftcastle.c`),
+5. copies the module to **`target/opensc-castle/out/opensc-castle-pkcs11.so`**, and the OpenSC and OpenSSL licenses, with a note on where the source is, to `target/opensc-castle/out/licenses/`.
 
 `target/` is ignored by git. Nothing is installed system-wide.
 
-The module has its own copy of libopensc linked in statically, and it does not read the system `opensc.conf`. It can be loaded in the same process as Homebrew's `/opt/homebrew/lib/opensc-pkcs11.so`, which OVNP also loads. The script checks with `otool -L` that the module links no libopensc dylib.
+The module is self-contained: libopensc and OpenSSL are linked in statically, and it loads nothing outside `/usr/lib` and `/System`, so it works on a Mac without Homebrew. It reads neither the system `opensc.conf` nor an `openssl.cnf`: the paths compiled into it point under `/nonexistent/ovnp`, a folder only an administrator could create. The script checks both with `otool -L` and `strings`, and stops if either fails. The module needs macOS 11 or later, on Apple Silicon.
 
 ## Use it in OVNP
 
-1. Build the module as above.
-2. In OVNP, open **Settings → Drivers → Add vendor library…** and choose `target/opensc-castle/out/opensc-castle-pkcs11.so`. If you prefer to edit the settings file, add the full path to `custom_modules`.
-3. Plug in the token. The **Tokens** page lists it as "Feitian Castle", together with its certificate.
+The module ships inside the app: `scripts/make-dev-app.sh` builds it and copies it to `OpenVNPKI.app/Contents/Frameworks/`, and OVNP loads it from there. **Settings → Drivers** lists it as "Bundled". Plug in the token, and the **Tokens** page lists it as "Feitian Castle", together with its certificate.
+
+Because this module is a full OpenSC, OVNP then does not load a system OpenSC such as Homebrew's `/opt/homebrew/lib/opensc-pkcs11.so`. Two OpenSC copies talking to one ePass2003 would each run their own secure-messaging session and could reset each other's. A library you add by hand in Settings is still loaded, so remove any copy of this module you added earlier.
+
+A bare `cargo run` binary has no bundle around it. To use the module there, open **Settings → Drivers → Add vendor library…** and choose `target/opensc-castle/out/opensc-castle-pkcs11.so`.
 
 ## Test it without OVNP
 

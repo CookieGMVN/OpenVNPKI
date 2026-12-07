@@ -28,26 +28,29 @@ Việc ký dùng phép toán RSA thô của thẻ: OpenSC băm và đệm dữ l
 Trên macOS có Homebrew:
 
 ```sh
-brew install autoconf automake libtool pkgconf openssl@3 cmocka
+brew install autoconf automake libtool pkgconf cmocka
 bash adapters/opensc-castle/build.sh          # thêm --clean để dựng lại từ đầu
 ```
 
 Script này sẽ:
 
-1. tải mã OpenSC bản 0.27.1 về `target/opensc-castle/src` và kiểm tra đúng commit,
-2. áp dụng `opensc-0.27.1-castle.patch` (các tệp build và danh sách trình giả lập), rồi chép các tệp nguồn mới từ `src/` vào,
-3. cấu hình và dựng OpenSC, sau đó chạy kiểm thử đơn vị của trình giả lập (`src/tests/unittests/ftcastle.c`),
-4. chép module ra **`target/opensc-castle/out/opensc-castle-pkcs11.so`**.
+1. tải OpenSSL 3.5.10, kiểm tra tệp nén với mã SHA-256 đã được công bố, rồi dựng nó thành thư viện tĩnh có sẵn provider "legacy" bên trong,
+2. tải mã OpenSC bản 0.27.1 về `target/opensc-castle/src` và kiểm tra đúng commit,
+3. áp dụng `opensc-0.27.1-castle.patch` (các tệp build và danh sách trình giả lập), rồi chép các tệp nguồn mới từ `src/` vào,
+4. cấu hình và dựng OpenSC, sau đó chạy kiểm thử đơn vị của trình giả lập (`src/tests/unittests/ftcastle.c`),
+5. chép module ra **`target/opensc-castle/out/opensc-castle-pkcs11.so`**, cùng giấy phép của OpenSC và OpenSSL và một ghi chú về nơi lấy mã nguồn, vào `target/opensc-castle/out/licenses/`.
 
 Thư mục `target/` không được đưa vào git. Không có gì được cài vào hệ thống.
 
-Module có sẵn bản libopensc riêng, liên kết tĩnh bên trong, và không đọc tệp `opensc.conf` của hệ thống. Vì vậy nó chạy được cùng tiến trình với module `/opt/homebrew/lib/opensc-pkcs11.so` của Homebrew, module mà OVNP cũng nạp. Script dùng `otool -L` để kiểm tra rằng module không liên kết tới thư viện động libopensc nào.
+Module tự chứa đủ mọi thứ: libopensc và OpenSSL được liên kết tĩnh bên trong, và nó không nạp gì ngoài `/usr/lib` và `/System`, nên chạy được trên máy Mac không có Homebrew. Nó không đọc tệp `opensc.conf` của hệ thống hay tệp `openssl.cnf` nào: các đường dẫn gắn sẵn trong module đều nằm dưới `/nonexistent/ovnp`, một thư mục chỉ quản trị viên mới tạo được. Script kiểm tra cả hai điều này bằng `otool -L` và `strings`, và dừng lại nếu có điều nào sai. Module cần macOS 11 trở lên, trên máy Apple Silicon.
 
 ## Dùng trong OVNP
 
-1. Dựng module như trên.
-2. Trong OVNP, mở **Cài đặt → Trình điều khiển → Thêm thư viện của nhà cung cấp…** rồi chọn `target/opensc-castle/out/opensc-castle-pkcs11.so`. Nếu muốn sửa tệp cài đặt, hãy thêm đường dẫn đầy đủ vào `custom_modules`.
-3. Cắm token. Trang **Token** sẽ hiện token "Feitian Castle" cùng chứng thư số của nó.
+Module được đóng gói sẵn trong ứng dụng: `scripts/make-dev-app.sh` dựng nó và chép vào `OpenVNPKI.app/Contents/Frameworks/`, và OVNP nạp nó từ đó. **Cài đặt → Trình điều khiển** ghi nó là "Có sẵn". Khi cắm token, trang **Token** sẽ hiện token "Feitian Castle" cùng chứng thư số của nó.
+
+Vì module này là một bản OpenSC đầy đủ, OVNP sẽ không nạp bản OpenSC của hệ thống, chẳng hạn `/opt/homebrew/lib/opensc-pkcs11.so` của Homebrew. Hai bản OpenSC cùng làm việc với một token ePass2003 sẽ mỗi bản chạy một phiên bảo mật (secure messaging) riêng và có thể làm hỏng phiên của nhau. Thư viện bạn tự thêm trong Cài đặt vẫn được nạp, vì vậy hãy xóa bản module này nếu trước đây bạn đã tự thêm nó.
+
+Tệp thực thi chạy bằng `cargo run` không nằm trong gói ứng dụng nào. Để dùng module trong trường hợp đó, hãy mở **Cài đặt → Trình điều khiển → Thêm thư viện của nhà cung cấp…** rồi chọn `target/opensc-castle/out/opensc-castle-pkcs11.so`.
 
 ## Thử mà không cần OVNP
 

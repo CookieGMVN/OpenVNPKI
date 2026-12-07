@@ -3,6 +3,10 @@
 # a real app: it gets its own bundle id (vn.openvnpki.ovnp) and shows up in
 # System Settings > Notifications once it has posted a notification.
 #
+# The bundle carries OVNP's OpenSC build (adapters/opensc-castle) in
+# Contents/Frameworks, with its licenses in Contents/Resources/licenses.
+# Building it needs the tools listed in adapters/opensc-castle/build.sh.
+#
 # For development only. The bundle is ad-hoc signed, not notarized.
 #
 # Usage: scripts/make-dev-app.sh
@@ -12,12 +16,17 @@ set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 cargo build -p ovnp --manifest-path "$root/Cargo.toml"
+bash "$root/adapters/opensc-castle/build.sh"
+opensc_out="$root/target/opensc-castle/out"
 
 app="$root/target/debug/OpenVNPKI.app"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/app/Cargo.toml" | head -1)
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/licenses" "$app/Contents/Frameworks"
 cp "$root/target/debug/ovnp" "$app/Contents/MacOS/ovnp"
+# The name must match BUNDLED_MODULE_FILE in crates/pkcs11/src/discovery.rs.
+cp "$opensc_out/opensc-castle-pkcs11.so" "$app/Contents/Frameworks/opensc-castle-pkcs11.so"
+cp "$opensc_out/licenses/"* "$app/Contents/Resources/licenses/"
 sips -s format icns "$root/app/assets/icon-256.png" \
     --out "$app/Contents/Resources/AppIcon.icns" >/dev/null
 
@@ -40,7 +49,10 @@ cat > "$app/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
-codesign --force --sign - "$app" >/dev/null 2>&1
+# Nested code first, then the bundle that seals it.
+codesign --force --sign - "$app/Contents/Frameworks/opensc-castle-pkcs11.so"
+codesign --force --sign - "$app"
+codesign --verify --strict "$app"
 # Tell Launch Services about the bundle, so the notification library finds
 # vn.openvnpki.ovnp.
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$app"

@@ -49,6 +49,8 @@ pub fn parse_port(text: &str) -> Result<u16, String> {
 pub struct Driver {
     pub path: PathBuf,
     pub custom: bool,
+    /// OVNP's own OpenSC, shipped inside the app.
+    pub bundled: bool,
     /// The file is there (a custom library may have been deleted).
     pub found: bool,
     /// Labels of the plugged-in tokens it serves.
@@ -70,6 +72,7 @@ pub fn drivers(found: &[ModuleInfo], custom: &[PathBuf], tokens: &[TokenInfo]) -
         .map(|m| Driver {
             path: m.path.clone(),
             custom: m.source == ModuleSource::Custom,
+            bundled: m.source == ModuleSource::Bundled,
             found: true,
             tokens: serves(&m.path),
         })
@@ -79,12 +82,29 @@ pub fn drivers(found: &[ModuleInfo], custom: &[PathBuf], tokens: &[TokenInfo]) -
             out.push(Driver {
                 path: p.clone(),
                 custom: true,
+                bundled: false,
                 found: false,
                 tokens: Vec::new(),
             });
         }
     }
     out
+}
+
+impl Driver {
+    /// The locale key of the status shown next to the driver.
+    pub fn status_key(&self) -> &'static str {
+        let in_use = !self.tokens.is_empty();
+        match (self.found, in_use) {
+            (false, _) => "settings.driver_missing",
+            (true, true) if self.custom => "settings.driver_added_in_use",
+            (true, false) if self.custom => "settings.driver_added",
+            (true, true) if self.bundled => "settings.driver_bundled_in_use",
+            (true, false) if self.bundled => "settings.driver_bundled",
+            (true, true) => "settings.driver_found_in_use",
+            (true, false) => "settings.driver_found",
+        }
+    }
 }
 
 /// A readable name for a PKCS#11 library file.
@@ -232,15 +252,12 @@ pub fn show(
                 }
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    let in_use = !d.tokens.is_empty();
-                    let (key, color) = match (d.found, d.custom, in_use) {
-                        (false, _, _) => ("settings.driver_missing", pal.warn),
-                        (true, false, true) => ("settings.driver_found_in_use", pal.ok),
-                        (true, false, false) => ("settings.driver_found", pal.weak),
-                        (true, true, true) => ("settings.driver_added_in_use", pal.ok),
-                        (true, true, false) => ("settings.driver_added", pal.weak),
+                    let color = match (d.found, d.tokens.is_empty()) {
+                        (false, _) => pal.warn,
+                        (true, false) => pal.ok,
+                        (true, true) => pal.weak,
                     };
-                    ui.label(RichText::new(t!(key)).color(color));
+                    ui.label(RichText::new(t!(d.status_key())).color(color));
                     if d.custom {
                         let remove = egui::Button::new(
                             RichText::new(t!("settings.driver_remove")).size(theme::NOTE),
@@ -343,5 +360,22 @@ mod tests {
         assert!(!rows[1].found && rows[1].custom);
         assert_eq!(driver_name(&rows[0].path), "OpenSC");
         assert_eq!(driver_name(&rows[1].path), "libvendor.dylib");
+    }
+
+    #[test]
+    fn the_bundled_opensc_is_labelled_bundled() {
+        let found = vec![ModuleInfo {
+            path: "/A.app/Contents/Frameworks/opensc-castle-pkcs11.so".into(),
+            source: ModuleSource::Bundled,
+        }];
+        let rows = drivers(&found, &[], &[]);
+        assert!(rows[0].bundled && !rows[0].custom);
+        assert_eq!(rows[0].status_key(), "settings.driver_bundled");
+        let in_use = Driver {
+            tokens: vec!["Feitian Castle".into()],
+            ..rows[0].clone()
+        };
+        assert_eq!(in_use.status_key(), "settings.driver_bundled_in_use");
+        assert_eq!(driver_name(&rows[0].path), "OpenSC");
     }
 }

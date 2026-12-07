@@ -63,7 +63,7 @@ sequenceDiagram
 
 ## What works today
 
-- Finds plugged-in tokens through OpenSC, through vendor drivers installed in known locations, or through any PKCS#11 library you add in Settings.
+- Finds plugged-in tokens through its built-in OpenSC (which also reads MATBAO-CA's "Castle" tokens), through vendor drivers installed in known locations, or through any PKCS#11 library you add in Settings.
 - Shows each certificate: holder, tax code (MST) or ID number, issuer, validity and PIN state. You can export it.
 - Serves the [OVNP Local Signing Protocol](docs/protocol/ovnp-local-signing-protocol-v1.md) on `127.0.0.1:52080`: `GET /v1/status`, `GET /v1/certificates`, `POST /v1/sign` (RSA, or ECDSA P-256, over a SHA-256 digest) and `POST /v1/sign/xml`.
 - Signs e-invoices in the Tax Department's XML format as the seller. The website sends the whole invoice; OVNP reads it, shows the invoice number, buyer and total in the approval dialog, warns when the seller's tax code is not the certificate's, and returns the invoice signed. This is new and has not yet been checked against a real Tax Department invoice.
@@ -73,9 +73,9 @@ sequenceDiagram
 
 | Token | How OVNP reaches it | Tested |
 |---|---|---|
-| Feitian ePass2003 from MATBAO-CA ("Castle" layout) | OVNP's [OpenSC adapter](adapters/opensc-castle/) | Signing works on a real token |
+| Feitian ePass2003 from MATBAO-CA ("Castle" layout) | OVNP's built-in OpenSC, with its [Castle adapter](adapters/opensc-castle/) | Signing works on a real token |
 | SoftHSM 2 (software test token) | its PKCS#11 library | Automated tests, including end-to-end signing |
-| Tokens supported by OpenSC | OpenSC | Should work; not yet tested by us |
+| Tokens supported by OpenSC | OVNP's built-in OpenSC | Should work; not yet tested by us |
 | Tokens with a CA's own driver (VNPT-CA, Viettel-CA, FPT-CA, BKAV-CA, …) | the CA's PKCS#11 library, found automatically or added in Settings | Not yet tested |
 
 Tried OVNP with a token that is not in this table? Please [report it](https://github.com/CookieGMVN/OpenVNPKI/issues/new/choose), whether it worked or not.
@@ -156,4 +156,4 @@ To build, test and run OVNP with a software test token, see [docs/development.md
 - Protocol specification (`docs/protocol/`): [CC BY 4.0](docs/protocol/LICENSE.md).
 - The OpenSC adapter in [`adapters/opensc-castle/`](adapters/opensc-castle/): LGPL-2.1-or-later, like OpenSC.
 
-OpenSC and vendor PKCS#11 drivers keep their own licenses. OVNP does not bundle proprietary vendor drivers.
+The app bundle includes OVNP's OpenSC build (LGPL-2.1-or-later), with OpenSSL (Apache-2.0) linked into it. Their licenses, and where to get the source, are in `OpenVNPKI.app/Contents/Resources/licenses/`. Vendor PKCS#11 drivers keep their own licenses. OVNP does not bundle proprietary vendor drivers.

@@ -232,6 +232,19 @@ fi
 mkdir -p "$OUT/licenses"
 cp "$SRC/COPYING" "$OUT/licenses/OpenSC-COPYING.txt"
 cp "$OSSL_SRC/LICENSE.txt" "$OUT/licenses/OpenSSL-LICENSE.txt"
+cat >"$OUT/licenses/NOTICE.txt" <<EOF
+$MODULE is OpenSC $OPENSC_TAG (commit $OPENSC_COMMIT) with
+OVNP's Feitian Castle emulator, linked statically with OpenSSL $OPENSSL_VERSION.
+
+OpenSC is licensed under the GNU Lesser General Public License, version 2.1
+or later (OpenSC-COPYING.txt). Its source is at $OPENSC_URL;
+OVNP's changes and the script that builds this file are in
+adapters/opensc-castle/ at https://github.com/CookieGMVN/OpenVNPKI.
+You may replace $MODULE with your own build.
+
+OpenSSL is licensed under the Apache License, version 2.0
+(OpenSSL-LICENSE.txt). Source: $OPENSSL_URL
+EOF
 
 say "done: $OUT/$MODULE"
 printf '%s\n' "$deps"

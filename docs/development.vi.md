@@ -93,6 +93,8 @@ scripts/make-dev-app.sh
 target/debug/OpenVNPKI.app/Contents/MacOS/ovnp
 ```
 
+Gói ứng dụng còn chứa bản OpenSC riêng của OVNP, nên script sẽ dựng bản này trước. Việc dựng cần các công cụ liệt kê trong [adapters/opensc-castle/README.vi.md](../adapters/opensc-castle/README.vi.md#dựng-module).
+
 Tính năng ký không cần hộp thoại ("Không hỏi lại trong 10 phút") hiện đang tắt. Chỉ bản debug chạy với `OVNP_TEST_SILENT_GRANTS=1` mới bật nó, để một người kiểm tra rằng mỗi lần ký im lặng đều có thông báo.
 
 ## Ảnh chụp màn hình
@@ -109,7 +111,7 @@ OVNP_SCREENSHOT=out.png OVNP_SHOT_PAGE=tokens OVNP_SHOT_THEME=dark OVNP_SHOT_LAN
 
 ## Bộ chuyển đổi Feitian Castle
 
-Một số token ePass2003 của MATBAO-CA cần bản OpenSC riêng của OVNP. Xem [adapters/opensc-castle/README.vi.md](../adapters/opensc-castle/README.vi.md) để biết cách dựng và thêm nó vào OVNP.
+Một số token ePass2003 của MATBAO-CA cần bản OpenSC riêng của OVNP. Bản này được đóng gói sẵn trong gói ứng dụng do `scripts/make-dev-app.sh` tạo ra, và thay cho bản OpenSC của hệ thống. Xem [adapters/opensc-castle/README.vi.md](../adapters/opensc-castle/README.vi.md) để biết cách dựng nó, và cách dùng nó khi chạy bằng `cargo run`.
 
 ## Cấu trúc dự án
 

@@ -65,7 +65,7 @@ sequenceDiagram
 
 ## Đã làm được
 
-- Tìm các token đang cắm qua OpenSC, qua trình điều khiển của nhà cung cấp cài ở các vị trí đã biết, hoặc qua bất kỳ thư viện PKCS#11 nào bạn thêm trong Cài đặt.
+- Tìm các token đang cắm qua bản OpenSC có sẵn trong ứng dụng (đọc được cả token "Castle" của MATBAO-CA), qua trình điều khiển của nhà cung cấp cài ở các vị trí đã biết, hoặc qua bất kỳ thư viện PKCS#11 nào bạn thêm trong Cài đặt.
 - Hiển thị từng chứng thư số: chủ sở hữu, mã số thuế (MST) hoặc số định danh, tổ chức cấp, thời hạn và trạng thái PIN. Có thể xuất chứng thư ra tệp.
 - Cung cấp [Giao thức ký cục bộ OVNP](docs/protocol/ovnp-local-signing-protocol-v1.vi.md) tại `127.0.0.1:52080`: `GET /v1/status`, `GET /v1/certificates`, `POST /v1/sign` (RSA, hoặc ECDSA P-256, trên mã băm SHA-256) và `POST /v1/sign/xml`.
 - Ký hóa đơn điện tử theo định dạng XML của Tổng cục Thuế với vai trò người bán. Trang web gửi cả hóa đơn; OVNP tự đọc hóa đơn, hiển thị số hóa đơn, người mua và tổng tiền trong hộp thoại phê duyệt, cảnh báo khi mã số thuế người bán không phải mã số thuế trong chứng thư số, rồi trả về hóa đơn đã ký. Tính năng này mới, chưa được đối chiếu với hóa đơn thật của cơ quan thuế.
@@ -75,9 +75,9 @@ sequenceDiagram
 
 | Token | OVNP kết nối qua | Đã kiểm thử |
 |---|---|---|
-| Feitian ePass2003 của MATBAO-CA (cấu trúc "Castle") | [bộ chuyển đổi OpenSC](adapters/opensc-castle/README.vi.md) của OVNP | Đã ký được trên token thật |
+| Feitian ePass2003 của MATBAO-CA (cấu trúc "Castle") | bản OpenSC có sẵn trong OVNP, với [bộ chuyển đổi Castle](adapters/opensc-castle/README.vi.md) | Đã ký được trên token thật |
 | SoftHSM 2 (token phần mềm dùng để thử) | thư viện PKCS#11 của nó | Kiểm thử tự động, kể cả ký đầu-cuối |
-| Các token OpenSC hỗ trợ | OpenSC | Dự kiến chạy được; chúng tôi chưa thử |
+| Các token OpenSC hỗ trợ | bản OpenSC có sẵn trong OVNP | Dự kiến chạy được; chúng tôi chưa thử |
 | Token dùng trình điều khiển riêng của CA (VNPT-CA, Viettel-CA, FPT-CA, BKAV-CA, …) | thư viện PKCS#11 của CA, được tìm tự động hoặc thêm trong Cài đặt | Chưa thử |
 
 Bạn đã thử OVNP với token chưa có trong bảng? Hãy [báo cho chúng tôi](https://github.com/CookieGMVN/OpenVNPKI/issues/new/choose), dù chạy được hay không.
@@ -158,4 +158,4 @@ Chúng tôi rất hoan nghênh báo lỗi, báo cáo về token và góp ý cho 
 - Đặc tả giao thức (`docs/protocol/`): [CC BY 4.0](docs/protocol/LICENSE.md).
 - Bộ chuyển đổi OpenSC trong [`adapters/opensc-castle/`](adapters/opensc-castle/): LGPL-2.1-or-later, giống OpenSC.
 
-OpenSC và các trình điều khiển PKCS#11 của nhà cung cấp giữ giấy phép riêng của chúng. OVNP không đóng gói kèm trình điều khiển độc quyền của nhà cung cấp.
+Gói ứng dụng có kèm bản OpenSC của OVNP (LGPL-2.1-or-later), trong đó liên kết sẵn OpenSSL (Apache-2.0). Giấy phép của chúng, và nơi lấy mã nguồn, nằm trong `OpenVNPKI.app/Contents/Resources/licenses/`. Các trình điều khiển PKCS#11 của nhà cung cấp giữ giấy phép riêng của chúng. OVNP không đóng gói kèm trình điều khiển độc quyền của nhà cung cấp.
