@@ -398,6 +398,14 @@ fn refuses_documents_it_cannot_show_or_sign_safely() {
             &INVOICE.replace("<TChat>", "<DSCKS/><TChat>"),
             "DSCKS appears outside its place",
         ),
+        (
+            &INVOICE.replace("<TChat>", "<Ten>CÔNG TY KHÁC</Ten><TChat>"),
+            "Ten appears outside its place",
+        ),
+        (
+            &INVOICE.replace("<PBan>", "<MST>0109998887</MST><PBan>"),
+            "MST appears outside its place",
+        ),
         // libxml2 treats xml:id as an id whatever the schema says.
         (
             &INVOICE.replace("<PBan>", "<PBan xml:id=\"data\">"),
@@ -449,6 +457,18 @@ fn refuses_documents_it_cannot_show_or_sign_safely() {
                         .collect::<Vec<_>>()
                         .join(" ")
                 ),
+            ),
+            "namespaces",
+        ),
+        // Counted before parsing, so the parser never resolves names
+        // against thousands of declarations: this document is also
+        // malformed, and the namespace bound is what refuses it.
+        (
+            &format!(
+                "{}<HDon>",
+                (0..20)
+                    .map(|i| format!("<e{i} xmlns:p{i}=\"urn:p{i}\">"))
+                    .collect::<String>()
             ),
             "namespaces",
         ),

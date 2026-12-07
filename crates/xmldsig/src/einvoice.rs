@@ -238,9 +238,10 @@ fn check_declaration(xml: &str) -> Result<(), XmlError> {
     Ok(())
 }
 
-/// Refuses nesting deeper than [`MAX_DEPTH`] and elements with more than
-/// [`MAX_ATTRIBUTES`] attributes (namespace declarations included), with a
-/// single pass over the text before it is parsed. The scan only needs to
+/// Refuses nesting deeper than [`MAX_DEPTH`], elements with more than
+/// [`MAX_ATTRIBUTES`] attributes (namespace declarations included) and more
+/// than [`MAX_NAMESPACES`] namespace declarations in scope, with a single
+/// pass over the text before it is parsed. The scan only needs to
 /// count tags correctly in well-formed XML; anything else is refused by the
 /// parser afterwards.
 fn check_shape(xml: &str) -> Result<(), XmlError> {
@@ -251,7 +252,9 @@ fn check_shape(xml: &str) -> Result<(), XmlError> {
             .position(|w| w == end)
             .map_or(b.len(), |p| from + p + end.len())
     };
-    let (mut i, mut depth) = (0, 0usize);
+    // Namespace declarations made by each open element, innermost last, and
+    // their sum: an upper bound on the namespaces in scope.
+    let (mut i, mut open, mut in_scope) = (0, Vec::<usize>::new(), 0usize);
     while i < b.len() {
         if b[i] != b'<' {
             i += 1;
@@ -267,15 +270,24 @@ fn check_shape(xml: &str) -> Result<(), XmlError> {
         } else if rest.starts_with(b"<!") {
             i = skip_past(i, b">");
         } else if rest.starts_with(b"</") {
-            depth = depth.saturating_sub(1);
+            in_scope -= open.pop().unwrap_or(0);
             i = skip_past(i, b">");
         } else {
-            let (mut j, mut quote, mut attributes) = (i + 1, None, 0usize);
+            let (mut j, mut quote) = (i + 1, None);
+            let (mut attributes, mut declared) = (0usize, 0usize);
             while j < b.len() {
                 match (quote, b[j]) {
                     (None, b'>') => break,
                     (None, q @ (b'"' | b'\'')) => quote = Some(q),
                     (None, b'=') => attributes += 1,
+                    (None, c) if c.is_ascii_whitespace() && b[j + 1..].starts_with(b"xmlns") => {
+                        if matches!(
+                            b.get(j + 6),
+                            Some(b'=' | b':') | Some(b' ' | b'\t' | b'\r' | b'\n')
+                        ) {
+                            declared += 1;
+                        }
+                    }
                     (Some(q), c) if c == q => quote = None,
                     _ => {}
                 }
@@ -286,9 +298,15 @@ fn check_shape(xml: &str) -> Result<(), XmlError> {
                     "an element has more than {MAX_ATTRIBUTES} attributes"
                 )));
             }
+            if in_scope + declared > MAX_NAMESPACES {
+                return Err(refused(format!(
+                    "more than {MAX_NAMESPACES} namespaces are in scope on one element"
+                )));
+            }
             if b.get(j.wrapping_sub(1)) != Some(&b'/') {
-                depth += 1;
-                if depth > MAX_DEPTH {
+                open.push(declared);
+                in_scope += declared;
+                if open.len() > MAX_DEPTH {
                     return Err(refused(format!(
                         "elements are nested more than {MAX_DEPTH} deep"
                     )));
@@ -352,6 +370,8 @@ const PLACES: &[(&str, &[&[&str]])] = &[
     ("TToan", &[&["NDHDon"]]),
     ("TgTTTBSo", &[&["NDHDon", "TToan"]]),
     ("HVTNMHang", &[&["NDHDon", "NMua"]]),
+    ("Ten", &[&["NDHDon", "NBan"], &["NDHDon", "NMua"]]),
+    ("MST", &[&["NDHDon", "NBan"], &["NDHDon", "NMua"]]),
     ("HDon", &[]),
     ("DLHDon", &[]),
     ("DSCKS", &[]),
