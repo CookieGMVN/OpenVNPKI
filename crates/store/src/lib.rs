@@ -248,6 +248,7 @@ mod tests {
                 origin: format!("https://s{i}.example"),
                 last_attempt: t0 + time::Duration::seconds(i),
                 document: None,
+                user_denied: false,
             });
         }
         fs::write(

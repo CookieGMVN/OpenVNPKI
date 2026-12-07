@@ -490,7 +490,7 @@ impl OvnpApp {
                 // Cannot fail: the gateway only sends normalized origins.
                 let _ = sites.allow(&origin, SiteKind::Website);
             } else {
-                sites.block(&origin, None, OffsetDateTime::now_utc());
+                sites.deny_by_user(&origin, OffsetDateTime::now_utc());
             }
         }
         // A site that has to ask to connect holds no grant from before.

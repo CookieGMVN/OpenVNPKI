@@ -34,10 +34,15 @@ pub struct BlockedSite {
     pub last_attempt: OffsetDateTime,
     #[serde(default)]
     pub document: Option<String>,
+    /// The user said no to this origin. Such entries are never dropped to
+    /// make room: only automatic ones count against [`MAX_BLOCKED`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub user_denied: bool,
 }
 
-/// Most blocked origins kept. A page can mint endless subdomains, so the
-/// list is capped; the entry with the oldest attempt goes first. A dropped
+/// Most automatically blocked origins kept. A page can mint endless
+/// subdomains, so the list is capped; the automatic entry with the oldest
+/// attempt goes first. Origins the user denied are never dropped. A dropped
 /// origin is unknown again, never allowed.
 pub const MAX_BLOCKED: usize = 200;
 
@@ -135,22 +140,40 @@ impl Sites {
                     origin: o,
                     last_attempt: at,
                     document,
+                    user_denied: false,
                 });
                 self.trim_blocked();
             }
         }
     }
 
-    /// Drops the oldest blocked entries until at most [`MAX_BLOCKED`] remain.
+    /// Records that the user said no to `origin`. Does nothing for allowed
+    /// or invalid origins.
+    pub fn deny_by_user(&mut self, origin: &str, at: OffsetDateTime) {
+        let Some(o) = normalize_origin(origin) else {
+            return;
+        };
+        self.block(&o, None, at);
+        if let Some(b) = self.blocked.iter_mut().find(|b| b.origin == o) {
+            b.user_denied = true;
+        }
+        self.trim_blocked();
+    }
+
+    /// Drops the oldest automatic entries until the list holds at most
+    /// [`MAX_BLOCKED`] entries, or only user denials are left.
     pub fn trim_blocked(&mut self) {
         while self.blocked.len() > MAX_BLOCKED {
-            let oldest = self
+            let Some(oldest) = self
                 .blocked
                 .iter()
                 .enumerate()
+                .filter(|(_, b)| !b.user_denied)
                 .min_by_key(|(_, b)| b.last_attempt)
                 .map(|(i, _)| i)
-                .expect("list is not empty");
+            else {
+                break;
+            };
             self.blocked.remove(oldest);
         }
     }
@@ -223,6 +246,36 @@ mod tests {
         let _ = t0;
         assert_eq!(sites.allowed, allowed);
         assert!(!sites.is_allowed("https://s0.example"));
+    }
+
+    #[test]
+    fn user_denial_survives_a_flood_of_automatic_blocks() {
+        let mut sites = Sites::default();
+        let t0 = OffsetDateTime::UNIX_EPOCH;
+        sites.deny_by_user("https://denied.example", t0);
+        fill_blocked(&mut sites, MAX_BLOCKED * 2);
+        assert!(
+            sites
+                .blocked
+                .iter()
+                .any(|b| b.origin == "https://denied.example")
+        );
+        assert_eq!(sites.blocked.len(), MAX_BLOCKED);
+    }
+
+    #[test]
+    fn refused_attempt_keeps_the_user_denial_mark() {
+        let mut sites = Sites::default();
+        let t0 = OffsetDateTime::UNIX_EPOCH;
+        sites.deny_by_user("https://denied.example", t0);
+        sites.block(
+            "https://denied.example",
+            None,
+            t0 + time::Duration::seconds(5),
+        );
+        let b = &sites.blocked[0];
+        assert!(b.user_denied);
+        assert_eq!(b.last_attempt, t0 + time::Duration::seconds(5));
     }
 
     #[test]

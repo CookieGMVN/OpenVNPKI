@@ -263,11 +263,11 @@ async fn admit(app: &App, origin: &str) -> bool {
                     .allow(origin, SiteKind::Website);
             } else {
                 // Recorded before the lock is released, so waiters see it.
-                app.state.sites.write().expect("sites lock").block(
-                    origin,
-                    None,
-                    time::OffsetDateTime::now_utc(),
-                );
+                app.state
+                    .sites
+                    .write()
+                    .expect("sites lock")
+                    .deny_by_user(origin, time::OffsetDateTime::now_utc());
             }
             yes
         }
