@@ -119,7 +119,7 @@ For e-invoices, send the invoice itself to `POST /v1/sign/xml` with `profile: "v
 
 ## Roadmap
 
-- **Milestone 2:** XML signing for e-invoices (done; to be checked against real invoices) and tax filings, PDF signing, timestamps from the Government CA's TSA, a local HTTPS certificate (for Safari), a JS SDK, and Change PIN.
+- **Milestone 2:** XML signing for e-invoices (done; to be checked against real invoices) and tax filings, PDF signing, timestamps from the Government CA's TSA, a local HTTPS certificate (for Safari), a JS SDK, and Change PIN (done).
 - **Milestone 3:** Windows and Linux, installers, code signing and auto-update.
 - **Later:** adapters for the local protocols of existing CA plugins, so that sites built for those plugins work with OVNP unchanged.
 
