@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use ovnp_core::LogEntry;
 use time::{Duration, OffsetDateTime};
 
-use crate::{StoreError, atomic_write};
+use crate::{StoreError, atomic_write, owner_only, secure_dir, tighten_file};
 
 /// How many of the newest entries are kept in memory for the app's lists.
 /// The file keeps every entry until it is pruned.
@@ -48,12 +48,10 @@ impl RequestLog {
         let mut line = serde_json::to_vec(e)?;
         line.push(b'\n');
         if let Some(dir) = self.path.parent() {
-            fs::create_dir_all(dir)?;
+            secure_dir(dir)?;
         }
-        let mut f = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)?;
+        let mut f = owner_only(OpenOptions::new().create(true).append(true)).open(&self.path)?;
+        tighten_file(&f)?;
         f.write_all(&line)?;
         self.entries.push_back(e.clone());
         while self.entries.len() > self.memory_entries {
@@ -166,6 +164,22 @@ mod tests {
         assert_eq!(log.recent(10).len(), 2);
         let reopened = RequestLog::open(&p).unwrap();
         assert_eq!(reopened.recent(10).len(), 3);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn request_log_file_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("requests.jsonl");
+        let t = OffsetDateTime::UNIX_EPOCH;
+        let mut log = RequestLog::open(&p).unwrap();
+        log.append(&entry(t)).unwrap();
+        assert_eq!(mode(&p), 0o600);
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o644)).unwrap();
+        log.append(&entry(t)).unwrap();
+        assert_eq!(mode(&p), 0o600);
     }
 
     #[test]

@@ -31,15 +31,57 @@ pub fn default_config_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(".ovnp"))
 }
 
-/// Writes `bytes` to `path` atomically: temp file in the same dir, fsync, rename.
+/// Creates `dir` if needed and makes it readable only by its owner (Unix).
+pub(crate) fn secure_dir(dir: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+/// New files opened through these options are owner-only (0600, Unix).
+pub(crate) fn owner_only(opts: &mut fs::OpenOptions) -> &mut fs::OpenOptions {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts
+}
+
+/// Tightens an existing file to owner-only (0600, Unix): the mode given at
+/// creation does not change a file that already exists.
+pub(crate) fn tighten_file(f: &fs::File) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        f.set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
+    #[cfg(not(unix))]
+    let _ = f;
+    Ok(())
+}
+
+/// Writes `bytes` to `path` atomically: temp file in the same dir, fsync,
+/// rename. The directory and the file end up owner-only.
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
     let dir = path.parent().unwrap_or(Path::new("."));
-    fs::create_dir_all(dir)?;
+    secure_dir(dir)?;
     let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
     tmp_name.push(".tmp");
     let tmp = dir.join(tmp_name);
     {
-        let mut f = fs::File::create(&tmp)?;
+        let mut f = owner_only(
+            fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true),
+        )
+        .open(&tmp)?;
+        tighten_file(&f)?;
         f.write_all(bytes)?;
         f.sync_all()?;
     }
@@ -74,7 +116,7 @@ pub struct Store {
 
 impl Store {
     pub fn open(dir: &Path) -> Result<Store, StoreError> {
-        fs::create_dir_all(dir)?;
+        secure_dir(dir)?;
         let settings = load_json::<Settings>(&dir.join("settings.json"))?.unwrap_or_default();
         let mut sites = load_json::<Sites>(&dir.join("sites.json"))?.unwrap_or_default();
         let before = sites.clone();
@@ -134,6 +176,46 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let s = Store::open(d.path()).unwrap();
         (d, s)
+    }
+
+    #[cfg(unix)]
+    fn mode(p: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(p).unwrap().permissions().mode() & 0o777
+    }
+
+    #[cfg(unix)]
+    fn set_mode(p: &Path, m: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(p, fs::Permissions::from_mode(m)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn new_store_dir_and_files_are_owner_only() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("sub");
+        let mut s = Store::open(&dir).unwrap();
+        s.save_settings(Settings::default()).unwrap();
+        s.save_sites(Sites::default()).unwrap();
+        assert_eq!(mode(&dir), 0o700);
+        assert_eq!(mode(&dir.join("settings.json")), 0o600);
+        assert_eq!(mode(&dir.join("sites.json")), 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn existing_loose_permissions_are_tightened() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("sub");
+        fs::create_dir(&dir).unwrap();
+        set_mode(&dir, 0o755);
+        fs::write(dir.join("sites.json"), r#"{"allowed":[],"blocked":[]}"#).unwrap();
+        set_mode(&dir.join("sites.json"), 0o644);
+        let mut s = Store::open(&dir).unwrap();
+        s.save_sites(s.sites().clone()).unwrap();
+        assert_eq!(mode(&dir), 0o700);
+        assert_eq!(mode(&dir.join("sites.json")), 0o600);
     }
 
     #[test]
