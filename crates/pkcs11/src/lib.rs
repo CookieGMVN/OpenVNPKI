@@ -5,7 +5,10 @@ mod discovery;
 mod worker;
 
 pub use cert::parse_cert;
-pub use discovery::{ModuleInfo, ModuleSource, discover_modules, known_module_paths};
+pub use discovery::{
+    BUNDLED_MODULE_FILE, ModuleInfo, ModuleSource, bundled_module_for_exe, bundled_module_path,
+    discover_from, discover_modules, known_module_paths,
+};
 pub use worker::{
     PinFlags, TokenEvent, TokenHandle, pin_state_from_flags, precheck, require_user_pin,
     spawn_worker,

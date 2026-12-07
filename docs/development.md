@@ -91,6 +91,8 @@ scripts/make-dev-app.sh
 target/debug/OpenVNPKI.app/Contents/MacOS/ovnp
 ```
 
+The bundle also carries OVNP's own OpenSC build, so the script builds that first. It needs the tools listed in [adapters/opensc-castle/README.md](../adapters/opensc-castle/README.md#build).
+
 Signing without a dialog ("Don't ask again for 10 minutes") is off for now. Only debug builds started with `OVNP_TEST_SILENT_GRANTS=1` turn it on, so that a person can check that every silent signature raises a notification.
 
 ## Screenshots
@@ -107,7 +109,7 @@ Never take screenshots with a real token plugged in and its driver loaded. A rea
 
 ## The Feitian Castle adapter
 
-Some MATBAO-CA ePass2003 tokens need OVNP's own OpenSC build. See [adapters/opensc-castle/README.md](../adapters/opensc-castle/README.md) for how to build it and add it to OVNP.
+Some MATBAO-CA ePass2003 tokens need OVNP's own OpenSC build. It ships inside the app bundle that `scripts/make-dev-app.sh` makes, and replaces a system OpenSC there. See [adapters/opensc-castle/README.md](../adapters/opensc-castle/README.md) for how it is built, and how to use it with a bare `cargo run`.
 
 ## Project layout
 

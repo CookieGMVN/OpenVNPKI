@@ -680,8 +680,9 @@ fn diff_events(old: &[TokenInfo], new: &[TokenInfo], replugged: &[String]) -> Ve
 }
 
 /// Preference when two modules expose the same token, lower first: a
-/// library the user added, then other drivers (a CA's own), then OpenSC.
-/// OVNP's own `opensc-castle-pkcs11` adapter is not OpenSC here.
+/// library the user added, then other drivers (a CA's own), then OpenSC,
+/// bundled or not. A hand-built `opensc-castle-pkcs11` found outside the
+/// bundle is not OpenSC here.
 fn module_rank(info: &ModuleInfo) -> u8 {
     let opensc = info
         .path
@@ -690,6 +691,7 @@ fn module_rank(info: &ModuleInfo) -> u8 {
         .is_some_and(|n| n.starts_with("opensc-pkcs11"));
     match info.source {
         ModuleSource::Custom => 0,
+        ModuleSource::Bundled => 2,
         ModuleSource::System if opensc => 2,
         ModuleSource::System => 1,
     }
@@ -1051,6 +1053,23 @@ mod tests {
             )),
             2
         );
+    }
+
+    /// The bundled OpenSC is OpenSC: a CA's own driver and a library the
+    /// user added still win for a token they both serve.
+    #[test]
+    fn the_bundled_module_ranks_as_opensc() {
+        use crate::discovery::ModuleSource;
+        let bundled = ModuleInfo {
+            path: PathBuf::from("/A.app/Contents/Frameworks/opensc-castle-pkcs11.so"),
+            source: ModuleSource::Bundled,
+        };
+        let vendor = ModuleInfo {
+            path: PathBuf::from("/x/vendor.dylib"),
+            source: ModuleSource::System,
+        };
+        assert_eq!(module_rank(&bundled), 2);
+        assert!(module_rank(&vendor) < module_rank(&bundled));
     }
 
     #[test]
