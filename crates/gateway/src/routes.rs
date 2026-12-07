@@ -594,6 +594,8 @@ fn pdf_error(e: &ovnp_pdfsign::PdfError) -> ApiError {
     match e {
         // Something about the requested box; the site can retry without it.
         PdfError::BadBox(_) | PdfError::UnsupportedChar(_) => ApiError::BAD_REQUEST,
+        // Our own limit or a bug, not a fault in the user's file.
+        PdfError::Internal(_) => ApiError::INTERNAL,
         _ => ApiError::BAD_DOCUMENT,
     }
 }
@@ -824,10 +826,16 @@ async fn sign_pdf_flow(
                         url: site_url,
                     })
                     .await
-                    .map_err(|_| OvnpError::TimestampFailed)?;
+                    .map_err(|e| {
+                        eprintln!("ovnp: timestamp failed: {e:?}");
+                        OvnpError::TimestampFailed
+                    })?;
                 let stamp =
                     ovnp_cms::check_ts_response(&answer.der, &ts_req, OffsetDateTime::now_utc())
-                        .map_err(|_| OvnpError::TimestampFailed)?;
+                        .map_err(|e| {
+                            eprintln!("ovnp: timestamp failed: {e:?}");
+                            OvnpError::TimestampFailed
+                        })?;
                 // The host that answered, not the one the dialog named.
                 token = Some((stamp, answer.host));
             }
@@ -1163,5 +1171,30 @@ fn forget_if_removed(app: &App, serial: &str, e: &OvnpError) {
             .lock()
             .expect("policy lock")
             .forget_token(serial);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ovnp_pdfsign::PdfError;
+
+    fn pair(e: ApiError) -> (StatusCode, &'static str) {
+        (e.0, e.1)
+    }
+
+    #[test]
+    fn pdf_error_maps_each_kind() {
+        let doc = pair(ApiError::BAD_DOCUMENT);
+        let req = pair(ApiError::BAD_REQUEST);
+        assert_eq!(pair(pdf_error(&PdfError::BadBox("x"))), req);
+        assert_eq!(pair(pdf_error(&PdfError::UnsupportedChar('x'))), req);
+        assert_eq!(pair(pdf_error(&PdfError::Encrypted)), doc);
+        assert_eq!(pair(pdf_error(&PdfError::Unreadable)), doc);
+        // Our own failure is not the user's file being broken.
+        assert_eq!(
+            pair(pdf_error(&PdfError::Internal("x".into()))),
+            pair(ApiError::INTERNAL)
+        );
     }
 }

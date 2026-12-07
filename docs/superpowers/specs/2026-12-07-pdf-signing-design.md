@@ -255,7 +255,7 @@ Any failure fails the request with `internal`, and the output is dropped.
 - A new route with its own body limit (22 MiB) and read deadline.
 - A semaphore of 2 for PDF work, separate from the XML one.
 - The flow: decode → inspect and prepare (blocking thread) → approval and sign (`run_sign`) → build the CMS → timestamp (async, with the filter) → finish and self-check (blocking thread) → respond.
-- The request log records the file name, the title, the page count and the TSA host. It never records the file or its digest beyond what XML logs.
+- The request log records the document name (the PDF's title, else the file name, else "PDF"). It never records the file or its digest.
 
 ### JS SDK
 

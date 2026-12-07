@@ -119,9 +119,9 @@ export interface PdfAppearance {
   height: number;
 }
 
-/** `true` (default): the site's server if given, else the user's, else the
+/** `true` (default): the server in the user's OVNP Settings, else the
  * Government CA's. `false`: no timestamp (PAdES B-B). `{ url }`: this server
- * first. */
+ * first; only this form names the site's own server. */
 export type PdfTimestamp = boolean | { url: string };
 
 export interface PdfSignResult {

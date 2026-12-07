@@ -311,11 +311,23 @@ test("helpText timestamp_failed en/vi", () => {
   const e = new OvnpError("timestamp_failed", 502, "x");
   assert.equal(
     helpText(e),
-    "The timestamp server did not answer. Try again, or ask the site to sign without a timestamp.",
+    "The timestamp server could not provide a valid timestamp. Try again, or ask the site to sign without a timestamp.",
   );
   assert.equal(
     helpText(e, "vi"),
-    "Máy chủ dấu thời gian không trả lời. Hãy thử lại, hoặc đề nghị trang web ký không kèm dấu thời gian.",
+    "Máy chủ dấu thời gian không cấp được dấu thời gian hợp lệ. Hãy thử lại, hoặc đề nghị trang web ký không kèm dấu thời gian.",
+  );
+});
+
+test("helpText bad_document tells the user how to retry a PDF", () => {
+  const e = new OvnpError("bad_document", 400, "x");
+  assert.equal(
+    helpText(e),
+    "OVNP cannot sign this document. If it is a PDF, re-save it or use Print to PDF, then try again.",
+  );
+  assert.equal(
+    helpText(e, "vi"),
+    "OVNP không ký được tài liệu này. Nếu là tệp PDF, hãy lưu lại hoặc dùng In ra PDF rồi thử lại.",
   );
 });
 

@@ -1034,6 +1034,9 @@ pub fn approval_modal(
                                             p.autofocus_at = None;
                                             if enabled && ui.memory(|m| m.focused().is_none()) {
                                                 edit.request_focus();
+                                                // Focus alone does not scroll: in a short
+                                                // window the field may be below the fold.
+                                                edit.scroll_to_me(Some(Align::Center));
                                             }
                                         }
                                     }
@@ -2114,6 +2117,40 @@ pub mod tests {
             .rect()
             .min
             .y
+    }
+
+    /// In a window too short for the whole PDF dialog, the PIN field
+    /// that takes the cursor is scrolled into view.
+    #[test]
+    fn autofocused_pin_field_is_scrolled_into_view() {
+        let _l = crate::test_locale("en");
+        let mut p = pdf_pending((DetailLabel::TimestampDefault, "tsa.ca.gov.vn"), false);
+        p.autofocus_at = Some(Instant::now());
+        let height = 300.0;
+        let mut h = Harness::builder().with_size([480.0, height]).build_ui_state(
+            {
+                let mut fonts_ready = false;
+                move |ui, p: &mut PendingApproval| {
+                    if !fonts_ready {
+                        crate::fonts::install_fonts(ui.ctx());
+                        theme::apply_theme(ui.ctx(), false);
+                        fonts_ready = true;
+                        return;
+                    }
+                    let pal = theme::palette(false);
+                    let _ = approval_modal(ui, p, &pal);
+                }
+            },
+            p,
+        );
+        h.run_steps(12);
+        let label = t!("sign.pin").into_owned();
+        let pin = h.get_by_label(&label);
+        let r = pin.rect();
+        assert!(
+            r.min.y >= 0.0 && r.max.y <= height,
+            "PIN field at {r:?} is outside a window {height} high"
+        );
     }
 
     #[test]

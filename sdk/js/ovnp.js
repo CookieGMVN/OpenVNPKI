@@ -288,10 +288,11 @@ const HELP = {
     no_such_certificate: "The certificate is no longer available. Check that the token is plugged in.",
     token_removed: "The token was unplugged. Plug it back in and try again.",
     pin_locked: "The token's PIN is locked. Ask your certificate authority to unlock it.",
-    bad_document: "OVNP could not read this document, so it was not signed.",
+    bad_document:
+      "OVNP cannot sign this document. If it is a PDF, re-save it or use Print to PDF, then try again.",
     unknown_profile: "This version of OVNP cannot sign this kind of document. Update OVNP.",
     timestamp_failed:
-      "The timestamp server did not answer. Try again, or ask the site to sign without a timestamp.",
+      "The timestamp server could not provide a valid timestamp. Try again, or ask the site to sign without a timestamp.",
     too_large: "The document is too large for OVNP. A PDF can be up to 16 MiB.",
     other: "OVNP could not complete the request.",
   },
@@ -308,10 +309,11 @@ const HELP = {
     no_such_certificate: "Chứng thư số không còn khả dụng. Hãy kiểm tra token đã được cắm.",
     token_removed: "Token đã bị rút ra. Hãy cắm lại rồi thử lại.",
     pin_locked: "Mã PIN của token đã bị khóa. Hãy liên hệ tổ chức cung cấp chứng thư số để mở khóa.",
-    bad_document: "OVNP không đọc được tài liệu này nên đã không ký.",
+    bad_document:
+      "OVNP không ký được tài liệu này. Nếu là tệp PDF, hãy lưu lại hoặc dùng In ra PDF rồi thử lại.",
     unknown_profile: "Phiên bản OVNP này chưa ký được loại tài liệu này. Hãy cập nhật OVNP.",
     timestamp_failed:
-      "Máy chủ dấu thời gian không trả lời. Hãy thử lại, hoặc đề nghị trang web ký không kèm dấu thời gian.",
+      "Máy chủ dấu thời gian không cấp được dấu thời gian hợp lệ. Hãy thử lại, hoặc đề nghị trang web ký không kèm dấu thời gian.",
     too_large: "Tài liệu quá lớn so với giới hạn của OVNP. Tệp PDF tối đa 16 MiB.",
     other: "OVNP không thực hiện được yêu cầu.",
   },

@@ -30,7 +30,8 @@ pub enum XrefKind {
     Hybrid,
 }
 
-/// Why a PDF was refused. All of these are `bad_document` to the caller.
+/// Why a PDF was refused. All but `BadBox`, `UnsupportedChar` and `Internal`
+/// are `bad_document` to the caller.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum PdfError {
     #[error("not a PDF 1.x or 2.x file")]
