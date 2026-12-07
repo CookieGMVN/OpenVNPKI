@@ -31,14 +31,30 @@ pub fn default_config_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(".ovnp"))
 }
 
-/// Creates `dir` if needed and makes it readable only by its owner (Unix).
+/// Mode with the group and other bits cleared. Never adds owner bits: a
+/// directory the user made read-only stays read-only.
+#[cfg(unix)]
+fn without_group_other(mode: u32) -> u32 {
+    mode & !0o077
+}
+
+/// Creates `dir` if needed (0700) and removes group and other access from
+/// an existing one (Unix).
 pub(crate) fn secure_dir(dir: &Path) -> std::io::Result<()> {
-    fs::create_dir_all(dir)?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+        let mode = fs::metadata(dir)?.permissions().mode();
+        if mode & 0o077 != 0 {
+            fs::set_permissions(dir, fs::Permissions::from_mode(without_group_other(mode)))?;
+        }
     }
+    #[cfg(not(unix))]
+    fs::create_dir_all(dir)?;
     Ok(())
 }
 
@@ -52,13 +68,16 @@ pub(crate) fn owner_only(opts: &mut fs::OpenOptions) -> &mut fs::OpenOptions {
     opts
 }
 
-/// Tightens an existing file to owner-only (0600, Unix): the mode given at
-/// creation does not change a file that already exists.
+/// Removes group and other access from an open file (Unix): the mode given
+/// at creation does not change a file that already exists.
 pub(crate) fn tighten_file(f: &fs::File) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        f.set_permissions(fs::Permissions::from_mode(0o600))?;
+        let mode = f.metadata()?.permissions().mode();
+        if mode & 0o077 != 0 {
+            f.set_permissions(fs::Permissions::from_mode(without_group_other(mode)))?;
+        }
     }
     #[cfg(not(unix))]
     let _ = f;
