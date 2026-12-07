@@ -1,4 +1,4 @@
-//! Reading PDFs, refusing what OVNP cannot sign safely, and (later) PAdES updates.
+//! Reading PDFs, refusing what OVNP cannot sign safely, and PAdES incremental updates.
 
 pub mod appearance;
 mod decode;
@@ -6,6 +6,8 @@ pub mod font;
 pub mod geometry;
 mod inspect;
 mod objects;
+mod sign;
+mod update;
 pub mod xref;
 
 #[cfg(any(test, feature = "testpdf"))]
@@ -14,6 +16,7 @@ pub mod testpdf;
 pub use appearance::BoxText;
 pub use geometry::{Placement, ViewedBox};
 pub use inspect::{Inspected, inspect};
+pub use sign::{PdfWarning, Prepared, SignOptions, prepare};
 
 /// Cap on any one decompressed object or xref stream while loading.
 pub(crate) const MAX_DECOMPRESSED: usize = 64 * 1024 * 1024;

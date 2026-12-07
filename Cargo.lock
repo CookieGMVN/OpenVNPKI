@@ -3835,15 +3835,21 @@ name = "ovnp-pdfsign"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "getrandom 0.4.3",
  "lopdf",
  "md-5",
+ "ovnp-cms",
  "ovnp-pdfsign",
+ "p256",
+ "rcgen",
+ "rsa",
  "sha2",
  "subsetter",
  "thiserror 2.0.21",
  "time",
  "ttf-parser",
  "unicode-normalization",
+ "x509-cert",
 ]
 
 [[package]]

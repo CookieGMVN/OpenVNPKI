@@ -755,3 +755,38 @@ pub fn objstm_same_number(n: usize) -> Vec<u8> {
     entries.push((4, 3, 0));
     assemble(&parts, &entries)
 }
+
+/// Catalog, page tree and page inside an object stream (see `object_streams`).
+pub fn with_object_streams() -> Vec<u8> {
+    object_streams()
+}
+
+/// An indirect AcroForm with `/DA`, `/DR` and an indirect `/Fields` array whose
+/// field has a kid named `OVNP Signature 1`; the page's `/Annots` is an
+/// indirect array.
+pub fn acroform_indirect() -> Vec<u8> {
+    let mut o = Opts::pages(1);
+    o.catalog_extra = " /AcroForm 4 0 R".into();
+    o.page_extra = " /Annots 8 0 R".into();
+    for body in [
+        "<< /Fields 5 0 R /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 9 0 R >> >> >>",
+        "[6 0 R]",
+        "<< /FT /Tx /T (Group) /Kids [7 0 R] >>",
+        "<< /T (OVNP Signature 1) /Parent 6 0 R /Type /Annot /Subtype /Widget /Rect [10 10 100 30] /P 3 0 R >>",
+        "[7 0 R]",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ] {
+        o.extra_objects.push(body.as_bytes().to_vec());
+    }
+    build(&o, Layout::Table)
+}
+
+/// The page inherits `/Rotate 90`, `/MediaBox` and `/CropBox` from the page tree.
+pub fn inherited_boxes() -> Vec<u8> {
+    let parts = vec![
+        b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_vec(),
+        b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 /Rotate 90 /MediaBox [0 0 600 800] /CropBox [10 20 590 780] >>\nendobj\n".to_vec(),
+        b"3 0 obj\n<< /Type /Page /Parent 2 0 R >>\nendobj\n".to_vec(),
+    ];
+    assemble(&parts, &[(1, 0, 0), (2, 1, 0), (3, 2, 0)])
+}
