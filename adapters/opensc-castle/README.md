@@ -1,8 +1,8 @@
-# OpenSC adapter for Feitian Castle tokens (read-only)
+# OpenSC adapter for Feitian Castle tokens
 
 [Tiếng Việt](README.vi.md)
 
-Status: **read-only**. It lists the certificate on the token. It cannot sign.
+Status: **signing implemented, not yet confirmed on a real token**. It lists the certificate, the private key and the user PIN. Signing follows OpenSC pull request [#3835](https://github.com/OpenSC/OpenSC/pull/3835), whose author signed with a Castle-layout ePass2003. Whether a MATBAO-CA token accepts the same PIN login has not been tested yet.
 
 Some Feitian ePass2003 tokens issued by Vietnamese CAs (seen so far: MATBAO-CA) carry no PKCS#15 application. The CA's Windows middleware, a branded build of Feitian's "Castle" software, keeps the PKCS#11 objects in its own file layout instead. Stock OpenSC talks to the chip but cannot read that layout, so it reports the token as "not recognized". The layout is described in [docs/research/feitian-castle-epass2003.md](../../docs/research/feitian-castle-epass2003.md).
 
@@ -12,11 +12,14 @@ This directory adds a small PKCS#15 emulator for that layout to OpenSC 0.27.1 an
 
 - It binds only to an ePass2003 card (OpenSC's `epass2003` driver) whose DF `3F00/2003` has the DF name `ENTERSAFE-ESPK` and whose EF `2003/6F01` parses as a Castle directory table. Every other card is left alone, and the `epass2003` driver itself is unchanged.
 - It shows each X.509 certificate in the `pkcs11` folder, with its label and `CKA_ID`. OpenSC derives a matching public key object from the certificate.
-- It defines **no PIN object and no private key object**. The token reports itself as write-protected, with no user PIN (`CKF_USER_PIN_INITIALIZED` is clear). The token label is "Feitian Castle (read-only)", and the serial number is the chip's own serial, read with the driver's GET DATA command.
-- The only commands it sends to the token are SELECT FILE, READ BINARY and GET DATA. It never sends VERIFY or any write. We don't yet know how the Castle middleware presents the PIN to the chip, and every wrong guess would use up one of the token's few tries. Signing waits until that is known.
+- It shows each RSA private key whose card key handle is between `0xA020` and `0xA0FF`, with the same `CKA_ID` as its certificate. Keys outside that range are skipped and logged: the ePass2003 driver passes only the low byte of the handle, so such a key would come back as a different key.
+- It defines one user PIN (4 to 16 characters). The token label is "Feitian Castle", and the serial number is the chip's own serial, read with the driver's GET DATA command.
+- Listing the token sends only SELECT FILE, READ BINARY and GET DATA. The PIN goes to the card only when you log in, through the `epass2003` driver's standard PIN check (GET CHALLENGE, then EXTERNAL AUTHENTICATE).
+- The number of PIN tries left cannot be read without the PIN, so it is always reported as unknown. OVNP therefore cannot warn you before your last try. Type the PIN carefully.
+- The token stays write-protected. Once the token is bound, the driver is switched to an "MSCP mode" in which it signs with the key at file `0xA000 | key reference` and refuses to erase the card or write keys. These driver changes come from pull request #3835, by Manoel Neto.
 - Everything read from the token is treated as untrusted. Every length is checked, and a malformed object is skipped and logged.
 
-If you choose one of these certificates to sign in OVNP, OVNP refuses before it opens a session, because the token has no user PIN. Your PIN never reaches the token. The website gets the error `internal`.
+Signing uses the card's raw RSA operation: OpenSC hashes and pads on the computer, and the card applies the private key.
 
 ## Build
 
@@ -42,32 +45,34 @@ The module has its own copy of libopensc linked in statically, and it does not r
 
 1. Build the module as above.
 2. In OVNP, open **Settings → Drivers → Add vendor library…** and choose `target/opensc-castle/out/opensc-castle-pkcs11.so`. If you prefer to edit the settings file, add the full path to `custom_modules`.
-3. Plug in the token. The **Tokens** page lists it as "Feitian Castle (read-only)", together with its certificate.
+3. Plug in the token. The **Tokens** page lists it as "Feitian Castle", together with its certificate.
 
 ## Test it without OVNP
 
-These commands only read from the token. None of them asks for a PIN.
+These commands only read from the token. None of them sends the PIN.
 
 ```sh
 M=target/opensc-castle/out/opensc-castle-pkcs11.so
-pkcs11-tool --module "$M" -L     # the token, read-only, no login required
-pkcs11-tool --module "$M" -O     # one certificate and its public key, no private key
-target/opensc-castle/src/src/tools/pkcs15-tool -D   # no PIN objects
+pkcs11-tool --module "$M" -L     # the token, write-protected, PIN tries unknown
+pkcs11-tool --module "$M" -O     # the certificate, its public key; the private key needs a login
+target/opensc-castle/src/src/tools/pkcs15-tool -D   # the PIN, the private key, the certificate
 ```
 
-Don't use `--login`, `--pin` or any write or init option against a Castle token.
+Never use any write or init option against a Castle token. Don't log in with a PIN you are not sure of: a wrong PIN uses up one of the token's few tries, and the adapter cannot tell you how many are left.
 
 ## Files
 
 | File | What it is |
 |---|---|
-| `src/libopensc/pkcs15-ftcastle.c` | the emulator: detection, reading files, adding certificates |
+| `src/libopensc/pkcs15-ftcastle.c` | the emulator: detection, reading files, adding the PIN, certificates and private keys |
 | `src/libopensc/ftcastle-parse.c`, `.h` | pure parsers for the directory table and object files (no card access) |
 | `src/tests/unittests/ftcastle.c` | cmocka unit tests for the parsers |
 | `src/tests/unittests/ftcastle-fixture.h` | a synthetic self-signed test certificate (made-up subject) |
-| `opensc-0.27.1-castle.patch` | adds the files to OpenSC's build and the emulator to the built-in list |
+| `opensc-0.27.1-castle.patch` | adds the files to OpenSC's build and the emulator to the built-in list, and adds MSCP mode to the `epass2003` driver (from PR #3835) |
 | `build.sh` | the reproducible build described above |
 
 ## License
 
 Unlike the rest of OVNP, which is MIT, **everything in `adapters/opensc-castle/` is licensed under the GNU Lesser General Public License, version 2.1 or later (LGPL-2.1-or-later)**, the same as OpenSC. It is meant to be offered to OpenSC upstream.
+
+The MSCP mode in `card-epass2003.c` and `cardctl.h`, and the PIN and private key settings in the emulator, are taken from [OpenSC pull request #3835](https://github.com/OpenSC/OpenSC/pull/3835) by Manoel Neto, under the same license.
