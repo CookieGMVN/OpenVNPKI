@@ -228,10 +228,11 @@ mod tests {
         assert_eq!(bundled_module_for_exe(&link), Some(expected));
     }
 
-    /// scripts/make-dev-app.sh copies the module under this name.
+    /// scripts/package-macos.sh (used by make-dev-app.sh and the release
+    /// workflow) copies the module under this name.
     #[test]
     fn the_bundle_script_uses_the_same_file_name() {
-        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/make-dev-app.sh");
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/package-macos.sh");
         let text = std::fs::read_to_string(script).unwrap();
         assert!(text.contains(&format!("Contents/Frameworks/{BUNDLED_MODULE_FILE}")));
     }
