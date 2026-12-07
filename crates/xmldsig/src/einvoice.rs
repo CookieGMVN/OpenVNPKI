@@ -31,6 +31,14 @@ const ENVELOPED: &str = "http://www.w3.org/2000/09/xmldsig#enveloped-signature";
 const SHA256: &str = "http://www.w3.org/2001/04/xmlenc#sha256";
 const RSA_SHA256: &str = "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256";
 const ECDSA_SHA256: &str = "http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha256";
+/// Bounds that keep reading a document cheap. Real invoices nest about 8
+/// deep, carry a handful of attributes per element and use at most a few
+/// namespaces; anything far beyond that is refused before it is parsed
+/// (depth, attributes) or canonicalized (namespaces, nodes).
+const MAX_DEPTH: usize = 64;
+const MAX_ATTRIBUTES: usize = 64;
+const MAX_NAMESPACES: usize = 16;
+const MAX_NODES: u32 = 1_000_000;
 /// Ids OVNP adds; a document that already uses them is refused.
 const SIGNATURE_ID: &str = "seller";
 const TIME_ID: &str = "SigningTime";
@@ -68,41 +76,49 @@ pub fn prepare(
     signing_time: OffsetDateTime,
 ) -> Result<Prepared, XmlError> {
     let xml = xml.strip_prefix('\u{feff}').unwrap_or(xml);
-    let doc = parse(xml).map_err(|e| refused(format!("not well-formed: {e}")))?;
-    let root = doc.root_element();
-    if root.tag_name().namespace().is_some() || root.tag_name().name() != "HDon" {
-        return Err(refused("not an e-invoice: the root element must be HDon"));
-    }
-    let data = only_child(root, "DLHDon", "more than one DLHDon element")?
-        .ok_or_else(|| refused("no DLHDon element"))?;
-    let reference_id = data
-        .attribute("Id")
-        .ok_or_else(|| refused("DLHDon has no Id attribute"))?;
-    if !plain_id(reference_id) {
-        return Err(refused(format!(
-            "the DLHDon Id {reference_id:?} is not a plain name"
-        )));
-    }
-    let ids = all_ids(&doc);
-    if ids.iter().filter(|v| **v == reference_id).count() > 1 {
-        return Err(refused(format!(
-            "the Id {reference_id:?} occurs more than once"
-        )));
-    }
-    for ours in [SIGNATURE_ID, TIME_ID] {
-        if ids.contains(&ours) {
+    check_declaration(xml)?;
+    check_shape(xml)?;
+    // Each pass parses in its own block, so only one tree is alive at once.
+    let (reference_id, splice, name, details) = {
+        let doc = parse(xml).map_err(|e| refused(format!("not well-formed: {e}")))?;
+        check_namespaces(&doc)?;
+        let root = doc.root_element();
+        if root.tag_name().namespace().is_some() || root.tag_name().name() != "HDon" {
+            return Err(refused("not an e-invoice: the root element must be HDon"));
+        }
+        let data = only_child(root, "DLHDon", "more than one DLHDon element")?
+            .ok_or_else(|| refused("no DLHDon element"))?;
+        let reference_id = data
+            .attribute("Id")
+            .ok_or_else(|| refused("DLHDon has no Id attribute"))?;
+        if !plain_id(reference_id) {
             return Err(refused(format!(
-                "the document already uses the Id {ours:?}"
+                "the DLHDon Id {reference_id:?} is not a plain name"
             )));
         }
-    }
-    let splice = seller_slot(xml, root)?;
-    let (name, details) = read_invoice(data, cert, xml.len())?;
+        let ids = all_ids(&doc);
+        if ids.iter().filter(|v| **v == reference_id).count() > 1 {
+            return Err(refused(format!(
+                "the Id {reference_id:?} occurs more than once"
+            )));
+        }
+        for ours in [SIGNATURE_ID, TIME_ID] {
+            if ids.contains(&ours) {
+                return Err(refused(format!(
+                    "the document already uses the Id {ours:?}"
+                )));
+            }
+        }
+        no_decoys(data)?;
+        let splice = seller_slot(xml, root)?;
+        let (name, details) = read_invoice(data, cert, xml.len())?;
+        (reference_id.to_owned(), splice, name, details)
+    };
 
     let (_, x509) = x509_parser::parse_x509_certificate(&cert.der)
         .map_err(|_| refused("the certificate cannot be read"))?;
     let mut parts = Parts {
-        reference_id: reference_id.to_owned(),
+        reference_id,
         method: match cert.key {
             KeyKind::Rsa { .. } => RSA_SHA256,
             KeyKind::EcP256 => ECDSA_SHA256,
@@ -115,17 +131,23 @@ pub fn prepare(
     };
 
     // Pass 1: digests of DLHDon and the SigningTime object, in place.
-    let with_skeleton = splice.apply(xml, &parts.signature(""));
-    let doc = parse(&with_skeleton).map_err(|e| refused(format!("not well-formed: {e}")))?;
-    let placed = Placed::find(&doc).ok_or_else(|| refused("the signature could not be placed"))?;
-    parts.data_digest = digest_b64(placed.data);
-    parts.time_digest = digest_b64(placed.object);
+    {
+        let with_skeleton = splice.apply(xml, &parts.signature(""));
+        let doc = parse(&with_skeleton).map_err(|e| refused(format!("not well-formed: {e}")))?;
+        let placed =
+            Placed::find(&doc).ok_or_else(|| refused("the signature could not be placed"))?;
+        parts.data_digest = digest_b64(placed.data);
+        parts.time_digest = digest_b64(placed.object);
+    }
 
     // Pass 2: SignedInfo with both digests filled in.
-    let with_digests = splice.apply(xml, &parts.signature(""));
-    let doc = parse(&with_digests).map_err(|e| refused(format!("not well-formed: {e}")))?;
-    let placed = Placed::find(&doc).ok_or_else(|| refused("the signature could not be placed"))?;
-    let digest: [u8; 32] = Sha256::digest(canonicalize(placed.signed_info).as_bytes()).into();
+    let digest: [u8; 32] = {
+        let with_digests = splice.apply(xml, &parts.signature(""));
+        let doc = parse(&with_digests).map_err(|e| refused(format!("not well-formed: {e}")))?;
+        let placed =
+            Placed::find(&doc).ok_or_else(|| refused("the signature could not be placed"))?;
+        Sha256::digest(canonicalize(placed.signed_info).as_bytes()).into()
+    };
 
     Ok(Prepared {
         digest,
@@ -167,7 +189,194 @@ fn refused(why: impl Into<String>) -> XmlError {
 
 /// No DTD (roxmltree refuses one by default), so no entity expansion.
 fn parse(xml: &str) -> Result<Document<'_>, roxmltree::Error> {
-    Document::parse(xml)
+    Document::parse_with_options(
+        xml,
+        roxmltree::ParsingOptions {
+            nodes_limit: MAX_NODES,
+            ..Default::default()
+        },
+    )
+}
+
+/// The XML declaration, if any, must say version 1.0 and UTF-8. The text is
+/// read as UTF-8 whatever it declares, but libxml2 and other verifiers
+/// decode by the declaration, so any other encoding would make them see,
+/// and digest, different text. XML 1.1 changes line-end handling, which
+/// Canonical XML 1.0 does not cover.
+fn check_declaration(xml: &str) -> Result<(), XmlError> {
+    let Some(rest) = xml.strip_prefix("<?xml") else {
+        return Ok(());
+    };
+    if !rest.starts_with(|c: char| c.is_ascii_whitespace()) {
+        return Ok(());
+    }
+    let decl = &rest[..rest.find("?>").unwrap_or(rest.len())];
+    let pseudo = |name: &str| -> Option<&str> {
+        let at = decl.find(name)?;
+        let after = decl[at + name.len()..]
+            .trim_start()
+            .strip_prefix('=')?
+            .trim_start();
+        let quote = after.chars().next().filter(|q| *q == '"' || *q == '\'')?;
+        let value = &after[1..];
+        Some(&value[..value.find(quote)?])
+    };
+    if let Some(version) = pseudo("version")
+        && version != "1.0"
+    {
+        return Err(refused(format!(
+            "XML version {version:?} is not supported; only 1.0 is"
+        )));
+    }
+    if let Some(encoding) = pseudo("encoding")
+        && !encoding.eq_ignore_ascii_case("UTF-8")
+    {
+        return Err(refused(format!(
+            "the document declares the encoding {encoding:?}; only UTF-8 is accepted"
+        )));
+    }
+    Ok(())
+}
+
+/// Refuses nesting deeper than [`MAX_DEPTH`] and elements with more than
+/// [`MAX_ATTRIBUTES`] attributes (namespace declarations included), with a
+/// single pass over the text before it is parsed. The scan only needs to
+/// count tags correctly in well-formed XML; anything else is refused by the
+/// parser afterwards.
+fn check_shape(xml: &str) -> Result<(), XmlError> {
+    let b = xml.as_bytes();
+    let skip_past = |from: usize, end: &[u8]| -> usize {
+        b[from..]
+            .windows(end.len())
+            .position(|w| w == end)
+            .map_or(b.len(), |p| from + p + end.len())
+    };
+    let (mut i, mut depth) = (0, 0usize);
+    while i < b.len() {
+        if b[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        let rest = &b[i..];
+        if rest.starts_with(b"<!--") {
+            i = skip_past(i, b"-->");
+        } else if rest.starts_with(b"<![CDATA[") {
+            i = skip_past(i, b"]]>");
+        } else if rest.starts_with(b"<?") {
+            i = skip_past(i, b"?>");
+        } else if rest.starts_with(b"<!") {
+            i = skip_past(i, b">");
+        } else if rest.starts_with(b"</") {
+            depth = depth.saturating_sub(1);
+            i = skip_past(i, b">");
+        } else {
+            let (mut j, mut quote, mut attributes) = (i + 1, None, 0usize);
+            while j < b.len() {
+                match (quote, b[j]) {
+                    (None, b'>') => break,
+                    (None, q @ (b'"' | b'\'')) => quote = Some(q),
+                    (None, b'=') => attributes += 1,
+                    (Some(q), c) if c == q => quote = None,
+                    _ => {}
+                }
+                j += 1;
+            }
+            if attributes > MAX_ATTRIBUTES {
+                return Err(refused(format!(
+                    "an element has more than {MAX_ATTRIBUTES} attributes"
+                )));
+            }
+            if b.get(j.wrapping_sub(1)) != Some(&b'/') {
+                depth += 1;
+                if depth > MAX_DEPTH {
+                    return Err(refused(format!(
+                        "elements are nested more than {MAX_DEPTH} deep"
+                    )));
+                }
+            }
+            i = j + 1;
+        }
+    }
+    Ok(())
+}
+
+/// At most [`MAX_NAMESPACES`] namespaces in scope on any element, which
+/// keeps canonicalization linear, and only absolute namespace URIs, which
+/// libxml2 requires to canonicalize at all.
+fn check_namespaces(doc: &Document<'_>) -> Result<(), XmlError> {
+    for el in doc.descendants().filter(|n| n.is_element()) {
+        let namespaces = el.namespaces();
+        if namespaces.len() > MAX_NAMESPACES {
+            return Err(refused(format!(
+                "more than {MAX_NAMESPACES} namespaces are in scope on one element"
+            )));
+        }
+        for ns in namespaces {
+            if !absolute_uri(ns.uri()) {
+                return Err(refused(format!(
+                    "the namespace URI {:?} is not absolute",
+                    ns.uri()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// RFC 3986 `scheme ":" ...`.
+fn absolute_uri(uri: &str) -> bool {
+    let Some((scheme, _)) = uri.split_once(':') else {
+        return false;
+    };
+    let mut chars = scheme.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
+/// Where each name the dialog reads, or that frames what it reads, may
+/// appear inside `DLHDon`: the local names of its ancestors below
+/// `DLHDon`. A name in this table found anywhere else is a decoy that a
+/// reader searching by descendant (`.//TgTTTBSo`) might show instead of
+/// the value OVNP showed, and is refused. Names with no places may not
+/// appear inside `DLHDon` at all.
+const PLACES: &[(&str, &[&[&str]])] = &[
+    ("TTChung", &[&[]]),
+    ("NDHDon", &[&[]]),
+    ("THDon", &[&["TTChung"]]),
+    ("KHMSHDon", &[&["TTChung"]]),
+    ("KHHDon", &[&["TTChung"]]),
+    ("SHDon", &[&["TTChung"]]),
+    ("DVTTe", &[&["TTChung"]]),
+    ("NBan", &[&["NDHDon"]]),
+    ("NMua", &[&["NDHDon"]]),
+    ("TToan", &[&["NDHDon"]]),
+    ("TgTTTBSo", &[&["NDHDon", "TToan"]]),
+    ("HVTNMHang", &[&["NDHDon", "NMua"]]),
+    ("HDon", &[]),
+    ("DLHDon", &[]),
+    ("DSCKS", &[]),
+];
+
+fn no_decoys(data: Node<'_, '_>) -> Result<(), XmlError> {
+    for el in data.descendants().skip(1).filter(|n| n.is_element()) {
+        let name = el.tag_name().name();
+        let Some((_, places)) = PLACES.iter().find(|(n, _)| *n == name) else {
+            continue;
+        };
+        let mut path: Vec<&str> = el
+            .ancestors()
+            .skip(1)
+            .take_while(|a| *a != data)
+            .map(|a| a.tag_name().name())
+            .collect();
+        path.reverse();
+        if !places.contains(&path.as_slice()) {
+            return Err(refused(format!(
+                "{name} appears outside its place in DLHDon"
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn is_plain(n: Node<'_, '_>, name: &str) -> bool {
@@ -204,11 +413,15 @@ fn plain_id(id: &str) -> bool {
             .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
 }
 
-/// Values of every attribute a verifier may treat as an id.
+/// Values of every attribute a verifier may treat as an id, including
+/// `xml:id`, which libxml2 always does.
 fn all_ids<'a>(doc: &'a Document<'_>) -> Vec<&'a str> {
     doc.descendants()
         .flat_map(|n| n.attributes())
-        .filter(|a| a.namespace().is_none() && matches!(a.name(), "Id" | "ID" | "id"))
+        .filter(|a| match a.namespace() {
+            None => matches!(a.name(), "Id" | "ID" | "id"),
+            Some(ns) => ns == XML_NS && a.name() == "id",
+        })
         .map(|a| a.value())
         .collect()
 }

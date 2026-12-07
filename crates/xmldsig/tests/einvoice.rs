@@ -371,11 +371,134 @@ fn refuses_documents_it_cannot_show_or_sign_safely() {
             &INVOICE.replace("<DVTTe>VND</DVTTe>", "<DVTTe>VNĐ</DVTTe>"),
             "currency",
         ),
+        // A decoy a descendant search (`.//TgTTTBSo`) would find first.
+        (
+            &INVOICE.replace(
+                "<PBan>",
+                "<TTKhac><NDHDon><TToan><TgTTTBSo>999</TgTTTBSo></TToan></NDHDon></TTKhac><PBan>",
+            ),
+            "NDHDon appears outside its place",
+        ),
+        (
+            &INVOICE.replace(
+                "<TChat>",
+                "<TTKhac><TgTTTBSo>999</TgTTTBSo></TTKhac><TChat>",
+            ),
+            "TgTTTBSo appears outside its place",
+        ),
+        (
+            &INVOICE.replace("<TChat>", "<NMua><Ten>Khác</Ten></NMua><TChat>"),
+            "NMua appears outside its place",
+        ),
+        (
+            &INVOICE.replace("<TChat>", "<x:SHDon xmlns:x=\"urn:x\">9</x:SHDon><TChat>"),
+            "SHDon appears outside its place",
+        ),
+        (
+            &INVOICE.replace("<TChat>", "<DSCKS/><TChat>"),
+            "DSCKS appears outside its place",
+        ),
+        // libxml2 treats xml:id as an id whatever the schema says.
+        (
+            &INVOICE.replace("<PBan>", "<PBan xml:id=\"data\">"),
+            "more than once",
+        ),
+        (
+            &INVOICE.replace("<PBan>", "<PBan xml:id=\"SigningTime\">"),
+            "already uses",
+        ),
+        // libxml2 refuses to canonicalize relative namespace URIs.
+        (
+            &INVOICE.replace("<HDon>", "<HDon xmlns:x=\"rel\">"),
+            "namespace",
+        ),
+        (
+            &INVOICE.replace("<PBan>", "<PBan xmlns:x=\"a/b\">"),
+            "namespace",
+        ),
+        // Read as UTF-8 here, but as the declared encoding by libxml2.
+        (
+            &format!(
+                "<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?>{}",
+                INVOICE.split_once("?>").unwrap().1
+            ),
+            "encoding",
+        ),
+        (
+            &format!(
+                "<?xml version='1.0' encoding='UTF-16'?>{}",
+                INVOICE.split_once("?>").unwrap().1
+            ),
+            "encoding",
+        ),
+        (
+            &format!(
+                "<?xml version=\"1.1\" encoding=\"UTF-8\"?>{}",
+                INVOICE.split_once("?>").unwrap().1
+            ),
+            "version",
+        ),
+        // Bounds that keep reading cheap.
+        (
+            &INVOICE.replace(
+                "<HDon>",
+                &format!(
+                    "<HDon {}>",
+                    (0..40)
+                        .map(|i| format!("xmlns:p{i}=\"urn:p{i}\""))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                ),
+            ),
+            "namespaces",
+        ),
+        (
+            &INVOICE.replace(
+                "<PBan>",
+                &format!(
+                    "<PBan {}>",
+                    (0..100)
+                        .map(|i| format!("a{i}=\"x\""))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                ),
+            ),
+            "attributes",
+        ),
     ];
     for (xml, why) in cases {
         let got = refused(xml);
         assert!(got.contains(why), "{xml}\nexpected '{why}', got '{got}'");
     }
+}
+
+#[test]
+fn accepts_the_usual_xml_declarations() {
+    let body = INVOICE.split_once("?>").unwrap().1;
+    for decl in [
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>",
+        "<?xml version='1.0' encoding='UTF-8' standalone='yes'?>",
+        "<?xml version=\"1.0\"?>",
+        "",
+    ] {
+        let xml = format!("{decl}{body}");
+        assert!(prepared(xml.trim_start()).is_ok(), "{decl}");
+    }
+}
+
+/// Deep nesting must be refused, not crash: C14N recursion overflowing a
+/// 2 MiB stack (tokio's `spawn_blocking` default) aborts the process.
+#[test]
+fn deeply_nested_documents_are_refused() {
+    let deep = format!("{}{}", "<a>".repeat(100_000), "</a>".repeat(100_000));
+    let xml = INVOICE.replace("<PBan>", &format!("{deep}<PBan>"));
+    let got = std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || refused(&xml))
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(got.contains("nested"), "{got}");
 }
 
 /// With `OVNP_XMLDSIG_SAMPLES=<dir>`, writes signed samples for checking
