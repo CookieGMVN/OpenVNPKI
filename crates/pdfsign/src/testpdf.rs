@@ -330,3 +330,25 @@ pub fn encrypted_empty_password(before: &str, name: &str) -> Vec<u8> {
     );
     build(&op, Layout::Table)
 }
+
+/// An xref-stream file with a made-up `/Index` (and a tiny stream).
+pub fn xref_stream_index(index: &str) -> Vec<u8> {
+    xref_stream_with("/W [1 2 0]", index)
+}
+
+pub fn xref_stream_with(w: &str, index: &str) -> Vec<u8> {
+    let mut out = simple(1);
+    out.truncate(out.windows(4).position(|x| x == b"xref").unwrap());
+    let off = out.len();
+    let data = [0u8; 8];
+    out.extend_from_slice(
+        format!(
+            "9 0 obj\n<< /Type /XRef /Size 5 {w} /Index {index} /Root 1 0 R /Length {} >>\nstream\n",
+            data.len()
+        )
+        .as_bytes(),
+    );
+    out.extend_from_slice(&data);
+    out.extend_from_slice(format!("\nendstream\nendobj\nstartxref\n{off}\n%%EOF\n").as_bytes());
+    out
+}

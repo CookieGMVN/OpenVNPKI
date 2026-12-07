@@ -71,11 +71,16 @@ fn read(pdf: &[u8]) -> Result<(Document, Details), PdfError> {
     // trailer, so only `was_encrypted` tells. The xref scan has refused the rest.
     let opts = lopdf::LoadOptions {
         max_decompressed_size: Some(MAX_DECOMPRESSED),
+        strict: true,
         ..Default::default()
     };
     let doc = Document::load_mem_with_options(pdf, opts).map_err(|_| PdfError::Unreadable)?;
     if doc.was_encrypted() || doc.is_encrypted() || doc.trailer.has(b"Encrypt") {
         return Err(PdfError::Encrypted);
+    }
+    // A file whose xref lopdf had to repair is not the structure we checked.
+    if doc.xref_recovery.is_some() {
+        return Err(PdfError::Unreadable);
     }
     if doc.objects.len() > MAX_OBJECTS {
         return Err(PdfError::TooBig);
@@ -459,5 +464,86 @@ mod tests {
         assert_eq!(crate::xref::chain(&pdf), Err(PdfError::BrokenXref));
         // The section it points at is fine on its own.
         assert!(crate::xref::chain(&testpdf::simple(1)).is_ok());
+    }
+
+    #[test]
+    fn index_bomb_is_refused_quickly() {
+        let t = std::time::Instant::now();
+        for n in [20_000_000u64, 400_000] {
+            let r = inspect(&testpdf::xref_stream_index(&format!("[0 5 100 {n}]")));
+            if n > 500_000 {
+                assert_eq!(r.err(), Some(PdfError::TooBig));
+            }
+        }
+        // Two sections that each fit but not together.
+        let pdf = testpdf::xref_stream_index("[0 5 100 300000 1000000 300000]");
+        assert_eq!(inspect(&pdf).err(), Some(PdfError::TooBig));
+        assert!(t.elapsed().as_secs() < 5);
+    }
+
+    #[test]
+    fn malformed_xref_stream_keys_are_refused() {
+        for idx in ["[0 5 100]", "[0 x]", "5"] {
+            let pdf = testpdf::xref_stream_index(idx);
+            assert_eq!(inspect(&pdf).err(), Some(PdfError::BrokenXref), "{idx}");
+        }
+        let pdf = testpdf::xref_stream_with("/W [1 9 0]", "[0 5]");
+        assert_eq!(inspect(&pdf).err(), Some(PdfError::BrokenXref));
+        let pdf = testpdf::xref_stream_with("/W [1 2]", "[0 5]");
+        assert_eq!(inspect(&pdf).err(), Some(PdfError::BrokenXref));
+    }
+
+    #[test]
+    fn duplicate_keys_are_refused() {
+        let (_, x) = crate::xref::chain(&testpdf::simple(1)).unwrap();
+        let pdf = testpdf::with_update_trailer(&format!("/Prev {x} /Prev 99999999"));
+        assert_eq!(inspect(&pdf).err(), Some(PdfError::BrokenXref));
+    }
+
+    #[test]
+    fn non_plain_integers_are_refused() {
+        let (_, x) = crate::xref::chain(&testpdf::simple(1)).unwrap();
+        for t in [
+            format!("/Prev +{x}"),
+            "/Prev 1.5".into(),
+            "/Size +600000".into(),
+            "/Prev -1".into(),
+            format!("/Prev {x} 0 R"),
+        ] {
+            let pdf = testpdf::with_update_trailer(&t);
+            assert_eq!(inspect(&pdf).err(), Some(PdfError::BrokenXref), "{t}");
+        }
+    }
+
+    #[test]
+    fn xref_entries_are_strict() {
+        let good = testpdf::simple(1);
+        let at = good.windows(9).position(|w| w == b"00000 n \n").unwrap();
+        let mut bad = good.clone();
+        bad.splice(at..at + 9, b"00000 n\n".iter().copied());
+        assert_eq!(inspect(&bad).err(), Some(PdfError::BrokenXref));
+        let mut bad = good.clone();
+        bad[at - 1] = b'x';
+        assert_eq!(inspect(&bad).err(), Some(PdfError::BrokenXref));
+        // Header count that disagrees with the entries.
+        let mut bad = good.clone();
+        let h = bad.windows(7).position(|w| w == b"xref\n0 ").unwrap();
+        bad[h + 7] += 1;
+        assert_eq!(inspect(&bad).err(), Some(PdfError::BrokenXref));
+    }
+
+    #[test]
+    fn repaired_xref_is_refused() {
+        // Object 1's entry points a few bytes off: lopdf (lenient) would repair it.
+        let good = testpdf::simple(1);
+        let at = good.windows(9).position(|w| w == b"00000 n \n").unwrap();
+        let mut bad = good.clone();
+        let digit = at - 7; // last digit of the first object offset
+        bad[digit] = if bad[digit] < b'6' {
+            bad[digit] + 3
+        } else {
+            bad[digit] - 3
+        };
+        assert_eq!(inspect(&bad).err(), Some(PdfError::Unreadable));
     }
 }

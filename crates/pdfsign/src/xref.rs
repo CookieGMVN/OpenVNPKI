@@ -60,6 +60,7 @@ fn read_uint(s: &[u8], i: usize) -> Option<(u64, usize)> {
 enum Val {
     Int(u64),
     Name(Vec<u8>),
+    Array(Vec<Val>),
     Other,
 }
 
@@ -142,12 +143,15 @@ fn parse_value(s: &[u8], i: usize, depth: usize) -> Option<(Val, usize)> {
         }
         b'[' => {
             let mut j = i + 1;
+            let mut items = Vec::new();
             loop {
                 j = skip_ws_comments(s, j);
                 if *s.get(j)? == b']' {
-                    return Some((Val::Other, j + 1));
+                    return Some((Val::Array(items), j + 1));
                 }
-                j = parse_value(s, j, depth + 1)?.1;
+                let (v, k) = parse_value(s, j, depth + 1)?;
+                items.push(v);
+                j = k;
             }
         }
         b'(' => Some((Val::Other, skip_string(s, i)?)),
@@ -198,6 +202,10 @@ fn parse_dict_at(s: &[u8], i: usize, depth: usize) -> Option<(Dict, usize)> {
             return None;
         }
         let (key, k) = parse_name(s, j);
+        // The scan and lopdf would pick different values for a repeated key.
+        if depth == 0 && out.iter().any(|(o, _)| *o == key) {
+            return None;
+        }
         let (val, k) = parse_value(s, k, depth)?;
         out.push((key, val));
         j = k;
@@ -208,13 +216,6 @@ fn get<'a>(d: &'a Dict, key: &[u8]) -> Option<&'a Val> {
     d.iter().find(|(k, _)| k == key).map(|(_, v)| v)
 }
 
-fn get_uint(d: &Dict, key: &[u8]) -> Option<u64> {
-    match get(d, key) {
-        Some(Val::Int(n)) => Some(*n),
-        _ => None,
-    }
-}
-
 struct Section {
     is_table: bool,
     prev: Option<u64>,
@@ -222,7 +223,108 @@ struct Section {
     encrypted: bool,
 }
 
-fn parse_section(pdf: &[u8], offset: u64) -> Result<Section, PdfError> {
+/// A key that must be a plain non-negative integer when present.
+fn plain_uint(d: &Dict, key: &[u8]) -> Result<Option<u64>, PdfError> {
+    match get(d, key) {
+        None => Ok(None),
+        Some(Val::Int(n)) => Ok(Some(*n)),
+        Some(_) => Err(PdfError::BrokenXref),
+    }
+}
+
+fn is_digits(b: &[u8]) -> bool {
+    b.iter().all(u8::is_ascii_digit)
+}
+
+/// One classic xref entry is exactly 20 bytes.
+fn entry_ok(e: &[u8]) -> bool {
+    e.len() == 20
+        && is_digits(&e[..10])
+        && e[10] == b' '
+        && is_digits(&e[11..16])
+        && e[16] == b' '
+        && matches!(e[17], b'n' | b'f')
+        && matches!(&e[18..], b"\r\n" | b" \n" | b" \r")
+}
+
+/// Walks the entries of a classic table starting after `xref`; returns the
+/// offset just after `trailer`. Takes the entries from the shared `budget`.
+fn skip_table(rest: &[u8], budget: &mut u64) -> Result<usize, PdfError> {
+    let mut i = 4;
+    loop {
+        i = skip_ws(rest, i);
+        if rest[i.min(rest.len())..].starts_with(b"trailer") {
+            return Ok(i + 7);
+        }
+        let (_, j) = read_uint(rest, i).ok_or(PdfError::BrokenXref)?;
+        if rest.get(j) != Some(&b' ') {
+            return Err(PdfError::BrokenXref);
+        }
+        let (count, j) = read_uint(rest, j + 1).ok_or(PdfError::BrokenXref)?;
+        *budget = budget.checked_sub(count).ok_or(PdfError::TooBig)?;
+        i = skip_ws(rest, j);
+        let len = usize::try_from(count)
+            .ok()
+            .and_then(|c| c.checked_mul(20))
+            .ok_or(PdfError::BrokenXref)?;
+        let end = i
+            .checked_add(len)
+            .filter(|e| *e <= rest.len())
+            .ok_or(PdfError::BrokenXref)?;
+        if !rest[i..end].chunks(20).all(entry_ok) {
+            return Err(PdfError::BrokenXref);
+        }
+        i = end;
+    }
+}
+
+/// Checks the xref-stream keys that size lopdf's allocations and takes the
+/// entries of `/Index` (default `[0 Size]`) from the shared `budget`.
+fn check_xref_stream(
+    rest: &[u8],
+    dict_end: usize,
+    d: &Dict,
+    budget: &mut u64,
+) -> Result<(), PdfError> {
+    let Some(Val::Array(w)) = get(d, b"W") else {
+        return Err(PdfError::BrokenXref);
+    };
+    if w.len() != 3 || !w.iter().all(|v| matches!(v, Val::Int(n) if *n <= 8)) {
+        return Err(PdfError::BrokenXref);
+    }
+    let size = plain_uint(d, b"Size")?.ok_or(PdfError::BrokenXref)?;
+    let pairs: Vec<u64> = match get(d, b"Index") {
+        None => vec![0, size],
+        Some(Val::Array(a)) if a.len() % 2 == 0 => a
+            .iter()
+            .map(|v| match v {
+                Val::Int(n) => Ok(*n),
+                _ => Err(PdfError::BrokenXref),
+            })
+            .collect::<Result<_, _>>()?,
+        Some(_) => return Err(PdfError::BrokenXref),
+    };
+    for p in pairs.chunks(2) {
+        *budget = budget.checked_sub(p[1]).ok_or(PdfError::TooBig)?;
+    }
+    // /Length must be a direct integer that fits in the file.
+    let len = plain_uint(d, b"Length")?.ok_or(PdfError::BrokenXref)?;
+    let at = skip_ws(rest, dict_end);
+    if !rest[at..].starts_with(b"stream") {
+        return Err(PdfError::BrokenXref);
+    }
+    let data = at + 6;
+    if usize::try_from(len)
+        .ok()
+        .and_then(|l| data.checked_add(l))
+        .is_none_or(|e| e > rest.len())
+    {
+        return Err(PdfError::BrokenXref);
+    }
+    Ok(())
+}
+
+fn parse_section(pdf: &[u8], offset: u64, budget: &mut u64) -> Result<Section, PdfError> {
     let off = usize::try_from(offset).map_err(|_| PdfError::BrokenXref)?;
     if off >= pdf.len() {
         return Err(PdfError::BrokenXref);
@@ -230,31 +332,7 @@ fn parse_section(pdf: &[u8], offset: u64) -> Result<Section, PdfError> {
     let at = skip_ws(pdf, off);
     let rest = &pdf[at..];
     let (is_table, dict) = if rest.starts_with(b"xref") {
-        // Subsections: `start count`, then `count` entry lines. Count the entries.
-        let mut i = 4;
-        let mut entries = 0u64;
-        loop {
-            i = skip_ws(rest, i);
-            if rest[i.min(rest.len())..].starts_with(b"trailer") {
-                i += 7;
-                break;
-            }
-            let (_, j) = read_uint(rest, i).ok_or(PdfError::BrokenXref)?;
-            let (count, j) = read_uint(rest, skip_ws(rest, j)).ok_or(PdfError::BrokenXref)?;
-            entries = entries.saturating_add(count);
-            if entries > MAX_ENTRIES {
-                return Err(PdfError::TooBig);
-            }
-            i = j;
-            for _ in 0..count {
-                i = skip_ws(rest, i);
-                let line_end = rest[i.min(rest.len())..]
-                    .iter()
-                    .position(|b| *b == b'\n' || *b == b'\r')
-                    .ok_or(PdfError::BrokenXref)?;
-                i += line_end;
-            }
-        }
+        let i = skip_table(rest, budget)?;
         let start = skip_ws_comments(rest, i);
         let (d, _) = parse_dict_at(rest, start, 0).ok_or(PdfError::BrokenXref)?;
         (true, d)
@@ -267,20 +345,22 @@ fn parse_section(pdf: &[u8], offset: u64) -> Result<Section, PdfError> {
             return Err(PdfError::BrokenXref);
         }
         let start = skip_ws_comments(rest, i + 3);
-        let (d, _) = parse_dict_at(rest, start, 0).ok_or(PdfError::BrokenXref)?;
+        let (d, end) = parse_dict_at(rest, start, 0).ok_or(PdfError::BrokenXref)?;
         if get(&d, b"Type") != Some(&Val::Name(b"XRef".to_vec())) {
             return Err(PdfError::BrokenXref);
         }
+        check_xref_stream(rest, end, &d, budget)?;
         (false, d)
     };
-    if get_uint(&dict, b"Size").is_some_and(|n| n > MAX_ENTRIES) {
+    let size = plain_uint(&dict, b"Size")?;
+    if size.is_some_and(|n| n > MAX_ENTRIES) {
         return Err(PdfError::TooBig);
     }
     Ok(Section {
         is_table,
-        prev: get_uint(&dict, b"Prev"),
+        prev: plain_uint(&dict, b"Prev")?,
         xrefstm: if is_table {
-            get_uint(&dict, b"XRefStm")
+            plain_uint(&dict, b"XRefStm")?
         } else {
             None
         },
@@ -299,11 +379,13 @@ pub(crate) fn scan(pdf: &[u8]) -> Result<Scan, PdfError> {
     let mut todo = vec![(startxref, false)];
     let mut kind = None;
     let mut encrypted = false;
+    // One entry budget for the whole chain, so many sections cannot add up.
+    let mut budget = MAX_ENTRIES;
     while let Some((offset, must_stream)) = todo.pop() {
         if !seen.insert(offset) || seen.len() > MAX_SECTIONS {
             return Err(PdfError::BrokenXref);
         }
-        let s = parse_section(pdf, offset)?;
+        let s = parse_section(pdf, offset, &mut budget)?;
         if must_stream && s.is_table {
             return Err(PdfError::BrokenXref);
         }
