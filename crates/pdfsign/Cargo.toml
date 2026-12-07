@@ -10,7 +10,9 @@ name = "ovnp_pdfsign"
 
 [dependencies]
 # No default features: no rayon thread pool and no chrono clock; we only parse.
-lopdf = { version = "0.48", default-features = false }
+# Pinned exactly: src/objects.rs mirrors lopdf 0.48.0's grammar and load path
+# to measure its work before it runs. Re-check objects.rs before any upgrade.
+lopdf = { version = "=0.48.0", default-features = false }
 sha2.workspace = true
 flate2 = "1"
 thiserror.workspace = true

@@ -671,4 +671,46 @@ mod tests {
         // A few are fine (the chain is good; the trailers just span lines).
         assert!(xref::chain(&testpdf::overlapping_trailers(3, 1000)).is_ok());
     }
+
+    #[test]
+    fn object_streams_need_a_direct_length_and_a_clean_decode() {
+        use testpdf::LengthKind::*;
+        let t = std::time::Instant::now();
+        // The review's u_pred_ref: predictor plus an indirect /Length.
+        let pdf = testpdf::objstm_predicted(600_000, Ref);
+        assert_eq!(inspect(&pdf).err(), Some(PdfError::BrokenXref));
+        assert_eq!(
+            inspect(&testpdf::objstm_predicted(3, Ref)).err(),
+            Some(PdfError::BrokenXref)
+        );
+        // A predictor row that does not decode is refused, not skipped.
+        assert_eq!(
+            inspect(&testpdf::objstm_predicted(3, Short)).err(),
+            Some(PdfError::BrokenXref)
+        );
+        // With a direct length the members are counted through the predictor.
+        let pdf = testpdf::objstm_predicted(600_000, Direct);
+        assert_eq!(inspect(&pdf).err(), Some(PdfError::TooBig));
+        assert!(t.elapsed().as_secs() < 5, "{:?}", t.elapsed());
+        let (doc, _) = inspect(&testpdf::objstm_predicted(3, Direct)).unwrap();
+        assert!(doc.objects.contains_key(&(10, 0)));
+    }
+
+    #[test]
+    fn a_length_reference_is_one_hop_to_an_integer() {
+        assert_eq!(
+            inspect(&testpdf::length_chain(true)).err(),
+            Some(PdfError::BrokenXref)
+        );
+        assert!(inspect(&testpdf::length_chain(false)).is_ok());
+    }
+
+    #[test]
+    fn many_candidates_for_one_number_are_cheap() {
+        let pdf = testpdf::objstm_same_number(490_000);
+        let t = std::time::Instant::now();
+        assert!(xref::scan(&pdf).is_ok());
+        // Was 8.6 s in release; debug, with a generous bound.
+        assert!(t.elapsed().as_secs() < 5, "{:?}", t.elapsed());
+    }
 }

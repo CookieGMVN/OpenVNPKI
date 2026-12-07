@@ -671,3 +671,87 @@ pub fn overlapping_trailers(k: usize, filler: usize) -> Vec<u8> {
     out.extend_from_slice(format!(">>\nstartxref\n{last}\n%%EOF\n").as_bytes());
     out
 }
+
+/// Object 4 is a Flate object stream with a PNG predictor (`/Predictor 12`,
+/// `/Columns 64`, rows of type None) and `pairs` index entries. `length` is how its `/Length`
+/// is written: `Direct`, `Ref` (object 5 holds it), or `Short` (direct, but
+/// the last predictor row is cut).
+pub fn objstm_predicted(pairs: usize, length: LengthKind) -> Vec<u8> {
+    const COLS: usize = 64;
+    let index = b"10 0 ".repeat(pairs);
+    let mut content = index.clone();
+    content.extend_from_slice(b"0 ");
+    content.resize(content.len().div_ceil(COLS) * COLS, b' ');
+    let mut rows = Vec::new();
+    for r in content.chunks(COLS) {
+        rows.push(0);
+        rows.extend_from_slice(r);
+    }
+    if length == LengthKind::Short {
+        rows.truncate(rows.len() - 3);
+    }
+    let data = zlib(&rows);
+    let len = match length {
+        LengthKind::Ref => "5 0 R".to_string(),
+        _ => data.len().to_string(),
+    };
+    let mut o = format!(
+        "4 0 obj\n<< /Type /ObjStm /N {pairs} /First {} /Filter /FlateDecode \
+         /DecodeParms << /Predictor 12 /Columns {COLS} >> /Length {len} >>\nstream\n",
+        index.len()
+    )
+    .into_bytes();
+    o.extend_from_slice(&data);
+    o.extend_from_slice(b"\nendstream\nendobj\n");
+    let (mut parts, mut entries) = base_parts("");
+    parts.push(o);
+    entries.push((4, 3, 0));
+    parts.push(format!("5 0 obj\n{}\nendobj\n", data.len()).into_bytes());
+    entries.push((5, 4, 0));
+    assemble(&parts, &entries)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LengthKind {
+    Direct,
+    Ref,
+    Short,
+}
+
+/// A stream whose `/Length` is `9 0 R`; object 9 is `10 0 R` when `chain`,
+/// else the integer 1, and object 10 is 1.
+pub fn length_chain(chain: bool) -> Vec<u8> {
+    let (mut parts, mut entries) = base_parts("");
+    parts.push(b"4 0 obj\n<< /Length 9 0 R >>\nstream\nx\nendstream\nendobj\n".to_vec());
+    entries.push((4, 3, 0));
+    let nine: &[u8] = if chain {
+        b"9 0 obj\n10 0 R\nendobj\n"
+    } else {
+        b"9 0 obj\n1\nendobj\n"
+    };
+    parts.push(nine.to_vec());
+    entries.push((9, 4, 0));
+    parts.push(b"10 0 obj\n1\nendobj\n".to_vec());
+    entries.push((10, 5, 0));
+    assemble(&parts, &entries)
+}
+
+/// An object stream with `n` members that all have number 7, each a different
+/// integer: as many `/Length` candidates for one number.
+pub fn objstm_same_number(n: usize) -> Vec<u8> {
+    let mut index = String::new();
+    let mut body = String::new();
+    for i in 0..n {
+        let _ = write!(index, "7 {} ", body.len());
+        let _ = write!(body, "{} ", 10_000_000 + i);
+    }
+    let content = format!("{index}{body}");
+    let dict = format!(
+        "/Type /ObjStm /N {n} /First {} /Filter /FlateDecode",
+        index.len()
+    );
+    let (mut parts, mut entries) = base_parts("");
+    parts.push(stream_obj("4 0 obj", &dict, &zlib(content.as_bytes())));
+    entries.push((4, 3, 0));
+    assemble(&parts, &entries)
+}

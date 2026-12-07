@@ -11,7 +11,7 @@
 
 use crate::decode::{self, Parms, Plan};
 use crate::{MAX_DECOMPRESSED, PdfError};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const MIB: u64 = 1 << 20;
 /// Bytes of decoded object streams in one file, all streams together.
@@ -478,21 +478,26 @@ struct Obj {
 /// What is known about one object number, from every object that answers to it.
 #[derive(Default)]
 struct Stat {
-    /// Whole non-negative values it can have (candidates for a `/Length`).
-    lengths: Vec<u64>,
+    /// The non-negative integers it can be (candidates for a `/Length`).
+    lengths: HashSet<u64>,
+    /// Some object answering to this number is not a plain integer (a stream,
+    /// a reference, a real...), so it cannot serve as a `/Length`.
+    not_int: bool,
     /// Bytes lopdf parses to fetch it by number, all candidates together.
     reparse: u64,
     /// Largest object-stream member with this number (lopdf clones it).
     member: u64,
-    is_stream: bool,
 }
 
 impl Stat {
-    fn add_length(&mut self, v: &V) {
-        if let Some(l) = v.length()
-            && !self.lengths.contains(&l)
-        {
-            self.lengths.push(l);
+    fn add_value(&mut self, v: &V, is_stream: bool) {
+        match *v {
+            V::Int(n) if !is_stream => {
+                if let Ok(l) = u64::try_from(n) {
+                    self.lengths.insert(l);
+                }
+            }
+            _ => self.not_int = true,
         }
     }
 }
@@ -599,9 +604,8 @@ pub(crate) fn check(
         nums.dedup();
         for n in nums {
             let s = stats.entry(n).or_default();
-            s.add_length(&obj.val);
+            s.add_value(&obj.val, obj.data.is_some());
             s.reparse = s.reparse.saturating_add(head);
-            s.is_stream |= obj.data.is_some();
         }
         if let Some(data) = obj.data {
             streams.push(Stream {
@@ -621,27 +625,30 @@ pub(crate) fn check(
 
     for s in &streams {
         let objstm = matches!(s.dict, V::Dict(_, true));
-        let direct: Vec<u64>;
-        let lengths: &[u64] = match s.dict.get(b"Length") {
+        let empty = HashSet::new();
+        let direct: HashSet<u64>;
+        let lengths: &HashSet<u64> = match s.dict.get(b"Length") {
             Some(V::Ref(n)) => match stats.get(n) {
                 Some(st) => {
-                    // A length that is itself a stream would make lopdf
-                    // resolve lengths recursively.
-                    if st.is_stream {
+                    // One hop to a plain integer only: lopdf follows longer
+                    // chains (and streams) later, by paths not charged here.
+                    if st.not_int {
                         return Err(PdfError::BrokenXref);
                     }
                     Budgets::take(&mut b.parse, st.reparse.saturating_add(st.member))?;
                     &st.lengths
                 }
-                None => &[],
+                None => &empty,
             },
             Some(v) => {
                 direct = v.length().into_iter().collect();
                 &direct
             }
-            None => &[],
+            None => &empty,
         };
         let room = (len - s.data) as u64;
+        // Each candidate below costs at least one unit of the parse budget,
+        // so walking the set here stays within that budget too.
         let copy = lengths.iter().max().map_or(0, |l| (*l).min(room));
         // An object stream is read twice when a length lives in it.
         let times = if objstm { 2 } else { 1 };
@@ -730,11 +737,10 @@ fn object_stream(
         Some(_) => None,
     };
     let plan = decode::plan(names.as_deref(), parms(s.dict.get(b"DecodeParms")))?;
-    // A direct length is what lopdf takes; for any other, assume the rest of
-    // the file, which decodes to at least as much.
+    // Only a direct length says for sure which bytes lopdf decodes.
     let end = match s.dict.get(b"Length") {
         Some(V::Int(l)) if *l >= 0 => s.data.saturating_add(*l as usize).min(pdf.len()),
-        _ => pdf.len(),
+        _ => return Err(PdfError::BrokenXref),
     };
     let raw = &pdf[s.data.min(end)..end];
     let cap = MAX_DECOMPRESSED.min(b.objstm_bytes);
@@ -747,10 +753,7 @@ fn object_stream(
             }
             match png {
                 None => out,
-                Some(png) => match decode::unpredict(&out, png) {
-                    Some(o) => o,
-                    None => return Ok(()),
-                },
+                Some(png) => decode::unpredict(&out, png).ok_or(PdfError::BrokenXref)?,
             }
         }
     };
@@ -759,17 +762,21 @@ fn object_stream(
     }
     b.objstm_bytes -= content.len();
 
-    // From here on, lopdf's `ObjectStream::new_with_limit`.
+    // From here on, lopdf's `ObjectStream::new_with_limit`; where it fails,
+    // we refuse rather than guess.
+    if content.is_empty() {
+        return Ok(());
+    }
     let Some(first) = s
         .dict
         .get(b"First")
         .and_then(V::int)
         .and_then(|f| usize::try_from(f).ok())
     else {
-        return Ok(());
+        return Err(PdfError::BrokenXref);
     };
     let Some(Ok(index)) = content.get(..first).map(std::str::from_utf8) else {
-        return Ok(());
+        return Err(PdfError::BrokenXref);
     };
     let numbers = || {
         index
@@ -802,7 +809,7 @@ fn object_stream(
         Budgets::charge(&mut b.members, &mut b.values, &lx, at)?;
         if let Some((v, _)) = r {
             let st = stats.entry(id).or_default();
-            st.add_length(&v);
+            st.add_value(&v, false);
             st.member = st.member.max((lx.far - at) as u64);
         }
     }
