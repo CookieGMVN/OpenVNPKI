@@ -478,7 +478,9 @@ pub fn pin_change_allowed(
     }
     require_user_pin(fresh.user_pin_initialized)?;
     if fresh.write_protected {
-        return Err(OvnpError::Unsupported("this token is write-protected".into()));
+        return Err(OvnpError::Unsupported(
+            "this token is write-protected".into(),
+        ));
     }
     precheck(pin_state_from_flags(fresh.flags))?;
     let too_short = fresh.min_pin_len > 0 && new_len < fresh.min_pin_len;

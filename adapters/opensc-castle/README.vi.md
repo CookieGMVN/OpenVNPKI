@@ -18,6 +18,7 @@ Thư mục này bổ sung cho OpenSC 0.27.1 một trình giả lập PKCS#15 nh�
 - Tạo một PIN người dùng (từ 4 đến 16 ký tự). Nhãn token là "Feitian Castle". Số sê-ri là sê-ri của chính con chip, đọc bằng lệnh GET DATA của trình điều khiển.
 - Khi liệt kê token, bộ chuyển đổi chỉ gửi các lệnh SELECT FILE, READ BINARY và GET DATA. PIN chỉ được gửi tới thẻ khi bạn đăng nhập, qua bước kiểm tra PIN chuẩn của trình điều khiển `epass2003` (GET CHALLENGE rồi EXTERNAL AUTHENTICATE).
 - Không thể đọc số lượt nhập PIN còn lại khi chưa có PIN, nên con số này luôn được báo là không rõ. Vì vậy OVNP không thể cảnh báo trước khi bạn dùng đến lượt cuối. Hãy gõ PIN thật cẩn thận.
+- Không đổi được PIN, và token được báo là chống ghi, nên OVNP không cho đổi PIN trên token này. Hãy dùng công cụ của nhà cung cấp chứng thư số để đổi PIN. Lệnh đổi PIN của trình điều khiển `epass2003` trong OpenSC đọc một tệp (`3F00/5015/9F00`) mà token Castle không có, nên nó thất bại sau khi kiểm tra PIN cũ và trước khi ghi bất cứ thứ gì. Kể cả khi chạy được, nó sẽ lưu PIN theo cách của OpenSC, và trình điều khiển của nhà cung cấp có thể không chấp nhận PIN đó.
 - Token vẫn ở trạng thái chống ghi. Sau khi nhận token, trình điều khiển được chuyển sang "chế độ MSCP": ký bằng khóa ở tệp `0xA000 | key reference`, và từ chối xóa thẻ hay ghi khóa. Các thay đổi này trong trình điều khiển lấy từ pull request #3835 của Manoel Neto.
 - Mọi dữ liệu đọc từ token đều bị coi là không đáng tin. Độ dài nào cũng được kiểm tra, đối tượng nào sai định dạng sẽ bị bỏ qua và ghi lại trong log.
 
