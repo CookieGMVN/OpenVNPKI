@@ -2,7 +2,7 @@
 //! and performs all token I/O on behalf of [`TokenHandle`].
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -21,7 +21,7 @@ use x509_parser::prelude::{FromDer, X509Certificate};
 use zeroize::Zeroizing;
 
 use crate::cert::parse_cert;
-use crate::discovery::ModuleInfo;
+use crate::discovery::{ModuleInfo, ModuleSource};
 
 /// DER prefix of a SHA-256 `DigestInfo`; the 32-byte digest follows.
 const SHA256_DIGEST_INFO: [u8; 19] = [
@@ -325,6 +325,12 @@ impl Worker {
                 });
             }
         }
+        let new = dedupe_by_serial(new, |path| {
+            self.modules
+                .iter()
+                .find(|m| m.info.path == path)
+                .map_or(1, |m| module_rank(&m.info))
+        });
         self.retry = retry;
         if new == old {
             return;
@@ -410,6 +416,41 @@ impl Worker {
 
 /// Resolves a cert id against a snapshot. A serial that is no longer present
 /// means the token went away; a malformed id or unknown cert is `NoSuchCert`.
+/// Preference when two modules expose the same token, lower first: a
+/// library the user added, then other drivers (a CA's own), then OpenSC.
+/// OVNP's own `opensc-castle-pkcs11` adapter is not OpenSC here.
+fn module_rank(info: &ModuleInfo) -> u8 {
+    let opensc = info
+        .path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with("opensc-pkcs11"));
+    match info.source {
+        ModuleSource::Custom => 0,
+        ModuleSource::System if opensc => 2,
+        ModuleSource::System => 1,
+    }
+}
+
+/// One entry per token serial: the copy from the best-ranked module (the
+/// first on a tie), in the order serials first appear. Tokens with an empty
+/// serial cannot be told apart, so they are all kept.
+fn dedupe_by_serial(tokens: Vec<TokenInfo>, rank: impl Fn(&Path) -> u8) -> Vec<TokenInfo> {
+    let mut kept: Vec<TokenInfo> = Vec::with_capacity(tokens.len());
+    for t in tokens {
+        if t.serial.is_empty() {
+            kept.push(t);
+            continue;
+        }
+        match kept.iter_mut().find(|k| k.serial == t.serial) {
+            Some(k) if rank(&t.module) < rank(&k.module) => *k = t,
+            Some(_) => {}
+            None => kept.push(t),
+        }
+    }
+    kept
+}
+
 fn find_cert(
     tokens: &[TokenInfo],
     cert: &CertId,
@@ -530,6 +571,89 @@ fn map_err(e: P11Error) -> OvnpError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn token_at(serial: &str, module: &str) -> TokenInfo {
+        TokenInfo {
+            serial: serial.into(),
+            module: PathBuf::from(module),
+            ..fake_token()
+        }
+    }
+
+    fn rank_by_name(p: &std::path::Path) -> u8 {
+        match p.to_str().unwrap() {
+            "/x/mine.so" => 0,
+            "/x/opensc-pkcs11.so" => 2,
+            _ => 1,
+        }
+    }
+
+    #[test]
+    fn dedupe_prefers_custom_then_vendor_then_opensc() {
+        let tokens = vec![
+            token_at("S1", "/x/opensc-pkcs11.so"),
+            token_at("S1", "/x/vendor.dylib"),
+            token_at("S1", "/x/mine.so"),
+        ];
+        let kept = dedupe_by_serial(tokens, rank_by_name);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].module, PathBuf::from("/x/mine.so"));
+        let kept = dedupe_by_serial(
+            vec![
+                token_at("S1", "/x/opensc-pkcs11.so"),
+                token_at("S1", "/x/vendor.dylib"),
+            ],
+            rank_by_name,
+        );
+        assert_eq!(kept[0].module, PathBuf::from("/x/vendor.dylib"));
+    }
+
+    #[test]
+    fn dedupe_keeps_distinct_serials_in_order() {
+        let tokens = vec![
+            token_at("S1", "/x/a.so"),
+            token_at("S2", "/x/a.so"),
+            token_at("S1", "/x/b.so"),
+        ];
+        let kept = dedupe_by_serial(tokens, rank_by_name);
+        let serials: Vec<_> = kept.iter().map(|t| t.serial.as_str()).collect();
+        assert_eq!(serials, ["S1", "S2"]);
+        assert_eq!(
+            kept[0].module,
+            PathBuf::from("/x/a.so"),
+            "tie keeps the first"
+        );
+    }
+
+    #[test]
+    fn dedupe_keeps_tokens_with_empty_serial() {
+        let tokens = vec![token_at("", "/x/a.so"), token_at("", "/x/b.so")];
+        assert_eq!(dedupe_by_serial(tokens, rank_by_name).len(), 2);
+    }
+
+    #[test]
+    fn castle_adapter_is_not_ranked_as_opensc() {
+        use crate::discovery::ModuleSource;
+        let info = |p: &str, source| ModuleInfo {
+            path: PathBuf::from(p),
+            source,
+        };
+        assert_eq!(
+            module_rank(&info("/x/opensc-castle-pkcs11.so", ModuleSource::System)),
+            1
+        );
+        assert_eq!(
+            module_rank(&info("/x/opensc-castle-pkcs11.so", ModuleSource::Custom)),
+            0
+        );
+        assert_eq!(
+            module_rank(&info(
+                "/opt/homebrew/lib/opensc-pkcs11.so",
+                ModuleSource::System
+            )),
+            2
+        );
+    }
 
     #[test]
     fn locked_token_is_refused_without_login() {
