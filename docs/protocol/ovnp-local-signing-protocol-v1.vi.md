@@ -393,7 +393,7 @@ Giống `/v1/sign/xml`, máy khách gửi chính tài liệu chứ không gửi 
 | `x`, `y` | Góc trên bên trái của khung, tính bằng point của PDF (1/72 inch), đo **theo trang như khi xem**: gốc tọa độ là góc trên bên trái của trang nhìn thấy (CropBox, hoặc MediaBox nếu không có CropBox), sau khi áp dụng `/Rotate`, x sang phải và y xuống dưới. Trang web vẽ trang bằng pdf.js ở tỉ lệ 1 có thể dùng nguyên tọa độ của lớp phủ của mình. |
 | `width`, `height` | Kích thước khung tính bằng point, theo trang như khi xem. Tối thiểu 120 × 36. |
 
-Khung PHẢI nằm trong trang nhìn thấy. Phần mềm hỗ trợ ký chuyển khung sang hệ tọa độ riêng của trang, có tính đến gốc của CropBox và `/Rotate` (0, 90, 180 hoặc 270); chữ luôn đọc xuôi khi xem trang. Nội dung và bố cục của khung do phần mềm hỗ trợ ký quyết định: tên người ký (`Ký bởi: …`), tổ chức nếu chứng thư số có (`Tổ chức: …`), và thời điểm ký theo đồng hồ của phần mềm kèm chênh lệch múi giờ UTC (`Ngày ký: dd/MM/yyyy HH:mm`), trong một đường viền mảnh. Trang web không thay đổi được các nội dung này.
+Khung PHẢI nằm trong trang nhìn thấy. Phần mềm hỗ trợ ký chuyển khung sang hệ tọa độ riêng của trang, có tính đến gốc của CropBox và `/Rotate` (0, 90, 180 hoặc 270); chữ luôn đọc xuôi khi xem trang. Nội dung và bố cục của khung do phần mềm hỗ trợ ký quyết định: bên trái là dấu tích màu xanh lá; bên phải là dòng `Signature valid` in đậm, rồi đến tên người ký (`Ký bởi: …`), tổ chức nếu chứng thư số có (`Tổ chức: …`), và thời điểm ký theo đồng hồ của phần mềm kèm chênh lệch múi giờ UTC (`Ngày ký: dd/MM/yyyy HH:mm`); tất cả nằm trong một đường viền mảnh. Trang web không thay đổi được các nội dung này.
 
 **Phản hồi `200`:**
 

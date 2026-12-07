@@ -1,5 +1,6 @@
-//! The embedded font: Be Vietnam Pro Regular, subset to the characters in the
-//! box and described as a Type0 / CIDFontType2 / Identity-H font.
+//! The embedded fonts: Be Vietnam Pro Regular and SemiBold, each subset to
+//! the characters it draws and described as a Type0 / CIDFontType2 /
+//! Identity-H font.
 //!
 //! Be Vietnam Pro is licensed under the SIL Open Font License 1.1; the licence
 //! text is `app/assets/fonts/OFL-BeVietnamPro.txt`. The OFL allows embedding
@@ -21,10 +22,33 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::PdfError;
 
-static FONT: &[u8] = include_bytes!("../../../app/assets/fonts/BeVietnamPro-Regular.ttf");
+static REGULAR: &[u8] = include_bytes!("../../../app/assets/fonts/BeVietnamPro-Regular.ttf");
+static SEMIBOLD: &[u8] = include_bytes!("../../../app/assets/fonts/BeVietnamPro-SemiBold.ttf");
 
-/// The font's PostScript name, without the subset tag.
-const BASE_NAME: &str = "BeVietnamPro-Regular";
+/// Which of the two embedded faces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Weight {
+    Regular,
+    /// Used for the bold headline.
+    SemiBold,
+}
+
+impl Weight {
+    fn data(self) -> &'static [u8] {
+        match self {
+            Weight::Regular => REGULAR,
+            Weight::SemiBold => SEMIBOLD,
+        }
+    }
+
+    /// The font's PostScript name, without the subset tag.
+    fn base_name(self) -> &'static str {
+        match self {
+            Weight::Regular => "BeVietnamPro-Regular",
+            Weight::SemiBold => "BeVietnamPro-SemiBold",
+        }
+    }
+}
 
 /// The PDF objects of one subset font, with no references between them.
 #[derive(Debug, Clone)]
@@ -39,8 +63,8 @@ pub struct FontObjects {
     pub to_unicode: Stream,
 }
 
-fn face() -> Face<'static> {
-    Face::parse(FONT, 0).expect("the embedded font parses")
+fn face(w: Weight) -> Face<'static> {
+    Face::parse(w.data(), 0).expect("the embedded font parses")
 }
 
 /// Measures text in the full font.
@@ -56,7 +80,11 @@ impl Default for Measure {
 
 impl Measure {
     pub fn new() -> Self {
-        Self { face: face() }
+        Self::of(Weight::Regular)
+    }
+
+    pub fn of(w: Weight) -> Self {
+        Self { face: face(w) }
     }
 
     fn glyph(&self, c: char) -> Result<GlyphId, PdfError> {
@@ -93,11 +121,19 @@ fn pdf_name(s: &str) -> Object {
     Object::Name(s.as_bytes().to_vec())
 }
 
+/// [`subset_of`] for the regular face.
+pub fn subset(text: &str) -> Result<(FontObjects, impl Fn(&str) -> Vec<u8>), PdfError> {
+    subset_of(Weight::Regular, text)
+}
+
 /// Subset the font to `text` (NFC) and describe it. The encoder returns the
 /// two-byte big-endian glyph ids *of the subset* for a string, as `Identity-H`
 /// wants; `/W` and the ToUnicode CMap use the same ids.
-pub fn subset(text: &str) -> Result<(FontObjects, impl Fn(&str) -> Vec<u8>), PdfError> {
-    let face = face();
+pub fn subset_of(
+    weight: Weight,
+    text: &str,
+) -> Result<(FontObjects, impl Fn(&str) -> Vec<u8>), PdfError> {
+    let face = face(weight);
     let chars: BTreeSet<char> = text.nfc().collect();
     let mut remap = GlyphRemapper::new();
     let mut old_of: Vec<(char, u16)> = Vec::new();
@@ -111,7 +147,7 @@ pub fn subset(text: &str) -> Result<(FontObjects, impl Fn(&str) -> Vec<u8>), Pdf
         .iter()
         .map(|&(c, old)| (c, remap.get(old).expect("remapped above")))
         .collect();
-    let data = subsetter::subset(FONT, 0, &remap)
+    let data = subsetter::subset(weight.data(), 0, &remap)
         .map_err(|e| PdfError::Internal(format!("font subset: {e}")))?;
 
     let digest = Sha256::digest(&data);
@@ -119,7 +155,7 @@ pub fn subset(text: &str) -> Result<(FontObjects, impl Fn(&str) -> Vec<u8>), Pdf
         .iter()
         .map(|b| char::from(b'A' + b % 26))
         .collect();
-    let name = format!("{tag}+{BASE_NAME}");
+    let name = format!("{tag}+{}", weight.base_name());
 
     let upem = f32::from(face.units_per_em());
     let scale = |v: i16| (f32::from(v) * 1000.0 / upem).round() as i64;
@@ -144,7 +180,10 @@ pub fn subset(text: &str) -> Result<(FontObjects, impl Fn(&str) -> Vec<u8>), Pdf
         "Ascent" => scale(face.ascender()),
         "Descent" => scale(face.descender()),
         "CapHeight" => scale(face.capital_height().unwrap_or(face.ascender())),
-        "StemV" => 80,
+        "StemV" => match weight {
+            Weight::Regular => 80,
+            Weight::SemiBold => 120,
+        },
     };
     let descendant = dictionary! {
         "Type" => "Font",

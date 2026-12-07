@@ -383,7 +383,7 @@ As with `/v1/sign/xml`, the client sends the document, not a digest. The helper 
 | `x`, `y` | The box's top-left corner, in PDF points (1/72 inch), measured **as the page is viewed**: the origin is the top-left corner of the visible page (the CropBox, or the MediaBox when there is no CropBox), after `/Rotate` is applied, with x to the right and y down. A site that draws the page with pdf.js at scale 1 can pass the coordinates of its own overlay unchanged. |
 | `width`, `height` | The box's size in points, as viewed. At least 120 × 36. |
 
-The box MUST lie inside the visible page. The helper converts it to the page's own coordinate system, taking the CropBox origin and `/Rotate` (0, 90, 180 or 270) into account; the text always reads upright as the page is viewed. The helper chooses the box's text and layout: the signer's name (`Ký bởi: …`), the organization when the certificate has one (`Tổ chức: …`), and the signing time on the helper's clock with its UTC offset (`Ngày ký: dd/MM/yyyy HH:mm`), inside a thin border. The site cannot change them.
+The box MUST lie inside the visible page. The helper converts it to the page's own coordinate system, taking the CropBox origin and `/Rotate` (0, 90, 180 or 270) into account; the text always reads upright as the page is viewed. The helper chooses the box's text and layout: a green check mark on the left; on the right, `Signature valid` in bold, then the signer's name (`Ký bởi: …`), the organization when the certificate has one (`Tổ chức: …`), and the signing time on the helper's clock with its UTC offset (`Ngày ký: dd/MM/yyyy HH:mm`); all inside a thin border. The site cannot change them.
 
 **Response `200`:**
 

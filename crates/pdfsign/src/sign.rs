@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 
 use crate::appearance::{self, BoxText};
+use crate::font::FontObjects;
 use crate::geometry::{self, ViewedBox};
 use crate::update::{self, Entry};
 use crate::{Inspected, PdfError, XrefKind, inspect};
@@ -369,20 +370,45 @@ fn visible_objects(
     };
     let placement = geometry::place(b, visible, rotate)?;
     let (mut form, fonts) = appearance::form(text, &placement)?;
+    let mut objs = number_font(
+        &mut form,
+        b"F1",
+        appearance::PLACEHOLDER,
+        fonts.regular,
+        nums,
+    )?;
+    objs.extend(number_font(
+        &mut form,
+        b"F2",
+        appearance::PLACEHOLDER_BOLD,
+        fonts.bold,
+        nums,
+    )?);
+    Ok((placement, form, objs))
+}
 
+/// Numbers one font's objects and points the form's `/<key>` at its Type0 dict,
+/// in place of `placeholder`.
+fn number_font(
+    form: &mut Stream,
+    key: &[u8],
+    placeholder: ObjectId,
+    fonts: FontObjects,
+    nums: &mut Numbers,
+) -> Result<Numbered, PdfError> {
     let [type0, cid, descriptor, file2, to_unicode] = [(); 5].map(|_| nums.next());
-    let f1 = form
+    let slot = form
         .dict
         .get_mut(b"Resources")
         .and_then(Object::as_dict_mut)
         .and_then(|r| r.get_mut(b"Font"))
         .and_then(Object::as_dict_mut)
-        .and_then(|f| f.get_mut(b"F1"))
-        .map_err(|_| internal("the appearance form names no /F1"))?;
-    if *f1 != Object::Reference(appearance::PLACEHOLDER) {
-        return Err(internal("the appearance form's /F1 is not the placeholder"));
+        .and_then(|f| f.get_mut(key))
+        .map_err(|_| internal("the appearance form lacks a font it uses"))?;
+    if *slot != Object::Reference(placeholder) {
+        return Err(internal("an appearance form font is not its placeholder"));
     }
-    *f1 = Object::Reference(type0);
+    *slot = Object::Reference(type0);
 
     let mut t0 = fonts.type0;
     t0.set("DescendantFonts", vec![Object::Reference(cid)]);
@@ -391,14 +417,13 @@ fn visible_objects(
     d.set("FontDescriptor", Object::Reference(descriptor));
     let mut fd = fonts.descriptor;
     fd.set("FontFile2", Object::Reference(file2));
-    let objs = vec![
+    Ok(vec![
         (type0, Object::Dictionary(t0)),
         (cid, Object::Dictionary(d)),
         (descriptor, Object::Dictionary(fd)),
         (file2, Object::Stream(fonts.file2)),
         (to_unicode, Object::Stream(fonts.to_unicode)),
-    ];
-    Ok((placement, form, objs))
+    ])
 }
 
 fn rect_obj(r: [f32; 4]) -> Object {
