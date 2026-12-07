@@ -87,8 +87,11 @@ There are no installers yet; they come with milestone 3. For now, build from sou
 ```sh
 git clone https://github.com/CookieGMVN/OpenVNPKI.git
 cd OpenVNPKI
-cargo run --release -p ovnp
+scripts/make-dev-app.sh
+open target/debug/OpenVNPKI.app
 ```
+
+The script builds OVNP and its own OpenSC, and puts both in one app. Building OpenSC needs a few more tools; [adapters/opensc-castle](adapters/opensc-castle/README.md#build) lists them. `cargo run --release -p ovnp` also works, but without the built-in OpenSC: it uses the OpenSC installed on your Mac, if there is one, and cannot read Castle tokens.
 
 OVNP appears in the menu bar. If your token is not listed, add its PKCS#11 library in **Settings → Drivers**.
 

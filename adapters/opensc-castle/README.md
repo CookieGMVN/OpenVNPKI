@@ -40,7 +40,7 @@ The script:
 
 `target/` is ignored by git. Nothing is installed system-wide.
 
-The module is self-contained: libopensc and OpenSSL are linked in statically, and it loads nothing outside `/usr/lib` and `/System`, so it works on a Mac without Homebrew. It reads neither the system `opensc.conf` nor an `openssl.cnf`: the paths compiled into it point under `/nonexistent/ovnp`, a folder only an administrator could create. The script checks both with `otool -L` and `strings`, and stops if either fails. The module needs macOS 11 or later, on Apple Silicon.
+The module is self-contained: libopensc and OpenSSL are linked in statically, and it loads nothing outside `/usr/lib` and `/System`, so it works on a Mac without Homebrew. It reads neither the system `opensc.conf` nor an `openssl.cnf`: the paths compiled into it point under `/nonexistent/ovnp`, a folder only an administrator could create. The script checks the libraries with `otool -L`, and uses `strings` to check that no path in the build folder or in another folder an ordinary user could write to (`/Users`, `/tmp`, `/opt` and the like) is compiled in; it stops if either check fails. The `OPENSC_CONF` and `OPENSSL_CONF` environment variables still point the module at another config file, but only someone who can already run programs as you can set them. The module needs macOS 11 or later, on Apple Silicon.
 
 ## Use it in OVNP
 

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use egui::{ComboBox, Grid, RichText, TextEdit, Ui};
 use ovnp_core::TokenInfo;
-use ovnp_pkcs11::{ModuleInfo, ModuleSource};
+use ovnp_pkcs11::{BUNDLED_MODULE_FILE, ModuleInfo, ModuleSource};
 use ovnp_store::{Language, RememberPin, Settings, ThemePref};
 use rust_i18n::t;
 
@@ -48,9 +48,12 @@ pub fn parse_port(text: &str) -> Result<u16, String> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Driver {
     pub path: PathBuf,
+    /// In the user's list of libraries, so it can be removed.
     pub custom: bool,
     /// OVNP's own OpenSC, shipped inside the app.
     pub bundled: bool,
+    /// The user's copy of the bundled module, not loaded next to it.
+    pub replaced: bool,
     /// The file is there (a custom library may have been deleted).
     pub found: bool,
     /// Labels of the plugged-in tokens it serves.
@@ -71,18 +74,22 @@ pub fn drivers(found: &[ModuleInfo], custom: &[PathBuf], tokens: &[TokenInfo]) -
         .iter()
         .map(|m| Driver {
             path: m.path.clone(),
-            custom: m.source == ModuleSource::Custom,
+            custom: m.source == ModuleSource::Custom || custom.contains(&m.path),
             bundled: m.source == ModuleSource::Bundled,
+            replaced: false,
             found: true,
             tokens: serves(&m.path),
         })
         .collect();
+    let have_bundled = found.iter().any(|m| m.source == ModuleSource::Bundled);
     for p in custom {
         if !out.iter().any(|d| &d.path == p) {
+            let copy = p.file_name().is_some_and(|n| n == BUNDLED_MODULE_FILE);
             out.push(Driver {
                 path: p.clone(),
                 custom: true,
                 bundled: false,
+                replaced: have_bundled && copy,
                 found: false,
                 tokens: Vec::new(),
             });
@@ -96,11 +103,12 @@ impl Driver {
     pub fn status_key(&self) -> &'static str {
         let in_use = !self.tokens.is_empty();
         match (self.found, in_use) {
+            _ if self.replaced => "settings.driver_replaced",
             (false, _) => "settings.driver_missing",
-            (true, true) if self.custom => "settings.driver_added_in_use",
-            (true, false) if self.custom => "settings.driver_added",
             (true, true) if self.bundled => "settings.driver_bundled_in_use",
             (true, false) if self.bundled => "settings.driver_bundled",
+            (true, true) if self.custom => "settings.driver_added_in_use",
+            (true, false) if self.custom => "settings.driver_added",
             (true, true) => "settings.driver_found_in_use",
             (true, false) => "settings.driver_found",
         }
@@ -253,6 +261,7 @@ pub fn show(
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     let color = match (d.found, d.tokens.is_empty()) {
+                        _ if d.replaced => pal.weak,
                         (false, _) => pal.warn,
                         (true, false) => pal.ok,
                         (true, true) => pal.weak,
@@ -360,6 +369,30 @@ mod tests {
         assert!(!rows[1].found && rows[1].custom);
         assert_eq!(driver_name(&rows[0].path), "OpenSC");
         assert_eq!(driver_name(&rows[1].path), "libvendor.dylib");
+    }
+
+    #[test]
+    fn a_hand_added_copy_of_the_bundled_opensc_is_not_used() {
+        let bundled = ModuleInfo {
+            path: "/A.app/Contents/Frameworks/opensc-castle-pkcs11.so".into(),
+            source: ModuleSource::Bundled,
+        };
+        // Discovery skipped the copy, so it is not among the found modules.
+        let copy = PathBuf::from("/src/target/opensc-castle/out/opensc-castle-pkcs11.so");
+        let rows = drivers(std::slice::from_ref(&bundled), std::slice::from_ref(&copy), &[]);
+        assert_eq!(rows[1].path, copy);
+        assert!(rows[1].custom, "the user can remove it");
+        assert_eq!(rows[1].status_key(), "settings.driver_replaced");
+
+        // The bundled path itself in the user's list: still removable.
+        let rows = drivers(
+            std::slice::from_ref(&bundled),
+            std::slice::from_ref(&bundled.path),
+            &[],
+        );
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].custom && rows[0].bundled);
+        assert_eq!(rows[0].status_key(), "settings.driver_bundled");
     }
 
     #[test]

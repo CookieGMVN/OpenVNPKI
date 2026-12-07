@@ -42,7 +42,7 @@ Script này sẽ:
 
 Thư mục `target/` không được đưa vào git. Không có gì được cài vào hệ thống.
 
-Module tự chứa đủ mọi thứ: libopensc và OpenSSL được liên kết tĩnh bên trong, và nó không nạp gì ngoài `/usr/lib` và `/System`, nên chạy được trên máy Mac không có Homebrew. Nó không đọc tệp `opensc.conf` của hệ thống hay tệp `openssl.cnf` nào: các đường dẫn gắn sẵn trong module đều nằm dưới `/nonexistent/ovnp`, một thư mục chỉ quản trị viên mới tạo được. Script kiểm tra cả hai điều này bằng `otool -L` và `strings`, và dừng lại nếu có điều nào sai. Module cần macOS 11 trở lên, trên máy Apple Silicon.
+Module tự chứa đủ mọi thứ: libopensc và OpenSSL được liên kết tĩnh bên trong, và nó không nạp gì ngoài `/usr/lib` và `/System`, nên chạy được trên máy Mac không có Homebrew. Nó không đọc tệp `opensc.conf` của hệ thống hay tệp `openssl.cnf` nào: các đường dẫn gắn sẵn trong module đều nằm dưới `/nonexistent/ovnp`, một thư mục chỉ quản trị viên mới tạo được. Script kiểm tra các thư viện bằng `otool -L`, và dùng `strings` để chắc rằng trong module không có đường dẫn nào nằm trong thư mục dựng, hay trong thư mục khác mà người dùng thường ghi được (`/Users`, `/tmp`, `/opt` và các thư mục tương tự); nếu một trong hai bước kiểm tra không đạt, script dừng lại. Biến môi trường `OPENSC_CONF` và `OPENSSL_CONF` vẫn có thể trỏ module tới một tệp cấu hình khác, nhưng chỉ ai đã chạy được chương trình dưới tài khoản của bạn mới đặt được chúng. Module cần macOS 11 trở lên, trên máy Apple Silicon.
 
 ## Dùng trong OVNP
 

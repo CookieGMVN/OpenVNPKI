@@ -37,6 +37,7 @@ OSSL_SRC="$WORK/openssl-src"
 BAKED=/nonexistent/ovnp
 OSSL_DEST="$WORK/openssl-dest"
 OSSL="$OSSL_DEST$BAKED/openssl"
+OSSL_CONFIG_FLAGS=(no-shared no-module no-tests no-apps no-docs)
 PATCH="$HERE/opensc-$OPENSC_TAG-castle.patch"
 MODULE=opensc-castle-pkcs11.so
 
@@ -66,7 +67,7 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
 	# The same minimum macOS as the Rust app on Apple Silicon
 	export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-11.0}"
 fi
-for tool in git curl perl make autoreconf automake pkg-config "${LIBTOOLIZE:-libtoolize}"; do
+for tool in git curl perl make autoreconf automake pkg-config strings nm "${LIBTOOLIZE:-libtoolize}"; do
 	command -v "$tool" >/dev/null 2>&1 || die "missing build tool: $tool"
 done
 pkg-config --exists cmocka || die "cmocka not found by pkg-config"
@@ -91,8 +92,11 @@ sha256_of() {
 # at a path fixed at build time. Configured for $BAKED/openssl and installed
 # under $OSSL_DEST, so no openssl.cnf from the system or Homebrew is read.
 mkdir -p "$WORK"
-OSSL_STAMP="$OSSL_DEST/.ovnp-built-$OPENSSL_VERSION-${MACOSX_DEPLOYMENT_TARGET:-none}"
-if [[ ! -f "$OSSL_STAMP" ]]; then
+# The stamp records everything the build depends on; any change rebuilds.
+ossl_id="$OPENSSL_VERSION macos-${MACOSX_DEPLOYMENT_TARGET:-none} prefix-$BAKED ${OSSL_CONFIG_FLAGS[*]}"
+OSSL_STAMP="$OSSL_DEST/.ovnp-built"
+if [[ "$(cat "$OSSL_STAMP" 2>/dev/null)" != "$ossl_id" ]]; then
+	rm -rf "$OSSL_DEST"
 	tarball="$WORK/openssl-$OPENSSL_VERSION.tar.gz"
 	if [[ ! -f "$tarball" ]] || [[ "$(sha256_of "$tarball")" != "$OPENSSL_SHA256" ]]; then
 		say "downloading OpenSSL $OPENSSL_VERSION"
@@ -107,13 +111,13 @@ if [[ ! -f "$OSSL_STAMP" ]]; then
 	say "building OpenSSL $OPENSSL_VERSION (static)"
 	(
 		cd "$OSSL_SRC"
-		./Configure no-shared no-module no-tests no-apps no-docs \
+		./Configure "${OSSL_CONFIG_FLAGS[@]}" \
 			--prefix="$BAKED/openssl" --libdir=lib \
 			--openssldir="$BAKED/openssl/ssl" >/dev/null
 		make -j"$JOBS" build_libs >/dev/null
 		make install_dev DESTDIR="$OSSL_DEST" >/dev/null
 	) || die "OpenSSL build failed"
-	touch "$OSSL_STAMP"
+	printf '%s\n' "$ossl_id" >"$OSSL_STAMP"
 fi
 [[ -f "$OSSL/lib/libcrypto.a" ]] || die "OpenSSL build left no libcrypto.a"
 # grep without -q reads all of nm's output, so pipefail sees no SIGPIPE.
@@ -158,7 +162,7 @@ if [[ ! -x configure || "$PATCH" -nt configure ]]; then
 fi
 # Reconfigure when the OpenSSL build or the target macOS changes.
 CONF_STAMP="$WORK/.ovnp-configured"
-conf_id="openssl-$OPENSSL_VERSION-static macos-${MACOSX_DEPLOYMENT_TARGET:-none} prefix-$BAKED"
+conf_id="openssl $ossl_id"
 if [[ "$(cat "$CONF_STAMP" 2>/dev/null)" != "$conf_id" && -f Makefile ]]; then
 	# Paths and libraries are compiled in: drop every old object file.
 	say "configuration changed, cleaning"
@@ -171,6 +175,9 @@ if [[ ! -f Makefile ]]; then
 	# a -L path (Homebrew's, for one) can be linked instead.
 	export OPENSSL_CFLAGS="-I$OSSL/include"
 	export OPENSSL_LIBS="$OSSL/lib/libcrypto.a"
+	# The pinned headers go first, so no other OpenSSL's (Homebrew's, found
+	# through cmocka's include path) can be compiled against.
+	export CPPFLAGS="-I$OSSL/include${CPPFLAGS:+ $CPPFLAGS}"
 	# The prefix is never installed to; it only fixes the default
 	# opensc.conf path to one that does not exist (see BAKED), so the
 	# built-in defaults apply and this build never reads the system
@@ -181,7 +188,7 @@ if [[ ! -f Makefile ]]; then
 		--enable-openssl --enable-sm --enable-pcsc \
 		--enable-cmocka \
 		--disable-cryptotokenkit --disable-ctapi --disable-openct \
-		--disable-notify --disable-readline \
+		--disable-notify --disable-readline --disable-openpace \
 		--disable-doc --disable-man \
 		--disable-dependency-tracking
 	printf '%s\n' "$conf_id" >"$CONF_STAMP"
@@ -221,10 +228,15 @@ if grep -qE 'libopensc|libcrypto|libssl' <<<"$deps"; then
 	die "$MODULE links an OpenSC or OpenSSL shared library"
 fi
 
-# No path from this build directory may be compiled in (see BAKED).
-if strings "$OUT/$MODULE" | grep -F "$WORK" >/dev/null; then
-	strings "$OUT/$MODULE" | grep -F "$WORK" >&2
-	die "$MODULE has a build directory path compiled in"
+# No path in the build directory, or in any other folder an ordinary user
+# could write to, may be compiled in (see BAKED). Source file names in
+# assertion messages are relative, so they don't match.
+writable='^/(Users|home|private|tmp|var|opt|usr/local|Library|Applications|Volumes)/'
+if strings "$OUT/$MODULE" | grep -F "$WORK" >/dev/null \
+	|| strings "$OUT/$MODULE" | grep -E "$writable" >/dev/null; then
+	strings "$OUT/$MODULE" | grep -E -e "$writable" | sort -u >&2
+	strings "$OUT/$MODULE" | grep -F "$WORK" | sort -u >&2
+	die "$MODULE has a path in a user-writable folder compiled in"
 fi
 
 # Licenses for whoever ships the module: OpenSC is LGPL-2.1-or-later,
@@ -232,9 +244,22 @@ fi
 mkdir -p "$OUT/licenses"
 cp "$SRC/COPYING" "$OUT/licenses/OpenSC-COPYING.txt"
 cp "$OSSL_SRC/LICENSE.txt" "$OUT/licenses/OpenSSL-LICENSE.txt"
+ovnp_commit="$(git -C "$ROOT" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)"
+if [[ -n "$(git -C "$ROOT" status --porcelain -- adapters/opensc-castle 2>/dev/null)" ]]; then
+	ovnp_commit="$ovnp_commit, with uncommitted changes"
+fi
 cat >"$OUT/licenses/NOTICE.txt" <<EOF
 $MODULE is OpenSC $OPENSC_TAG (commit $OPENSC_COMMIT) with
 OVNP's Feitian Castle emulator, linked statically with OpenSSL $OPENSSL_VERSION.
+It was built from OVNP commit $ovnp_commit.
+
+OVNP changed OpenSC in these ways (opensc-$OPENSC_TAG-castle.patch):
+- added a read-only emulator for Feitian Castle tokens (pkcs15-ftcastle.c,
+  ftcastle-parse.c) and its unit test;
+- changed card-epass2003.c and cardctl.h to address RSA keys by their
+  vendor handle and to refuse erasing or writing keys, taken from OpenSC
+  pull request #3835 by Manoel Neto;
+- built this module with libopensc linked in statically.
 
 OpenSC is licensed under the GNU Lesser General Public License, version 2.1
 or later (OpenSC-COPYING.txt). Its source is at $OPENSC_URL;

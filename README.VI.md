@@ -89,8 +89,11 @@ Hiện chưa có bộ cài; bộ cài sẽ có ở giai đoạn 3. Trước mắ
 ```sh
 git clone https://github.com/CookieGMVN/OpenVNPKI.git
 cd OpenVNPKI
-cargo run --release -p ovnp
+scripts/make-dev-app.sh
+open target/debug/OpenVNPKI.app
 ```
+
+Script này dựng OVNP cùng bản OpenSC riêng của nó, rồi gói cả hai vào một ứng dụng. Dựng OpenSC cần thêm vài công cụ; danh sách nằm ở [adapters/opensc-castle](adapters/opensc-castle/README.vi.md#dựng-module). Lệnh `cargo run --release -p ovnp` cũng chạy được, nhưng không có bản OpenSC có sẵn: nó dùng OpenSC đã cài trên máy Mac của bạn (nếu có) và không đọc được token Castle.
 
 OVNP xuất hiện trên thanh menu. Nếu token của bạn không hiện, hãy thêm thư viện PKCS#11 của nó trong **Cài đặt → Trình điều khiển**.
 

@@ -53,6 +53,17 @@ pub fn bundled_module_path(exe: &Path) -> Option<PathBuf> {
     Some(contents.join("Frameworks").join(BUNDLED_MODULE_FILE))
 }
 
+/// `bundled_module_path` for the running binary, with symlinks resolved:
+/// started through a link, `exe` is the link, not the file in the bundle.
+pub fn bundled_module_for_exe(exe: &Path) -> Option<PathBuf> {
+    let real = std::fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
+    bundled_module_path(&real)
+}
+
+fn is_bundled_copy(path: &Path) -> bool {
+    path.file_name().is_some_and(|n| n == BUNDLED_MODULE_FILE)
+}
+
 fn is_opensc(path: &Path) -> bool {
     path.file_name()
         .and_then(|n| n.to_str())
@@ -64,14 +75,15 @@ fn is_opensc(path: &Path) -> bool {
 pub fn discover_modules(custom: &[PathBuf]) -> Vec<ModuleInfo> {
     let bundled = std::env::current_exe()
         .ok()
-        .and_then(|exe| bundled_module_path(&exe));
+        .and_then(|exe| bundled_module_for_exe(&exe));
     discover_from(bundled, &known_module_paths(), custom)
 }
 
 /// `discover_modules` with the bundled path and known paths given. When the
 /// bundled OpenSC exists, a system OpenSC is not loaded: two OpenSC stacks
 /// talking to one card can reset each other's secure-messaging session.
-/// One the user added by hand is still loaded.
+/// Neither is another copy of the bundled module the user added by hand
+/// (the adapter's docs used to say to); any other OpenSC they added is.
 pub fn discover_from(
     bundled: Option<PathBuf>,
     known: &[PathBuf],
@@ -90,7 +102,13 @@ pub fn discover_from(
                 .cloned()
                 .map(|p| (p, ModuleSource::System)),
         )
-        .chain(custom.iter().cloned().map(|p| (p, ModuleSource::Custom)));
+        .chain(
+            custom
+                .iter()
+                .filter(|p| !(have_bundled && is_bundled_copy(p)))
+                .cloned()
+                .map(|p| (p, ModuleSource::Custom)),
+        );
     for (path, source) in candidates {
         if path.is_file() && !out.iter().any(|m| m.path == path) {
             out.push(ModuleInfo { path, source });
@@ -171,6 +189,51 @@ mod tests {
         let mods = discover_from(Some(gone), &known, &[]);
         assert_eq!(mods.len(), 2);
         assert_eq!(mods[0].path, system_opensc);
+    }
+
+    /// The adapter README used to say to add the module by hand. That
+    /// copy would be a second OpenSC next to the bundled one.
+    #[test]
+    fn a_hand_added_copy_of_the_bundled_module_is_not_loaded() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("app")).unwrap();
+        std::fs::create_dir_all(dir.path().join("out")).unwrap();
+        let bundled = dir.path().join("app").join(BUNDLED_MODULE_FILE);
+        let copy = dir.path().join("out").join(BUNDLED_MODULE_FILE);
+        std::fs::write(&bundled, b"").unwrap();
+        std::fs::write(&copy, b"").unwrap();
+
+        let mods = discover_from(Some(bundled.clone()), &[], std::slice::from_ref(&copy));
+        assert_eq!(mods.len(), 1);
+        assert_eq!(mods[0].path, bundled);
+
+        // Without a bundled module, the copy is the user's OpenSC.
+        let mods = discover_from(None, &[], std::slice::from_ref(&copy));
+        assert_eq!(mods.len(), 1);
+        assert_eq!(mods[0].path, copy);
+    }
+
+    #[test]
+    fn a_symlinked_binary_still_finds_the_bundled_module() {
+        let dir = tempfile::tempdir().unwrap();
+        let macos = dir.path().join("OpenVNPKI.app/Contents/MacOS");
+        std::fs::create_dir_all(&macos).unwrap();
+        std::fs::write(macos.join("ovnp"), b"").unwrap();
+        let link = dir.path().join("ovnp");
+        std::os::unix::fs::symlink(macos.join("ovnp"), &link).unwrap();
+        let expected = std::fs::canonicalize(dir.path())
+            .unwrap()
+            .join("OpenVNPKI.app/Contents/Frameworks")
+            .join(BUNDLED_MODULE_FILE);
+        assert_eq!(bundled_module_for_exe(&link), Some(expected));
+    }
+
+    /// scripts/make-dev-app.sh copies the module under this name.
+    #[test]
+    fn the_bundle_script_uses_the_same_file_name() {
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/make-dev-app.sh");
+        let text = std::fs::read_to_string(script).unwrap();
+        assert!(text.contains(&format!("Contents/Frameworks/{BUNDLED_MODULE_FILE}")));
     }
 
     #[test]

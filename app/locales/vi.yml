@@ -132,6 +132,7 @@ settings:
   driver_found_in_use: "Đã tìm thấy, đang dùng"
   driver_bundled: "Có sẵn"
   driver_missing: "Chưa cài"
+  driver_replaced: "Không dùng: OVNP đã có sẵn bản này"
   driver_install: "Cài đặt"
   add_library: "Thêm thư viện của nhà cung cấp…"
   gateway: "Cổng kết nối"
