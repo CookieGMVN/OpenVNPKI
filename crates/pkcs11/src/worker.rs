@@ -274,6 +274,18 @@ impl Worker {
     /// then publishes the snapshot and notifies subscribers of any change.
     fn scan(&mut self) {
         let old = self.snapshot();
+        // Slot events catch a token pulled and put back between two polls,
+        // which the serial diff alone cannot see. Modules without slot-event
+        // support report nothing here.
+        let mut slot_events: Vec<(PathBuf, u64)> = Vec::new();
+        for m in &self.modules {
+            let ids = drain_slot_events(
+                || m.ctx.get_slot_event().ok().flatten().map(|s| s.id()),
+                MAX_SLOT_EVENTS,
+            );
+            slot_events.extend(ids.into_iter().map(|id| (m.info.path.clone(), id)));
+        }
+        let replugged = replugged(&old, &slot_events);
         let mut new: Vec<TokenInfo> = Vec::new();
         let mut retry: HashSet<(PathBuf, u64, String)> = HashSet::new();
         for m in &self.modules {
@@ -300,7 +312,9 @@ impl Worker {
                     t.serial == serial && t.slot_id == slot.id() && t.module == m.info.path
                 });
                 let certs = match cached {
-                    Some(t) if !self.retry.contains(&key) => t.certs.clone(),
+                    Some(t) if !self.retry.contains(&key) && !replugged.contains(&serial) => {
+                        t.certs.clone()
+                    }
                     _ => match read_certs(&m.ctx, slot, &serial) {
                         Ok(c) => {
                             self.retry.remove(&key);
@@ -332,19 +346,10 @@ impl Worker {
                 .map_or(1, |m| module_rank(&m.info))
         });
         self.retry = retry;
-        if new == old {
+        if new == old && replugged.is_empty() {
             return;
         }
-        let mut events: Vec<TokenEvent> = old
-            .iter()
-            .filter(|o| !new.iter().any(|n| n.serial == o.serial))
-            .map(|o| TokenEvent::Removed {
-                serial: o.serial.clone(),
-            })
-            .collect();
-        if new.iter().any(|n| !old.contains(n)) {
-            events.push(TokenEvent::Changed);
-        }
+        let events = diff_events(&old, &new, &replugged);
         let mut shared = self.shared.lock().expect("shared lock");
         shared.tokens = new;
         for ev in events {
@@ -416,6 +421,56 @@ impl Worker {
 
 /// Resolves a cert id against a snapshot. A serial that is no longer present
 /// means the token went away; a malformed id or unknown cert is `NoSuchCert`.
+/// Most slot events read from one module per poll, so a driver that keeps
+/// reporting events cannot stall the poll.
+const MAX_SLOT_EVENTS: usize = 16;
+
+/// Calls `next` until it reports no event, at most `cap` times.
+fn drain_slot_events(mut next: impl FnMut() -> Option<u64>, cap: usize) -> Vec<u64> {
+    let mut ids = Vec::new();
+    while ids.len() < cap {
+        match next() {
+            Some(id) => ids.push(id),
+            None => break,
+        }
+    }
+    ids
+}
+
+/// Serials of tokens in `old` whose module and slot had an event.
+fn replugged(old: &[TokenInfo], events: &[(PathBuf, u64)]) -> Vec<String> {
+    let mut serials: Vec<String> = Vec::new();
+    for t in old {
+        let hit = events
+            .iter()
+            .any(|(module, slot)| *module == t.module && *slot == t.slot_id);
+        if hit && !serials.contains(&t.serial) {
+            serials.push(t.serial.clone());
+        }
+    }
+    serials
+}
+
+/// What subscribers hear: `Removed` for each old serial that is gone or was
+/// re-plugged (once each), then `Changed` if anything new appeared or a
+/// token was re-plugged.
+fn diff_events(old: &[TokenInfo], new: &[TokenInfo], replugged: &[String]) -> Vec<TokenEvent> {
+    let mut events: Vec<TokenEvent> = Vec::new();
+    for o in old {
+        let gone = !new.iter().any(|n| n.serial == o.serial);
+        let removed = TokenEvent::Removed {
+            serial: o.serial.clone(),
+        };
+        if (gone || replugged.contains(&o.serial)) && !events.contains(&removed) {
+            events.push(removed);
+        }
+    }
+    if !replugged.is_empty() || new.iter().any(|n| !old.contains(n)) {
+        events.push(TokenEvent::Changed);
+    }
+    events
+}
+
 /// Preference when two modules expose the same token, lower first: a
 /// library the user added, then other drivers (a CA's own), then OpenSC.
 /// OVNP's own `opensc-castle-pkcs11` adapter is not OpenSC here.
@@ -652,6 +707,79 @@ mod tests {
                 ModuleSource::System
             )),
             2
+        );
+    }
+
+    #[test]
+    fn slot_event_drain_stops_at_cap() {
+        assert_eq!(drain_slot_events(|| Some(1), 16).len(), 16);
+    }
+
+    #[test]
+    fn slot_event_drain_stops_at_none() {
+        let mut events = vec![Some(1u64), Some(2), None].into_iter();
+        assert_eq!(drain_slot_events(|| events.next().flatten(), 16), [1, 2]);
+    }
+
+    fn token_on(serial: &str, module: &str, slot: u64) -> TokenInfo {
+        TokenInfo {
+            slot_id: slot,
+            ..token_at(serial, module)
+        }
+    }
+
+    #[test]
+    fn replug_on_same_slot_reports_removed_even_if_unchanged() {
+        let old = vec![token_on("S1", "/m.so", 3)];
+        let new = old.clone();
+        let events = [(PathBuf::from("/m.so"), 3)];
+        let replugged = replugged(&old, &events);
+        assert_eq!(replugged, ["S1"]);
+        assert_eq!(
+            diff_events(&old, &new, &replugged),
+            [
+                TokenEvent::Removed {
+                    serial: "S1".into()
+                },
+                TokenEvent::Changed
+            ]
+        );
+    }
+
+    #[test]
+    fn event_on_other_slot_or_module_is_ignored() {
+        let old = vec![token_on("S1", "/m.so", 3)];
+        let events = [(PathBuf::from("/m.so"), 4), (PathBuf::from("/n.so"), 3)];
+        assert!(replugged(&old, &events).is_empty());
+    }
+
+    #[test]
+    fn diff_events_without_replug_matches_old_behaviour() {
+        let s1 = vec![token_on("S1", "/m.so", 3)];
+        let s2 = vec![token_on("S2", "/m.so", 4)];
+        let both = vec![s1[0].clone(), s2[0].clone()];
+        assert_eq!(
+            diff_events(&both, &s2, &[]),
+            [TokenEvent::Removed {
+                serial: "S1".into()
+            }]
+        );
+        assert_eq!(diff_events(&s1, &both, &[]), [TokenEvent::Changed]);
+        assert!(diff_events(&s1, &s1, &[]).is_empty());
+    }
+
+    #[test]
+    fn replugged_token_missing_now_is_removed_once() {
+        let old = vec![token_on("S1", "/m.so", 3)];
+        let replugged = vec!["S1".to_string()];
+        assert_eq!(
+            diff_events(&old, &[], &replugged),
+            [
+                TokenEvent::Removed {
+                    serial: "S1".into()
+                },
+                TokenEvent::Changed
+            ]
         );
     }
 
