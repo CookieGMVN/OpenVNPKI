@@ -1,0 +1,66 @@
+name: Bug report / Báo lỗi
+description: Something in OVNP does not work as it should. / Một chức năng của OVNP không chạy đúng.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. **Don't paste your PIN, or anything from a real certificate** (name, tax code/MST, ID number, serial). Replace them with `***`.
+        For a security problem, use the private [vulnerability report](https://github.com/CookieGMVN/OpenVNPKI/security/advisories/new) instead.
+
+        Cảm ơn bạn đã báo lỗi. **Đừng dán mã PIN, hay bất kỳ thông tin nào từ chứng thư thật** (tên, mã số thuế, số định danh, số sê-ri). Hãy thay chúng bằng `***`.
+        Nếu là lỗ hổng bảo mật, hãy dùng [báo cáo riêng](https://github.com/CookieGMVN/OpenVNPKI/security/advisories/new).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened? / Chuyện gì đã xảy ra?
+      description: What you did, what you expected, and what happened instead. / Bạn đã làm gì, mong đợi điều gì, và thực tế ra sao.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce / Các bước tái hiện
+      placeholder: |
+        1.
+        2.
+        3.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area / Phần nào
+      options:
+        - Signing from a website / Ký từ trang web
+        - Approval dialog / Hộp thoại duyệt ký
+        - Token or certificate list / Danh sách token, chứng thư
+        - Allowed sites / Trang web được phép
+        - Settings or drivers / Cài đặt, trình điều khiển
+        - Menu bar, notifications / Thanh menu, thông báo
+        - Other / Khác
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: OVNP version or commit / Phiên bản hoặc commit của OVNP
+      description: Shown at the bottom of the side bar, or `git rev-parse --short HEAD`. / Hiện ở cuối thanh bên, hoặc chạy `git rev-parse --short HEAD`.
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system / Hệ điều hành
+      placeholder: macOS 15.2 (Apple silicon)
+    validations:
+      required: true
+  - type: input
+    id: token
+    attributes:
+      label: Token and driver, if relevant / Token và trình điều khiển, nếu liên quan
+      placeholder: "SoftHSM test token, or: VNPT-CA token, vendor driver"
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error message or log / Thông báo lỗi hoặc log
+      description: Remove PINs and certificate details first. / Hãy xóa PIN và thông tin chứng thư trước khi dán.
+      render: text

@@ -1,0 +1,38 @@
+name: Protocol feedback / Góp ý cho giao thức
+description: Comment on the OVNP Local Signing Protocol draft. / Góp ý cho bản dự thảo Giao thức ký cục bộ OVNP.
+labels: ["protocol"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For CAs, signing-plugin vendors, and developers of e-government, tax and e-invoice systems, among others. The draft is [here](https://github.com/CookieGMVN/OpenVNPKI/blob/main/docs/protocol/ovnp-local-signing-protocol-v1.md). Breaking changes are still possible while version 1 is a draft.
+
+        Dành cho các tổ chức CA, nhà cung cấp plugin ký số, đội ngũ phát triển hệ thống dịch vụ công, thuế, hóa đơn điện tử, và những ai quan tâm. Bản dự thảo nằm [ở đây](https://github.com/CookieGMVN/OpenVNPKI/blob/main/docs/protocol/ovnp-local-signing-protocol-v1.vi.md). Khi phiên bản 1 còn là dự thảo, các thay đổi lớn vẫn có thể được đưa vào.
+  - type: dropdown
+    id: role
+    attributes:
+      label: You are / Bạn là
+      options:
+        - A CA / Tổ chức CA
+        - A signing-plugin vendor / Nhà cung cấp plugin ký số
+        - Developer of a website or system that needs signatures / Lập trình viên trang web hoặc hệ thống cần ký số
+        - Other / Khác
+    validations:
+      required: true
+  - type: input
+    id: section
+    attributes:
+      label: Section of the specification / Mục trong đặc tả
+      placeholder: "6.3 POST /v1/sign"
+  - type: textarea
+    id: feedback
+    attributes:
+      label: Feedback / Góp ý
+      description: What is missing, unclear or wrong, and what you would change. / Điều gì còn thiếu, chưa rõ hoặc chưa đúng, và bạn muốn sửa thế nào.
+    validations:
+      required: true
+  - type: textarea
+    id: current
+    attributes:
+      label: How your current plugin or system does it (optional) / Plugin hoặc hệ thống hiện tại của bạn làm thế nào (không bắt buộc)
+      description: This helps us keep the protocol, and future compatibility adapters, close to what is already in use. / Thông tin này giúp giao thức, và các bộ chuyển đổi tương thích sau này, sát với những gì đang được dùng.

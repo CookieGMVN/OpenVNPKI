@@ -1,111 +1,155 @@
-# OpenVNPKI (OVNP)
+<p align="center">
+  <img src="app/assets/icon-256.png" width="104" alt="OpenVNPKI icon">
+</p>
 
-**English** · [Tiếng Việt](README.VI.md)
+<h1 align="center">OpenVNPKI</h1>
 
-One desktop app for signing with Vietnamese USB tokens (VNPT-CA, Viettel-CA, FPT-CA, BKAV-CA, Nacencomm CA2 and others), on macOS, Windows and Linux.
+<p align="center">
+  Sign with your Vietnamese USB token from the websites you allow, through one open-source app.
+</p>
 
-OVNP talks to your token through PKCS#11. It runs a small gateway on `127.0.0.1` so that websites and desktop apps you allow can list your certificates and ask for a signature. Nothing is signed until you approve it in OVNP's own window and enter your PIN.
+<p align="center">
+  <b>English</b> · <a href="README.VI.md">Tiếng Việt</a>
+</p>
 
-> **Status:** early development (milestone 1). Not ready for production signing.
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/code-MIT-3d6fb6" alt="Code license: MIT"></a>
+  <a href="docs/protocol/LICENSE.md"><img src="https://img.shields.io/badge/protocol-CC%20BY%204.0-3d6fb6" alt="Protocol license: CC BY 4.0"></a>
+  <img src="https://img.shields.io/badge/status-early%20development-b0413e" alt="Status: early development">
+</p>
 
-## About how this project is written
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/approval-dark-en.png">
+    <img src="docs/images/approval-light-en.png" width="760" alt="OVNP asking the user to approve a signature request from einvoice.example.vn">
+  </picture>
+</p>
 
-**This project is mainly written by AI, with human reviewers.** The code, tests and documents are mostly produced by an AI coding assistant. People review and direct the work, but it does not get the line-by-line scrutiny that fully hand-written security software usually gets.
+OpenVNPKI (**OVNP** for short) is a desktop app for the USB signing tokens issued by Vietnamese CAs such as VNPT-CA, Viettel-CA, FPT-CA, BKAV-CA and Nacencomm. Today each CA ships its own browser plugin. OVNP aims to be one app that works with all of them.
 
-Decide for yourself whether that fits your needs. You are free to use it, fork it, audit it, or not use it at all. If you rely on it for legal signatures, review the code and test it with your own tokens first. Reports of bugs and security problems are very welcome.
+OVNP talks to the token through PKCS#11, the standard interface every token driver provides. It runs a small gateway on `127.0.0.1` that websites you allow can call. A website can list your certificates and ask for a signature, but **nothing is signed until you approve it in OVNP's own window and enter your PIN.**
 
-## What it does (milestone 1)
+> [!WARNING]
+> OVNP is in early development. The first milestone works end to end, but it has not been audited, and it is only tested on macOS. Don't rely on it for legal signatures yet.
 
-- Finds plugged-in tokens through OpenSC and vendor drivers installed in known locations, or through a PKCS#11 library you add in Settings.
-- Shows each certificate: holder, tax code (MST) or ID number, issuer, validity and PIN state.
-- Serves `GET /v1/status`, `GET /v1/certificates` and `POST /v1/sign` on `127.0.0.1:52080`, for allowed sites only.
-- Asks you to approve every signature, in Vietnamese or English, with light and dark themes.
-- Can open when you log in. This is off until you turn it on in Settings.
+## How it works
 
-Planned next: XML signing for e-invoices and tax filings, PDF signing, a local HTTPS certificate (for Safari), installers, and adapters for existing vendor plugin protocols.
+```mermaid
+sequenceDiagram
+    participant W as Website you allowed
+    participant O as OVNP (127.0.0.1:52080)
+    participant U as You
+    participant T as USB token
+    W->>O: POST /v1/sign (digest, document name)
+    O->>U: Approval dialog: which site, which document
+    U->>O: Approve and enter PIN
+    O->>T: Sign the digest (PKCS#11)
+    T-->>O: Signature
+    O-->>W: Signature and certificate
+```
 
-## Protocol
+- **Sites must be allowed first.** An unknown site gets one prompt asking whether it may connect. Sites you block stay blocked.
+- **Every signature is approved by you.** The dialog shows the site, the document and the certificate. The PIN is typed into OVNP, never into the website, and goes only to the token.
+- **A remembered PIN is held in memory only, per token.** It is forgotten when you unplug the token, lock the screen, put the computer to sleep, or quit.
+- **Signing without a dialog is off.** "Don't ask again for 10 minutes" stays disabled until notifications for every silent signature have been checked.
+- **Every request is logged** on the Requests page: the site, the document and the result.
 
-Websites talk to OVNP through the **OVNP Local Signing Protocol**, an open HTTP protocol on `127.0.0.1`:
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/tokens-dark-en.png">
+    <img src="docs/images/tokens-light-en.png" width="760" alt="The Tokens page listing a test certificate with its tax code, issuer, serial, validity and PIN state">
+  </picture>
+</p>
 
-- Specification: [docs/protocol/ovnp-local-signing-protocol-v1.md](docs/protocol/ovnp-local-signing-protocol-v1.md)
-- OpenAPI 3.1 description: [docs/protocol/openapi.yaml](docs/protocol/openapi.yaml)
-- Vietnamese translation: [docs/protocol/ovnp-local-signing-protocol-v1.vi.md](docs/protocol/ovnp-local-signing-protocol-v1.vi.md)
+## What works today
 
-The protocol is written so that any signing helper can implement it, not only OVNP.
+- Finds plugged-in tokens through OpenSC, through vendor drivers installed in known locations, or through any PKCS#11 library you add in Settings.
+- Shows each certificate: holder, tax code (MST) or ID number, issuer, validity and PIN state. You can export it.
+- Serves the [OVNP Local Signing Protocol](docs/protocol/ovnp-local-signing-protocol-v1.md) on `127.0.0.1:52080`: `GET /v1/status`, `GET /v1/certificates` and `POST /v1/sign` (RSA, or ECDSA P-256, over a SHA-256 digest).
+- Runs from the menu bar, in Vietnamese or English, with light and dark themes. It can open when you log in; that is off until you turn it on.
+
+## Tokens
+
+| Token | How OVNP reaches it | Tested |
+|---|---|---|
+| Feitian ePass2003 from MATBAO-CA ("Castle" layout) | OVNP's [OpenSC adapter](adapters/opensc-castle/) | Signing works on a real token |
+| SoftHSM 2 (software test token) | its PKCS#11 library | Automated tests, including end-to-end signing |
+| Tokens supported by OpenSC | OpenSC | Should work; not yet tested by us |
+| Tokens with a CA's own driver (VNPT-CA, Viettel-CA, FPT-CA, BKAV-CA, …) | the CA's PKCS#11 library, found automatically or added in Settings | Not yet tested |
+
+Tried OVNP with a token that is not in this table? Please [report it](https://github.com/CookieGMVN/OpenVNPKI/issues/new/choose), whether it worked or not.
+
+## Install
+
+There are no installers yet; they come with milestone 3. For now, build from source on macOS with Rust 1.88 or newer:
+
+```sh
+git clone https://github.com/CookieGMVN/OpenVNPKI.git
+cd OpenVNPKI
+cargo run --release -p ovnp
+```
+
+OVNP appears in the menu bar. If your token is not listed, add its PKCS#11 library in **Settings → Drivers**.
+
+## For website developers
+
+A website calls OVNP with `fetch`. It finds OVNP's port, hashes the document in the browser, and sends only the digest:
+
+```js
+// base: the first of http://127.0.0.1:52080 … 52089 whose GET /v1/status answers
+const res = await fetch(`${base}/v1/sign`, {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({
+    certId,                  // an id from GET /v1/certificates
+    digestAlg: "SHA-256",
+    digest,                  // base64 of the 32-byte SHA-256 digest
+    document: { name: "To khai 01-GTGT.xml", kind: "xml", summary: "Tờ khai thuế GTGT tháng 11/2026" },
+  }),
+});
+const { signature, certificate } = await res.json();
+```
+
+- Specification: [docs/protocol/ovnp-local-signing-protocol-v1.md](docs/protocol/ovnp-local-signing-protocol-v1.md) ([Tiếng Việt](docs/protocol/ovnp-local-signing-protocol-v1.vi.md))
+- OpenAPI 3.1: [docs/protocol/openapi.yaml](docs/protocol/openapi.yaml)
+- A complete example client is in the specification's Appendix A, and a working test page is in [tools/testpage/](tools/testpage/).
+
+## Roadmap
+
+- **Milestone 2:** XML signing for e-invoices and tax filings, PDF signing, timestamps from the Government CA's TSA, a local HTTPS certificate (for Safari), a JS SDK, and Change PIN.
+- **Milestone 3:** Windows and Linux, installers, code signing and auto-update.
+- **Later:** adapters for the local protocols of existing CA plugins, so that sites built for those plugins work with OVNP unchanged.
 
 ## An invitation to CAs and signing-plugin vendors
 
-Today every Vietnamese CA and plugin vendor ships its own signing plugin with its own local API. As a result:
+Every Vietnamese CA and plugin vendor ships its own signing plugin with its own local API. A website that accepts tokens from five providers integrates five plugins. Users install several plugins that do the same job. Each plugin solves the same security problems (origin checks, PIN handling, user approval) in its own way.
 
-- a website that accepts tokens from five providers has to integrate five plugins;
-- users install several plugins that do the same job;
-- each plugin solves the same security problems (origin checks, PIN handling, user approval) in its own way.
+We would like to agree on one open protocol instead. A website would integrate once and work with whichever compliant helper the user has, whether that is OVNP or a vendor's own.
 
-We would like to agree on one open protocol instead. With it, a website integrates once and works with whichever compliant helper the user has, whether that is OVNP or a vendor's own helper.
+We invite CAs, plugin vendors, and the developers of e-government, tax and e-invoice systems to review the draft and shape it with us:
 
-We invite CAs, plugin vendors, and the developers of e-government, tax and e-invoice systems to review the draft and shape it with us. That includes VNPT-CA, Viettel-CA, FPT-CA, BKAV-CA, Nacencomm and others.
-
-- **Comment on the draft.** Open an issue in this repository. Breaking changes are still possible while version 1 is a draft.
-- **Implement it in your own helper.** The specification is published under [CC BY 4.0](docs/protocol/LICENSE.md), so you can adopt, adapt and translate it without asking, as long as you give attribution. Telling us helps us keep the protocol compatible.
-- **Tell us what your current protocol needs.** Until a common protocol exists, OVNP plans compatibility adapters for existing plugin protocols. If you describe yours, the adapter can match it exactly and there is no guesswork.
+- **Comment on the draft.** [Open an issue](https://github.com/CookieGMVN/OpenVNPKI/issues/new/choose). Breaking changes are still possible while version 1 is a draft.
+- **Implement it in your own helper.** The specification is published under [CC BY 4.0](docs/protocol/LICENSE.md), so you can adopt, adapt and translate it without asking, as long as you give attribution.
+- **Tell us what your current protocol needs.** Until a common protocol exists, OVNP plans compatibility adapters for existing plugin protocols. If you describe yours, the adapter can match it exactly.
 
 OVNP is an independent open-source project. It is not affiliated with or endorsed by any of the organizations named here.
 
-## Development
+## How this project is written
 
-You need Rust, plus SoftHSM and OpenSC for the token tests:
+**This project is mainly written by AI, with human reviewers.** The code, tests and documents are mostly produced by an AI coding assistant. People direct and review the work, but it does not get the line-by-line scrutiny that fully hand-written security software usually gets.
 
-```sh
-brew install softhsm opensc
-```
+Decide for yourself whether that fits your needs. You are free to use it, fork it, audit it, or not use it at all. If you rely on it for legal signatures, review the code and test it with your own tokens first.
 
-`scripts/softhsm-fixture.sh` makes a throwaway SoftHSM token with an RSA and an EC P-256 certificate (PIN `123456`) and prints two `export` lines. Source it in the shell where you run the tests:
+## Contributing
 
-```sh
-source <(scripts/softhsm-fixture.sh)
-```
+Bug reports, token reports and protocol feedback are very welcome. Please use the [issue forms](https://github.com/CookieGMVN/OpenVNPKI/issues/new/choose). For a security problem, don't open a public issue: see [SECURITY.md](SECURITY.md).
 
-Run the app in that same shell, so that SoftHSM finds its configuration through `SOFTHSM2_CONF`:
-
-```sh
-cargo run -p ovnp
-```
-
-OVNP does not look for SoftHSM on its own. To see the test token, open Settings, go to Drivers, choose "Add vendor library…" and pick `/opt/homebrew/lib/softhsm/libsofthsm2.so`. In the macOS file dialog, press Cmd+Shift+G to type the path. OVNP saves the library in its settings. Debug builds read `OVNP_CONFIG_DIR`, so `OVNP_CONFIG_DIR=.ovnp-test/config cargo run -p ovnp` keeps it out of your normal settings.
-
-Run the tests. Without the SoftHSM variables the token tests skip themselves and the rest still pass. With them, they run for real, including the end-to-end signing test in `app/tests/e2e_softhsm.rs`:
-
-```sh
-cargo test --workspace                                  # no SoftHSM: token tests skip
-source <(scripts/softhsm-fixture.sh) && cargo test --workspace   # with SoftHSM
-```
-
-To try signing from a browser, keep OVNP running with the SoftHSM library added, serve the test page from another shell, and open http://localhost:8000:
-
-```sh
-python3 -m http.server 8000 -d tools/testpage
-```
-
-OVNP will ask whether `http://localhost:8000` may connect. Allow it, pick a certificate, press Sign, and approve in the OVNP window. The page checks the signature itself and says "Signature valid" or shows the error code.
-
-On macOS, `cargo run` starts a bare binary. macOS does not treat it as an app, so its notifications are sent under another app's name and OVNP never appears in System Settings → Notifications. To test notifications, wrap the debug build as an app and run the binary inside it:
-
-```sh
-scripts/make-dev-app.sh
-target/debug/OpenVNPKI.app/Contents/MacOS/ovnp
-```
-
-Signing without a dialog ("Don't ask again for 10 minutes") is off for now. Only debug builds started with `OVNP_TEST_SILENT_GRANTS=1` turn it on, so a person can check that every silent signature raises a notification.
-
-## Design
-
-- Design document: [docs/superpowers/specs/2026-12-07-openvnpki-design.md](docs/superpowers/specs/2026-12-07-openvnpki-design.md) ([Tiếng Việt](docs/superpowers/specs/2026-12-07-openvnpki-design.vi.md))
-- Milestone 1 plan: [docs/superpowers/plans/2026-12-07-ovnp-milestone-1.md](docs/superpowers/plans/2026-12-07-ovnp-milestone-1.md)
-- UI mock (canvas source): [docs/design/canvas/](docs/design/canvas/)
+To build, test and run OVNP with a software test token, see [docs/development.md](docs/development.md). The design is in [docs/superpowers/specs/2026-12-07-openvnpki-design.md](docs/superpowers/specs/2026-12-07-openvnpki-design.md).
 
 ## License
 
-Code: [MIT](LICENSE). Protocol specification (`docs/protocol/`): [CC BY 4.0](docs/protocol/LICENSE.md). OpenSC and any vendor PKCS#11 drivers keep their own licenses. OVNP does not bundle proprietary vendor drivers.
+- Code: [MIT](LICENSE).
+- Protocol specification (`docs/protocol/`): [CC BY 4.0](docs/protocol/LICENSE.md).
+- The OpenSC adapter in [`adapters/opensc-castle/`](adapters/opensc-castle/): LGPL-2.1-or-later, like OpenSC.
 
-The OpenSC adapter in [`adapters/opensc-castle/`](adapters/opensc-castle/) is licensed under LGPL-2.1-or-later, like OpenSC, not MIT.
+OpenSC and vendor PKCS#11 drivers keep their own licenses. OVNP does not bundle proprietary vendor drivers.

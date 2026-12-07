@@ -1,0 +1,65 @@
+name: Token report / Báo cáo về token
+description: Tell us whether OVNP works with your USB token. / Cho chúng tôi biết OVNP có chạy với USB token của bạn không.
+labels: ["token"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Reports from real tokens are how OVNP learns which tokens work. Both "it works" and "it doesn't" help.
+
+        **Never post your PIN, or the holder name, tax code (MST), ID number or serial from your certificate.** The CA name and the token model are enough. Please don't keep retrying a PIN to test OVNP: a token locks after a few wrong tries.
+
+        Báo cáo từ token thật giúp OVNP biết token nào chạy được. Cả "chạy được" lẫn "không chạy" đều có ích.
+
+        **Đừng bao giờ đăng mã PIN, hay tên chủ sở hữu, mã số thuế, số định danh, số sê-ri trong chứng thư.** Tên CA và loại token là đủ. Đừng thử PIN nhiều lần để kiểm tra OVNP: token sẽ bị khóa sau vài lần nhập sai.
+  - type: input
+    id: ca
+    attributes:
+      label: CA that issued the token / CA cấp token
+      placeholder: VNPT-CA, Viettel-CA, FPT-CA, BKAV-CA, MATBAO-CA, …
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Token model / Loại token
+      description: Printed on the token, or shown in the CA's tool. / In trên token, hoặc hiện trong công cụ của CA.
+      placeholder: Feitian ePass2003, SafeNet eToken 5110, …
+  - type: dropdown
+    id: driver
+    attributes:
+      label: How OVNP reached the token / OVNP kết nối token qua
+      options:
+        - Found automatically / Tự tìm thấy
+        - OpenSC
+        - CA's own driver, added in Settings / Trình điều khiển của CA, thêm trong Cài đặt
+        - OVNP's Castle adapter / Bộ chuyển đổi Castle của OVNP
+        - Not listed at all / Hoàn toàn không hiện
+    validations:
+      required: true
+  - type: input
+    id: library
+    attributes:
+      label: PKCS#11 library path, if you added one / Đường dẫn thư viện PKCS#11, nếu bạn tự thêm
+      placeholder: /Library/…/libxxx.dylib
+  - type: checkboxes
+    id: result
+    attributes:
+      label: What worked? / Những gì đã chạy được?
+      options:
+        - label: The token is listed / Token hiện trong danh sách
+        - label: The certificate details are correct / Thông tin chứng thư đúng
+        - label: Signing from the test page or a website works / Ký từ trang thử hoặc trang web chạy được
+  - type: input
+    id: version
+    attributes:
+      label: OVNP version or commit, and operating system / Phiên bản hoặc commit của OVNP, và hệ điều hành
+      placeholder: 0.1.0 (5cfe7c8), macOS 15.2
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything else / Thông tin thêm
+      description: Error messages, what the CA's own tool shows, and so on. Remove personal data first. / Thông báo lỗi, công cụ của CA hiển thị gì, v.v. Hãy xóa thông tin cá nhân trước.
+      render: text

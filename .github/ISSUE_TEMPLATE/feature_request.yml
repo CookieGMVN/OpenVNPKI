@@ -1,0 +1,25 @@
+name: Feature request / Đề xuất tính năng
+description: Suggest something OVNP should do. / Đề xuất một việc OVNP nên làm.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check the [roadmap](https://github.com/CookieGMVN/OpenVNPKI#roadmap) first; XML and PDF signing, Windows and Linux are already planned.
+
+        Hãy xem [lộ trình](https://github.com/CookieGMVN/OpenVNPKI/blob/main/README.VI.md#lộ-trình) trước; ký XML, ký PDF, Windows và Linux đã có trong kế hoạch.
+  - type: textarea
+    id: need
+    attributes:
+      label: What do you need to do? / Bạn cần làm việc gì?
+      description: 'The task, not the solution. For example, "file my monthly VAT return on thuedientu.gdt.gov.vn". / Mô tả công việc, chưa cần giải pháp. Ví dụ: "nộp tờ khai GTGT hằng tháng trên thuedientu.gdt.gov.vn".'
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: How do you do it today? / Hiện nay bạn làm việc đó thế nào?
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like OVNP to do? / Bạn muốn OVNP làm gì?
