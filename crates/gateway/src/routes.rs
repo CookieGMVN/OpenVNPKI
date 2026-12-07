@@ -287,6 +287,7 @@ fn parse_sign(body: &[u8], origin: String) -> Result<SignRequest, ApiError> {
             name: b.document.name,
             kind: b.document.kind,
             summary: b.document.summary,
+            details: None,
         },
     })
 }

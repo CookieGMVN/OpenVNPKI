@@ -3696,7 +3696,15 @@ dependencies = [
 name = "ovnp-xmldsig"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
+ "ovnp-core",
+ "p256",
  "roxmltree",
+ "rsa",
+ "sha2",
+ "thiserror 2.0.21",
+ "time",
+ "x509-parser",
 ]
 
 [[package]]

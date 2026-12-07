@@ -161,6 +161,7 @@ impl Shot {
                         std::env::var("OVNP_SHOT_SUMMARY")
                             .unwrap_or_else(|_| "CÔNG TY CP XYZ · 12.540.000 ₫".into()),
                     ),
+                    details: None,
                 },
             },
             cert,

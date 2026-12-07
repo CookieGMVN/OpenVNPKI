@@ -1,0 +1,557 @@
+//! Profile `vn-einvoice`: the seller's signature on an e-invoice in the
+//! General Department of Taxation format (Decision 1450/QĐ-TCT, amended by
+//! 1510/QĐ-TCT).
+//!
+//! The signature goes into `HDon/DSCKS/NBan` and covers `HDon/DLHDon` (by
+//! its `Id`) and a `SigningTime` object, as that format requires. Digests
+//! are computed with the signature already in place, so inherited namespace
+//! declarations are canonicalized exactly as a verifier will see them.
+
+use std::ops::Range;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
+use ovnp_core::{
+    CertInfo, DetailLabel, DetailRow, DetailWarning, DocumentDetails, DocumentKind, KeyKind,
+};
+use roxmltree::{Document, Node};
+use sha2::{Digest, Sha256};
+use time::{OffsetDateTime, UtcOffset};
+
+use crate::XmlError;
+use crate::c14n::canonicalize;
+
+/// The profile name a client sends.
+pub const PROFILE: &str = "vn-einvoice";
+
+const DSIG_NS: &str = "http://www.w3.org/2000/09/xmldsig#";
+const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
+const C14N: &str = "http://www.w3.org/TR/2001/REC-xml-c14n-20010315";
+const ENVELOPED: &str = "http://www.w3.org/2000/09/xmldsig#enveloped-signature";
+const SHA256: &str = "http://www.w3.org/2001/04/xmlenc#sha256";
+const RSA_SHA256: &str = "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256";
+const ECDSA_SHA256: &str = "http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha256";
+/// Ids OVNP adds; a document that already uses them is refused.
+const SIGNATURE_ID: &str = "seller";
+const TIME_ID: &str = "SigningTime";
+
+/// A signature ready for the token: everything is computed except the
+/// signature value.
+#[derive(Debug)]
+pub struct Prepared {
+    /// SHA-256 of the canonical `SignedInfo`: what the token signs.
+    pub digest: [u8; 32],
+    /// Short name built from the invoice, for the dialog and the log.
+    pub name: String,
+    pub details: DocumentDetails,
+    original: String,
+    splice: Splice,
+    parts: Parts,
+    cert_der: Vec<u8>,
+    key: KeyKind,
+}
+
+/// Reads and checks `xml`, and computes the digest to sign with `cert`.
+pub fn prepare(
+    xml: &str,
+    cert: &CertInfo,
+    signing_time: OffsetDateTime,
+) -> Result<Prepared, XmlError> {
+    let xml = xml.strip_prefix('\u{feff}').unwrap_or(xml);
+    let doc = parse(xml).map_err(|e| refused(format!("not well-formed: {e}")))?;
+    let root = doc.root_element();
+    if root.tag_name().namespace().is_some() || root.tag_name().name() != "HDon" {
+        return Err(refused("not an e-invoice: the root element must be HDon"));
+    }
+    let data = only_child(root, "DLHDon", "more than one DLHDon element")?
+        .ok_or_else(|| refused("no DLHDon element"))?;
+    let reference_id = data
+        .attribute("Id")
+        .ok_or_else(|| refused("DLHDon has no Id attribute"))?;
+    if !plain_id(reference_id) {
+        return Err(refused(format!(
+            "the DLHDon Id {reference_id:?} is not a plain name"
+        )));
+    }
+    let ids = all_ids(&doc);
+    if ids.iter().filter(|v| **v == reference_id).count() > 1 {
+        return Err(refused(format!(
+            "the Id {reference_id:?} occurs more than once"
+        )));
+    }
+    for ours in [SIGNATURE_ID, TIME_ID] {
+        if ids.contains(&ours) {
+            return Err(refused(format!(
+                "the document already uses the Id {ours:?}"
+            )));
+        }
+    }
+    let splice = seller_slot(xml, root)?;
+    let (name, details) = read_invoice(data, cert, xml.len());
+
+    let (_, x509) = x509_parser::parse_x509_certificate(&cert.der)
+        .map_err(|_| refused("the certificate cannot be read"))?;
+    let mut parts = Parts {
+        reference_id: reference_id.to_owned(),
+        method: match cert.key {
+            KeyKind::Rsa { .. } => RSA_SHA256,
+            KeyKind::EcP256 => ECDSA_SHA256,
+        },
+        subject: rfc4514(x509.subject()),
+        cert_b64: B64.encode(&cert.der),
+        signing_time: vietnam_time(signing_time),
+        data_digest: String::new(),
+        time_digest: String::new(),
+    };
+
+    // Pass 1: digests of DLHDon and the SigningTime object, in place.
+    let with_skeleton = splice.apply(xml, &parts.signature(""));
+    let doc = parse(&with_skeleton).map_err(|e| refused(format!("not well-formed: {e}")))?;
+    let placed = Placed::find(&doc).ok_or_else(|| refused("the signature could not be placed"))?;
+    parts.data_digest = digest_b64(placed.data);
+    parts.time_digest = digest_b64(placed.object);
+
+    // Pass 2: SignedInfo with both digests filled in.
+    let with_digests = splice.apply(xml, &parts.signature(""));
+    let doc = parse(&with_digests).map_err(|e| refused(format!("not well-formed: {e}")))?;
+    let placed = Placed::find(&doc).ok_or_else(|| refused("the signature could not be placed"))?;
+    let digest: [u8; 32] = Sha256::digest(canonicalize(placed.signed_info).as_bytes()).into();
+
+    Ok(Prepared {
+        digest,
+        name,
+        details,
+        original: xml.to_owned(),
+        splice,
+        parts,
+        cert_der: cert.der.clone(),
+        key: cert.key.clone(),
+    })
+}
+
+impl Prepared {
+    /// The signed document. Fails unless the signature verifies against the
+    /// certificate's public key and both digests check out again.
+    pub fn finish(&self, signature: &[u8]) -> Result<String, XmlError> {
+        let out = self.splice.apply(
+            &self.original,
+            &self.parts.signature(&B64.encode(signature)),
+        );
+        let doc = parse(&out).map_err(|_| XmlError::SignatureInvalid)?;
+        let placed = Placed::find(&doc).ok_or(XmlError::SignatureInvalid)?;
+        let digest: [u8; 32] = Sha256::digest(canonicalize(placed.signed_info).as_bytes()).into();
+        if digest != self.digest
+            || digest_b64(placed.data) != self.parts.data_digest
+            || digest_b64(placed.object) != self.parts.time_digest
+        {
+            return Err(XmlError::SignatureInvalid);
+        }
+        verify(&self.cert_der, &self.key, &digest, signature)?;
+        Ok(out)
+    }
+}
+
+fn refused(why: impl Into<String>) -> XmlError {
+    XmlError::Refused(why.into())
+}
+
+/// No DTD (roxmltree refuses one by default), so no entity expansion.
+fn parse(xml: &str) -> Result<Document<'_>, roxmltree::Error> {
+    Document::parse(xml)
+}
+
+fn is_plain(n: Node<'_, '_>, name: &str) -> bool {
+    n.is_element() && n.tag_name().namespace().is_none() && n.tag_name().name() == name
+}
+
+/// The single child element `name` of `n`, if any.
+fn only_child<'a, 'i>(
+    n: Node<'a, 'i>,
+    name: &str,
+    too_many: &str,
+) -> Result<Option<Node<'a, 'i>>, XmlError> {
+    let mut found = n.children().filter(|c| is_plain(*c, name));
+    let first = found.next();
+    if found.next().is_some() {
+        return Err(refused(too_many));
+    }
+    Ok(first)
+}
+
+fn plain_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
+/// Values of every attribute a verifier may treat as an id.
+fn all_ids<'a>(doc: &'a Document<'_>) -> Vec<&'a str> {
+    doc.descendants()
+        .flat_map(|n| n.attributes())
+        .filter(|a| a.namespace().is_none() && matches!(a.name(), "Id" | "ID" | "id"))
+        .map(|a| a.value())
+        .collect()
+}
+
+/// C14N 1.0 implementations disagree on inheriting `xml:` attributes, so a
+/// signature under such an ancestor might not verify everywhere.
+fn no_xml_attributes(n: Node<'_, '_>) -> Result<(), XmlError> {
+    if n.attributes().any(|a| a.namespace() == Some(XML_NS)) {
+        return Err(refused(format!(
+            "{} carries an xml: attribute, which verifiers canonicalize differently",
+            n.tag_name().name()
+        )));
+    }
+    Ok(())
+}
+
+/// Where the signature goes: the output is the original with
+/// `before + signature + after` in place of `range`.
+#[derive(Debug, Clone)]
+struct Splice {
+    range: Range<usize>,
+    before: String,
+    after: String,
+}
+
+impl Splice {
+    fn apply(&self, original: &str, signature: &str) -> String {
+        let mut out = String::with_capacity(original.len() + signature.len() + 64);
+        out.push_str(&original[..self.range.start]);
+        out.push_str(&self.before);
+        out.push_str(signature);
+        out.push_str(&self.after);
+        out.push_str(&original[self.range.end..]);
+        out
+    }
+
+    fn insert_at(at: usize, before: &str, after: &str) -> Splice {
+        Splice {
+            range: at..at,
+            before: before.to_owned(),
+            after: after.to_owned(),
+        }
+    }
+}
+
+/// `HDon/DSCKS/NBan`, which must be empty. Without `DSCKS`, one is added as
+/// the last child of `HDon`.
+fn seller_slot(xml: &str, root: Node<'_, '_>) -> Result<Splice, XmlError> {
+    no_xml_attributes(root)?;
+    let Some(dscks) = only_child(root, "DSCKS", "more than one DSCKS element")? else {
+        let r = root.range();
+        let end_tag = r.start + xml[r].rfind("</").expect("HDon has children");
+        return Ok(Splice::insert_at(
+            end_tag,
+            "<DSCKS><NBan>",
+            "</NBan></DSCKS>",
+        ));
+    };
+    no_xml_attributes(dscks)?;
+    let nban = only_child(dscks, "NBan", "more than one NBan element")?
+        .ok_or_else(|| refused("DSCKS has no NBan element"))?;
+    no_xml_attributes(nban)?;
+    let has_content = nban.children().any(|c| {
+        c.is_element() || c.is_pi() || (c.is_text() && !c.text().unwrap_or("").trim().is_empty())
+    });
+    if has_content {
+        return Err(refused("the seller has already signed (NBan is not empty)"));
+    }
+    let r = nban.range();
+    let text = &xml[r.clone()];
+    if let Some(open) = text.strip_suffix("/>") {
+        Ok(Splice {
+            range: r,
+            before: format!("{}>", open.trim_end()),
+            after: "</NBan>".to_owned(),
+        })
+    } else {
+        let end_tag = r.start + text.rfind("</").expect("NBan has an end tag");
+        Ok(Splice::insert_at(end_tag, "", ""))
+    }
+}
+
+/// The parts of the placed document the digests cover.
+struct Placed<'a, 'i> {
+    data: Node<'a, 'i>,
+    signed_info: Node<'a, 'i>,
+    object: Node<'a, 'i>,
+}
+
+impl<'a, 'i> Placed<'a, 'i> {
+    fn find(doc: &'a Document<'i>) -> Option<Self> {
+        let root = doc.root_element();
+        let data = root.children().find(|n| is_plain(*n, "DLHDon"))?;
+        let signature = root
+            .children()
+            .find(|n| is_plain(*n, "DSCKS"))?
+            .children()
+            .find(|n| is_plain(*n, "NBan"))?
+            .children()
+            .find(|n| n.is_element())?;
+        let dsig = |n: &Node<'_, '_>, name: &str| {
+            n.is_element()
+                && n.tag_name().namespace() == Some(DSIG_NS)
+                && n.tag_name().name() == name
+        };
+        if !dsig(&signature, "Signature") {
+            return None;
+        }
+        Some(Placed {
+            data,
+            signed_info: signature.children().find(|n| dsig(n, "SignedInfo"))?,
+            object: signature.children().find(|n| dsig(n, "Object"))?,
+        })
+    }
+}
+
+fn digest_b64(n: Node<'_, '_>) -> String {
+    B64.encode(Sha256::digest(canonicalize(n).as_bytes()))
+}
+
+/// The variable parts of the signature element.
+#[derive(Debug, Clone)]
+struct Parts {
+    reference_id: String,
+    method: &'static str,
+    subject: String,
+    cert_b64: String,
+    signing_time: String,
+    data_digest: String,
+    time_digest: String,
+}
+
+impl Parts {
+    /// The whole `Signature` element, without whitespace between elements.
+    fn signature(&self, value: &str) -> String {
+        let Parts {
+            reference_id,
+            method,
+            subject,
+            cert_b64,
+            signing_time,
+            data_digest,
+            time_digest,
+        } = self;
+        let subject = escape_text(subject);
+        format!(
+            "<Signature xmlns=\"{DSIG_NS}\" Id=\"{SIGNATURE_ID}\">\
+             <SignedInfo>\
+             <CanonicalizationMethod Algorithm=\"{C14N}\"/>\
+             <SignatureMethod Algorithm=\"{method}\"/>\
+             <Reference URI=\"#{reference_id}\">\
+             <Transforms><Transform Algorithm=\"{ENVELOPED}\"/></Transforms>\
+             <DigestMethod Algorithm=\"{SHA256}\"/><DigestValue>{data_digest}</DigestValue>\
+             </Reference>\
+             <Reference URI=\"#{TIME_ID}\">\
+             <DigestMethod Algorithm=\"{SHA256}\"/><DigestValue>{time_digest}</DigestValue>\
+             </Reference>\
+             </SignedInfo>\
+             <SignatureValue>{value}</SignatureValue>\
+             <KeyInfo><X509Data>\
+             <X509SubjectName>{subject}</X509SubjectName>\
+             <X509Certificate>{cert_b64}</X509Certificate>\
+             </X509Data></KeyInfo>\
+             <Object Id=\"{TIME_ID}\"><SignatureProperties>\
+             <SignatureProperty Target=\"#{SIGNATURE_ID}\"><SigningTime>{signing_time}</SigningTime></SignatureProperty>\
+             </SignatureProperties></Object>\
+             </Signature>"
+        )
+    }
+}
+
+fn escape_text(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// Vietnam time (UTC+7, no daylight saving) without an offset, as the
+/// published samples write `SigningTime`.
+fn vietnam_time(t: OffsetDateTime) -> String {
+    let t = t.to_offset(UtcOffset::from_hms(7, 0, 0).expect("valid offset"));
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
+        t.year(),
+        u8::from(t.month()),
+        t.day(),
+        t.hour(),
+        t.minute(),
+        t.second()
+    )
+}
+
+/// The subject as an RFC 4514 string (last RDN first), as XML-DSig asks for
+/// `X509SubjectName`.
+fn rfc4514(name: &x509_parser::x509::X509Name<'_>) -> String {
+    let rdns: Vec<String> = name
+        .iter_rdn()
+        .map(|rdn| {
+            rdn.iter()
+                .map(|atv| {
+                    let oid = atv.attr_type().to_id_string();
+                    let key = match oid.as_str() {
+                        "2.5.4.3" => "CN",
+                        "2.5.4.6" => "C",
+                        "2.5.4.7" => "L",
+                        "2.5.4.8" => "ST",
+                        "2.5.4.9" => "STREET",
+                        "2.5.4.10" => "O",
+                        "2.5.4.11" => "OU",
+                        "0.9.2342.19200300.100.1.1" => "UID",
+                        "0.9.2342.19200300.100.1.25" => "DC",
+                        other => other,
+                    }
+                    .to_owned();
+                    let value = atv.as_str().map(escape_dn_value).unwrap_or_else(|_| {
+                        let hex: String = atv
+                            .attr_value()
+                            .data
+                            .iter()
+                            .map(|b| format!("{b:02x}"))
+                            .collect();
+                        format!("#{hex}")
+                    });
+                    format!("{key}={value}")
+                })
+                .collect::<Vec<_>>()
+                .join("+")
+        })
+        .collect();
+    rdns.into_iter().rev().collect::<Vec<_>>().join(", ")
+}
+
+fn escape_dn_value(v: &str) -> String {
+    let mut out = String::with_capacity(v.len());
+    let last = v.chars().count().saturating_sub(1);
+    for (i, c) in v.chars().enumerate() {
+        let edge = (i == 0 && (c == ' ' || c == '#')) || (i == last && c == ' ');
+        if edge || matches!(c, ',' | '+' | '"' | '\\' | '<' | '>' | ';') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Trimmed, non-empty text of the element at `path` under `n`.
+fn text_at(n: Node<'_, '_>, path: &[&str]) -> Option<String> {
+    let mut cur = n;
+    for name in path {
+        cur = cur.children().find(|c| is_plain(*c, name))?;
+    }
+    cur.text()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_owned)
+}
+
+/// The dialog's view of the invoice, all read from `DLHDon`.
+fn read_invoice(data: Node<'_, '_>, cert: &CertInfo, size: usize) -> (String, DocumentDetails) {
+    let common = |name: &str| text_at(data, &["TTChung", name]);
+    let series = format!(
+        "{}{}",
+        common("KHMSHDon").unwrap_or_default(),
+        common("KHHDon").unwrap_or_default()
+    );
+    let name_parts: Vec<String> = [
+        common("THDon"),
+        Some(series).filter(|s| !s.is_empty()),
+        common("SHDon").map(|n| format!("#{n}")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let name = if name_parts.is_empty() {
+        "—".to_owned()
+    } else {
+        name_parts.join(" ")
+    };
+    let buyer = text_at(data, &["NDHDon", "NMua", "Ten"])
+        .or_else(|| text_at(data, &["NDHDon", "NMua", "HVTNMHang"]))
+        .unwrap_or_else(|| "—".to_owned());
+    let currency = common("DVTTe").unwrap_or_else(|| "VND".to_owned());
+    let amount = text_at(data, &["NDHDon", "TToan", "TgTTTBSo"])
+        .map(|a| format_amount(&a, &currency))
+        .unwrap_or_else(|| "—".to_owned());
+
+    let mut warnings = Vec::new();
+    if let Some(seller) = text_at(data, &["NDHDon", "NBan", "MST"])
+        && cert.tax_code.as_deref() != Some(seller.as_str())
+    {
+        warnings.push(DetailWarning::SellerTaxCodeMismatch {
+            invoice: seller,
+            certificate: cert.tax_code.clone(),
+        });
+    }
+    let row = |label, value: &str| DetailRow {
+        label,
+        value: value.to_owned(),
+    };
+    let details = DocumentDetails {
+        kind: DocumentKind::EInvoice,
+        size_bytes: size,
+        rows: vec![
+            row(DetailLabel::Document, &name),
+            row(DetailLabel::Buyer, &buyer),
+            row(DetailLabel::Amount, &amount),
+        ],
+        warnings,
+    };
+    (name, details)
+}
+
+/// `12540000` VND → `12.540.000 ₫`; `1234.50` USD → `1.234,50 USD`, the
+/// way Vietnamese invoices print amounts. Anything else is shown as sent.
+fn format_amount(raw: &str, currency: &str) -> String {
+    let unit = if currency.eq_ignore_ascii_case("VND") {
+        "₫"
+    } else {
+        currency
+    };
+    let (int, frac) = raw.split_once('.').unwrap_or((raw, ""));
+    let (sign, digits) = int.strip_prefix('-').map_or(("", int), |d| ("-", d));
+    let numeric = |s: &str| s.chars().all(|c| c.is_ascii_digit());
+    if digits.is_empty() || !numeric(digits) || !numeric(frac) {
+        return format!("{raw} {unit}");
+    }
+    let mut grouped = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            grouped.push('.');
+        }
+        grouped.push(c);
+    }
+    if frac.chars().any(|c| c != '0') {
+        grouped.push(',');
+        grouped.push_str(frac);
+    }
+    format!("{sign}{grouped} {unit}")
+}
+
+fn verify(cert_der: &[u8], key: &KeyKind, digest: &[u8], sig: &[u8]) -> Result<(), XmlError> {
+    let bad = |_| XmlError::SignatureInvalid;
+    let (_, cert) =
+        x509_parser::parse_x509_certificate(cert_der).map_err(|_| XmlError::SignatureInvalid)?;
+    let spki = cert.public_key().raw;
+    match key {
+        KeyKind::Rsa { .. } => {
+            use rsa::pkcs8::DecodePublicKey;
+            use rsa::signature::hazmat::PrehashVerifier;
+            let pk = rsa::PublicKey::from_public_key_der(spki)
+                .map_err(|_| XmlError::SignatureInvalid)?;
+            let vk = rsa::pkcs1v15::VerifyingKey::<rsa::sha2::Sha256>::new(pk);
+            let s = rsa::pkcs1v15::Signature::try_from(sig).map_err(bad)?;
+            vk.verify_prehash(digest, &s).map_err(bad)
+        }
+        KeyKind::EcP256 => {
+            use p256::ecdsa::signature::hazmat::PrehashVerifier;
+            use p256::pkcs8::DecodePublicKey;
+            let vk = p256::ecdsa::VerifyingKey::from_public_key_der(spki)
+                .map_err(|_| XmlError::SignatureInvalid)?;
+            let s = p256::ecdsa::Signature::from_slice(sig).map_err(bad)?;
+            vk.verify_prehash(digest, &s).map_err(bad)
+        }
+    }
+}

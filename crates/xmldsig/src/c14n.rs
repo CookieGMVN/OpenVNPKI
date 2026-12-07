@@ -59,7 +59,14 @@ fn write_element<'a>(el: Node<'a, '_>, parent: &Rendered<'a>, out: &mut String) 
     }
     let mut attrs: Vec<_> = el
         .attributes()
-        .map(|a| (a.namespace().unwrap_or(""), a.name(), &src[a.range_qname()], a.value()))
+        .map(|a| {
+            (
+                a.namespace().unwrap_or(""),
+                a.name(),
+                &src[a.range_qname()],
+                a.value(),
+            )
+        })
         .collect();
     attrs.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
     for (_, _, name, value) in attrs {

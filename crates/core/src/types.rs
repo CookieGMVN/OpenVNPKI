@@ -83,6 +83,50 @@ pub struct DocumentMeta {
     pub name: String,
     pub kind: String,
     pub summary: Option<String>,
+    /// What OVNP read from the document itself (format-aware signing). When
+    /// present, `name` was built by OVNP too, and the site wrote nothing
+    /// that the dialog shows.
+    #[serde(default)]
+    pub details: Option<DocumentDetails>,
+}
+
+/// Values OVNP read from a document it parsed, for the approval dialog.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentDetails {
+    pub kind: DocumentKind,
+    /// Size of the document as received, in bytes.
+    pub size_bytes: usize,
+    pub rows: Vec<DetailRow>,
+    pub warnings: Vec<DetailWarning>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DocumentKind {
+    /// An e-invoice in the General Department of Taxation format.
+    EInvoice,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DetailRow {
+    pub label: DetailLabel,
+    pub value: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DetailLabel {
+    Document,
+    Buyer,
+    Amount,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DetailWarning {
+    /// The seller's tax code in the invoice is not the one in the signing
+    /// certificate (`None`: the certificate carries no tax code).
+    SellerTaxCodeMismatch {
+        invoice: String,
+        certificate: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

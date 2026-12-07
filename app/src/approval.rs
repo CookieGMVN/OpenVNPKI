@@ -1043,6 +1043,7 @@ pub mod tests {
                     name: "Hóa đơn GTGT #000185".into(),
                     kind: "xml".into(),
                     summary: None,
+                    details: None,
                 },
             },
             cert: cert(),
