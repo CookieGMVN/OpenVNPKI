@@ -1,0 +1,235 @@
+# Builds, signs and publishes a release when a version tag (v0.2.0, …) is pushed.
+#
+#   macOS:   signed with the "Developer ID Application: StickUpz LLC" certificate,
+#            notarized by Apple and stapled; shipped as a .dmg (Apple Silicon).
+#   Windows: signed with Azure Artifact Signing (publisher StickUpz LLC). Off until
+#            OVNP builds on Windows: set the repository variable WINDOWS_RELEASE
+#            to "true" to turn it on.
+#
+# The result is a *draft* GitHub release with SHA256SUMS; a maintainer reviews
+# and publishes it. Running the workflow by hand builds, signs and notarizes
+# without making a release, to check the setup.
+#
+# Every secret lives in the "release" environment, which only this workflow
+# uses. Third-party actions are pinned to commits. Nothing is restored from the
+# Actions cache, so a cache written by another run cannot reach a signed build.
+# The secrets and variables are listed in docs/releasing.md.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # The same minimum macOS for the app, the bundled OpenSC and the build
+  # below, so scripts/package-macos.sh finds everything already built.
+  MACOSX_DEPLOYMENT_TARGET: "11.0"
+
+jobs:
+  macos:
+    name: macOS (Apple Silicon)
+    runs-on: macos-15
+    environment: release
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+
+      - name: The tag matches the version
+        id: version
+        run: |
+          version=$(cargo pkgid -p ovnp)
+          version=${version##*[#@]}
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match the version in Cargo.toml ($version)."
+            exit 1
+          fi
+
+      - name: Build tools for OpenSC
+        run: brew install autoconf automake libtool pkgconf cmocka
+
+      - name: Tests
+        run: cargo test --workspace --locked
+
+      # Everything that runs build scripts happens before the signing key is
+      # in a keychain.
+      - name: Build
+        run: |
+          cargo build -p ovnp --release --locked
+          bash adapters/opensc-castle/build.sh
+
+      - name: Signing certificate
+        env:
+          P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          IDENTITY: ${{ vars.MACOS_SIGN_IDENTITY }}
+          API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+        run: |
+          case "$IDENTITY" in
+            "Developer ID Application: StickUpz LLC ("*")") ;;
+            *) echo "::error::MACOS_SIGN_IDENTITY must be \"Developer ID Application: StickUpz LLC (TEAMID)\"."; exit 1 ;;
+          esac
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password=$(openssl rand -base64 24)
+          printf '%s' "$P12_BASE64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/cert.p12" -P "$P12_PASSWORD" -f pkcs12 -k "$keychain" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          security find-identity -v -p codesigning "$keychain" | grep -F "\"$IDENTITY\"" >/dev/null || {
+            echo "::error::The certificate in MACOS_CERTIFICATE_P12_BASE64 is not \"$IDENTITY\"."
+            exit 1
+          }
+          umask 077
+          printf '%s' "$API_KEY_P8_BASE64" | base64 --decode > "$RUNNER_TEMP/AuthKey.p8"
+
+      - name: Build, sign and notarize
+        id: package
+        env:
+          IDENTITY: ${{ vars.MACOS_SIGN_IDENTITY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          export APPLE_API_KEY_PATH="$RUNNER_TEMP/AuthKey.p8"
+          scripts/package-macos.sh --sign "$IDENTITY" --dmg --notarize > "$RUNNER_TEMP/made.txt"
+          echo "app=$(sed -n 1p "$RUNNER_TEMP/made.txt")" >> "$GITHUB_OUTPUT"
+          echo "dmg=$(sed -n 2p "$RUNNER_TEMP/made.txt")" >> "$GITHUB_OUTPUT"
+
+      - name: Gatekeeper accepts it
+        env:
+          APP: ${{ steps.package.outputs.app }}
+          DMG: ${{ steps.package.outputs.dmg }}
+        run: |
+          spctl --assess --type execute -vv "$APP" 2>&1 | tee "$RUNNER_TEMP/spctl.txt"
+          grep -q 'source=Notarized Developer ID' "$RUNNER_TEMP/spctl.txt"
+          grep -q 'origin=Developer ID Application: StickUpz LLC (' "$RUNNER_TEMP/spctl.txt"
+          spctl --assess --type open --context context:primary-signature -vv "$DMG"
+          codesign -d --entitlements - --xml "$APP" | plutil -p -
+
+      - name: Remove the signing keys
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/cert.p12"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: macos
+          path: ${{ steps.package.outputs.dmg }}
+          if-no-files-found: error
+
+  windows:
+    name: Windows (x64)
+    if: vars.WINDOWS_RELEASE == 'true'
+    runs-on: windows-2025
+    environment: release
+    permissions:
+      contents: read
+      id-token: write # OIDC sign-in to Azure, no stored Azure secret
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Build
+        id: build
+        shell: bash
+        run: |
+          version=$(cargo pkgid -p ovnp)
+          version=${version##*[#@]}
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match the version in Cargo.toml ($version)."
+            exit 1
+          fi
+          cargo test --workspace --locked
+          cargo build -p ovnp --release --locked
+          mkdir -p dist
+          cp target/release/ovnp.exe "dist/OpenVNPKI-$version-windows-x64.exe"
+
+      - name: Azure sign-in
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Sign with Azure Artifact Signing
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2
+        with:
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.AZURE_CERTIFICATE_PROFILE }}
+          files-folder: ${{ github.workspace }}\dist
+          files-folder-filter: exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: The signature is StickUpz LLC's
+        shell: pwsh
+        run: |
+          foreach ($f in Get-ChildItem dist\*.exe) {
+            $s = Get-AuthenticodeSignature $f.FullName
+            "$($f.Name): $($s.Status) $($s.SignerCertificate.Subject)"
+            if ($s.Status -ne 'Valid') { throw "$($f.Name) is not validly signed" }
+            if ($s.SignerCertificate.Subject -notmatch 'O=StickUpz LLC') { throw "$($f.Name) is not signed by StickUpz LLC" }
+          }
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows
+          path: dist/*.exe
+          if-no-files-found: error
+
+  publish:
+    name: Draft the GitHub release
+    needs: [macos, windows]
+    if: >-
+      always() && github.ref_type == 'tag' &&
+      needs.macos.result == 'success' &&
+      (needs.windows.result == 'success' || needs.windows.result == 'skipped')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums and draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cd dist
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+          gh release create "$TAG" --draft --verify-tag --generate-notes --title "OpenVNPKI $TAG" -- *

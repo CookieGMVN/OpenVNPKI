@@ -85,7 +85,7 @@ Bạn đã thử OVNP với token chưa có trong bảng? Hãy [báo cho chúng 
 
 ## Cài đặt
 
-Hiện chưa có bộ cài; bộ cài sẽ có ở giai đoạn 3. Trước mắt, hãy dựng từ mã nguồn trên macOS với Rust 1.88 trở lên:
+Các bản phát hành đã ký được đăng ở [trang Releases](https://github.com/CookieGMVN/OpenVNPKI/releases): một tệp `.dmg` đã được Apple công chứng (notarize) cho máy Mac chip Apple Silicon, và bản Windows khi giai đoạn 3 hoàn tất. Các bản này do StickUpz LLC ký; xem [Ai làm OpenVNPKI](#ai-làm-openvnpki) để kiểm tra tệp đã tải. Trong lúc chưa có bản phát hành đầu tiên, hãy dựng từ mã nguồn trên macOS với Rust 1.88 trở lên:
 
 ```sh
 git clone https://github.com/CookieGMVN/OpenVNPKI.git
@@ -154,9 +154,16 @@ Bạn tự quyết định điều đó có phù hợp với mình hay không. B
 
 Chúng tôi rất hoan nghênh báo lỗi, báo cáo về token và góp ý cho giao thức. Hãy dùng [các mẫu issue](https://github.com/CookieGMVN/OpenVNPKI/issues/new/choose). Với lỗ hổng bảo mật, đừng mở issue công khai: xem [SECURITY.md](SECURITY.md).
 
-Bạn được dùng công cụ AI để viết mã và commit, nhưng mỗi issue và pull request phải do một người thật mở và theo dõi. Issue hay pull request do bot hoặc tác tử AI mở sẽ tự động bị đóng. Xem [CONTRIBUTING.vi.md](CONTRIBUTING.vi.md).
+Bạn được dùng công cụ AI để viết mã và commit, nhưng mỗi issue và pull request phải do một người thật mở và theo dõi. Issue hay pull request do bot hoặc công cụ AI mở sẽ tự động bị đóng. Xem [CONTRIBUTING.vi.md](CONTRIBUTING.vi.md).
 
 Để dựng, kiểm thử và chạy OVNP với token phần mềm, xem [docs/development.vi.md](docs/development.vi.md). Tài liệu thiết kế nằm ở [docs/superpowers/specs/2026-12-07-openvnpki-design.vi.md](docs/superpowers/specs/2026-12-07-openvnpki-design.vi.md).
+
+## Ai làm OpenVNPKI
+
+OpenVNPKI là một trong các dự án mã nguồn mở của [Maby](https://maby.vn). Các bản phát hành được ký bằng chứng thư cấp cho **StickUpz LLC**. Nếu một tệp tải về tự nhận là OpenVNPKI nhưng do bất kỳ ai khác ký, đừng chạy nó. Cách kiểm tra:
+
+- **macOS:** `codesign -dv --verbose=2 /Applications/OpenVNPKI.app` hiện `Authority=Developer ID Application: StickUpz LLC (…)`, và `spctl -a -vv /Applications/OpenVNPKI.app` hiện `source=Notarized Developer ID`.
+- **Windows:** trong **Properties → Digital Signatures** của tệp, người ký là StickUpz LLC.
 
 ## Giấy phép
 

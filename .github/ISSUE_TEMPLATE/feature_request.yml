@@ -27,7 +27,7 @@ body:
     id: human
     attributes:
       label: Opened by a person / Do người thật mở
-      description: Issues opened by a bot or an AI agent are closed. See [CONTRIBUTING.md](https://github.com/CookieGMVN/OpenVNPKI/blob/main/CONTRIBUTING.md). / Issue do bot hoặc tác tử AI mở sẽ bị đóng.
+      description: Issues opened by a bot or an AI agent are closed. See [CONTRIBUTING.md](https://github.com/CookieGMVN/OpenVNPKI/blob/main/CONTRIBUTING.md). / Issue do bot hoặc công cụ AI mở sẽ bị đóng.
       options:
-        - label: I am a person, not a bot or AI agent. I opened this issue myself and will answer questions about it myself. / Tôi là người thật, không phải bot hay tác tử AI. Tôi tự mở issue này và sẽ tự trả lời các câu hỏi về nó.
+        - label: I am a person, not a bot or AI agent. I opened this issue myself and will answer questions about it myself. / Tôi là người thật, không phải bot hay công cụ AI. Tôi tự mở issue này và sẽ tự trả lời các câu hỏi về nó.
           required: true

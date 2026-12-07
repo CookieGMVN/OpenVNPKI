@@ -139,3 +139,7 @@ Một số token ePass2003 của MATBAO-CA cần bản OpenSC riêng của OVNP.
 | `sdk/js/` | JavaScript SDK cho trang web (`npm test` chạy kiểm thử của nó) |
 | `tools/testpage/` | trang web để thử giao thức |
 | `docs/protocol/` | đặc tả giao thức và mô tả OpenAPI |
+
+## Phát hành
+
+Cách dựng các bản phát hành đã ký, và phần thiết lập một lần cho Apple, Azure và GitHub, nằm ở [releasing.vi.md](releasing.vi.md).

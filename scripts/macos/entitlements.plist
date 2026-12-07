@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Hardened-runtime exceptions for the signed release build.
+
+  disable-library-validation: OVNP loads the PKCS#11 driver that each CA ships
+  (VNPT-CA, Viettel-CA, …) and any library the user adds in Settings. Those
+  are signed by other developers, or ad-hoc, so the hardened runtime's default
+  "same team only" rule would refuse to load them and no CA token would work.
+  OVNP only loads a library from a path the user approved or one of the known
+  CA install locations (crates/pkcs11/src/discovery.rs).
+-->
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.cs.disable-library-validation</key>
+  <true/>
+</dict>
+</plist>

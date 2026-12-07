@@ -137,3 +137,7 @@ Some MATBAO-CA ePass2003 tokens need OVNP's own OpenSC build. It ships inside th
 | `sdk/js/` | the JavaScript SDK for websites (`npm test` runs its tests) |
 | `tools/testpage/` | a browser page for trying the protocol |
 | `docs/protocol/` | the protocol specification and OpenAPI description |
+
+## Releases
+
+How signed releases are built, and the one-time Apple, Azure and GitHub setup, are in [releasing.md](releasing.md).
