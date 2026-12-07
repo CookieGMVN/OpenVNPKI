@@ -39,7 +39,7 @@ Every signature waits for the user to approve it in OVNP's own window and type t
 
 | Call | What it does |
 |---|---|
-| `connect({ ports?, timeoutMs? })` | Tries `GET /v1/status` on each port (default 52080 to 52089, 1 s each) and returns a client for the first one that answers. Rejects with `not_found`. |
+| `connect({ ports?, timeoutMs?, promptTimeoutMs? })` | Tries `GET /v1/status` on each port (default 52080 to 52089, 1 s each; 60 s for the first port while the browser may be asking the user) and returns a client for the first one that answers. Rejects with `not_found`, or `origin_not_allowed` when OVNP is running but has refused your site. |
 | `client.status()` | `{ version, tokens?, certificates? }`. The counts are given to allowed sites only. |
 | `client.certificates()` | The certificates on plugged-in tokens. `certificate` is DER bytes, `notBefore`/`notAfter` are `Date`, `taxCode` and `personalId` come from the subject. |
 | `client.sign({ certId, data, document, signal? })` | Hashes `data` with SHA-256 and calls `signDigest`. |
@@ -77,7 +77,7 @@ Every failure is an `OvnpError` with `code` and `status` (the HTTP status, or 0 
 | `pin_locked` | The PIN is locked. OVNP refuses without trying it. |
 | `bad_digest`, `bad_request` | The request was malformed (`bad_digest` is also raised by the SDK before sending). |
 | `unknown_profile`, `bad_document` | `signXml`: this OVNP cannot sign this kind of document, or refused this one. |
-| `too_large` | Over the body limit: 64 KiB for `sign`, 4 MiB for `signXml`. |
+| `too_large` | Over the request body limit: 64 KiB for `sign`, 4 MiB for `signXml`. The `signXml` document travels as base64 inside that body, so it can be about 3 MiB. |
 | `bad_response` | Something answered that is not OVNP. |
 | `internal` | OVNP failed; for `signXml` this includes a signature that did not verify. |
 

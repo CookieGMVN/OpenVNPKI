@@ -5,6 +5,41 @@
 
 const PORTS = Array.from({ length: 10 }, (_, i) => 52080 + i);
 const DISCOVERY_TIMEOUT_MS = 1000;
+/** The first try while Chrome may be asking the user: long, but not forever. */
+const PROMPT_TIMEOUT_MS = 60_000;
+
+/** `AbortSignal.timeout`, or the same built by hand where it is missing. */
+function timeoutSignal(ms) {
+  if (typeof AbortSignal.timeout === "function") return AbortSignal.timeout(ms);
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(new DOMException("Timed out", "TimeoutError")), ms);
+  return controller.signal;
+}
+
+/** Whether something answers on `base` when the answer is hidden from us.
+ * OVNP sends a refused site no CORS headers, so a normal request fails
+ * like a network error; a `no-cors` request still gets an opaque answer.
+ * Only `GET /v1/status`, which never asks the user anything. */
+async function answersOpaquely(fetch, base, timeoutMs) {
+  try {
+    await fetch(`${base}/v1/status`, {
+      mode: "no-cors",
+      targetAddressSpace: "loopback",
+      signal: timeoutSignal(timeoutMs),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function refusedError() {
+  return new OvnpError(
+    "origin_not_allowed",
+    0,
+    "OVNP is running but does not allow this site, or another program holds its port.",
+  );
+}
 
 /** An error from OVNP or from reaching it. `code` is the protocol's error
  * code, or one of `not_found`, `blocked`, `network`, `too_large`,
@@ -40,24 +75,41 @@ export async function localNetworkPermission({ navigator = globalThis.navigator 
 export async function connect({
   ports = PORTS,
   timeoutMs = DISCOVERY_TIMEOUT_MS,
+  promptTimeoutMs = PROMPT_TIMEOUT_MS,
   fetch = globalThis.fetch.bind(globalThis),
   navigator = globalThis.navigator,
 } = {}) {
   // Chrome may hold the first request while it asks the user whether this
-  // site may reach the computer; a timeout would cut that short.
+  // site may reach the computer; a short timeout would cut that short.
   const mayPrompt = (await localNetworkPermission({ navigator })) === "prompt";
+  const unreachable = [];
   for (const [i, port] of ports.entries()) {
     const base = `http://127.0.0.1:${port}`;
-    const init = { targetAddressSpace: "loopback" };
-    if (!(mayPrompt && i === 0)) init.signal = AbortSignal.timeout(timeoutMs);
+    const limit = mayPrompt && i === 0 ? promptTimeoutMs : timeoutMs;
+    let res;
     try {
-      const res = await fetch(`${base}/v1/status`, init);
-      const body = res.ok ? await res.json() : null;
-      if (body && typeof body.version === "string") {
-        return new OvnpClient(base, fetch, navigator);
-      }
+      res = await fetch(`${base}/v1/status`, {
+        targetAddressSpace: "loopback",
+        signal: timeoutSignal(limit),
+      });
     } catch {
-      // Not here (or not reachable): try the next port.
+      unreachable.push(base);
+      continue;
+    }
+    let body = null;
+    try {
+      body = res.ok ? await res.json() : null;
+    } catch {
+      // Not JSON: not OVNP.
+    }
+    if (body && typeof body.version === "string") {
+      return new OvnpClient(base, fetch, navigator);
+    }
+  }
+  const blocked = (await localNetworkPermission({ navigator })) === "denied";
+  if (!blocked) {
+    for (const base of unreachable) {
+      if (await answersOpaquely(fetch, base, timeoutMs)) throw refusedError();
     }
   }
   const error = new OvnpError(
@@ -65,7 +117,7 @@ export async function connect({
     0,
     "OVNP was not found on 127.0.0.1, ports 52080 to 52089.",
   );
-  error.blocked = (await localNetworkPermission({ navigator })) === "denied";
+  error.blocked = blocked;
   throw error;
 }
 
@@ -79,19 +131,24 @@ class OvnpClient {
 
   /** `GET /v1/status`. */
   status() {
-    return this._call("GET", "/v1/status");
+    return this._call("GET", "/v1/status", undefined, undefined, (r) => {
+      if (typeof r?.version !== "string") throw new TypeError("no version");
+      return r;
+    });
   }
 
   /** `GET /v1/certificates`, with `certificate` as bytes and the validity
    * dates as `Date`. */
-  async certificates() {
-    const list = await this._call("GET", "/v1/certificates");
-    return list.map((c) => ({
-      ...c,
-      notBefore: new Date(c.notBefore),
-      notAfter: new Date(c.notAfter),
-      certificate: fromBase64(c.certificate),
-    }));
+  certificates() {
+    return this._call("GET", "/v1/certificates", undefined, undefined, (list) => {
+      if (!Array.isArray(list)) throw new TypeError("not a list");
+      return list.map((c) => ({
+        ...c,
+        notBefore: new Date(c.notBefore),
+        notAfter: new Date(c.notAfter),
+        certificate: fromBase64(c.certificate),
+      }));
+    });
   }
 
   /** Hashes `data` (a string, as UTF-8, or bytes or a Blob) with SHA-256
@@ -109,17 +166,17 @@ class OvnpClient {
     if (bytes.length !== 32) {
       throw new OvnpError("bad_digest", 0, "A SHA-256 digest is 32 bytes.");
     }
-    const r = await this._call(
+    return this._call(
       "POST",
       "/v1/sign",
       { certId, digestAlg: "SHA-256", digest: toBase64(bytes), document },
       signal,
+      (r) => ({
+        signature: fromBase64(r.signature),
+        certificate: fromBase64(r.certificate),
+        publicKey: fromBase64(r.publicKey),
+      }),
     );
-    return {
-      signature: fromBase64(r.signature),
-      certificate: fromBase64(r.certificate),
-      publicKey: fromBase64(r.publicKey),
-    };
   }
 
   /** `POST /v1/sign/xml`: sends the whole document (a string or UTF-8
@@ -127,46 +184,57 @@ class OvnpClient {
    * signed. OVNP verifies the signature before returning it. */
   async signXml({ certId, profile, xml, signal }) {
     const bytes = typeof xml === "string" ? new TextEncoder().encode(xml) : await toBytes(xml);
-    const r = await this._call(
+    return this._call(
       "POST",
       "/v1/sign/xml",
       { certId, profile, xml: toBase64(bytes) },
       signal,
+      (r) => ({
+        xml: new TextDecoder("utf-8", { fatal: true }).decode(fromBase64(r.xml)),
+        certificate: fromBase64(r.certificate),
+      }),
     );
-    return {
-      xml: new TextDecoder().decode(fromBase64(r.xml)),
-      certificate: fromBase64(r.certificate),
-    };
   }
 
-  async _call(method, path, body, signal) {
+  /** One request. `read` turns a successful answer into the result; if it
+   * throws, the answer was not what the protocol says (`bad_response`). */
+  async _call(method, path, body, signal, read = (r) => r) {
     const init = { method, targetAddressSpace: "loopback" };
     if (body !== undefined) {
       init.headers = { "content-type": "application/json" };
       init.body = JSON.stringify(body);
     }
     if (signal) init.signal = signal;
+    // Called unbound: a browser's fetch throws "Illegal invocation" when
+    // `this` is anything but the window.
+    const fetch = this._fetch;
     let res;
     try {
-      res = await this._fetch(this.base + path, init);
+      res = await fetch(this.base + path, init);
     } catch (e) {
       if (e?.name === "AbortError" || signal?.aborted) throw e;
-      const denied = (await localNetworkPermission({ navigator: this._navigator })) === "denied";
-      throw new OvnpError(
-        denied ? "blocked" : "network",
-        0,
-        denied
-          ? "The browser blocked this page from reaching OVNP."
-          : `Could not reach OVNP at ${this.base}.`,
-      );
+      if ((await localNetworkPermission({ navigator: this._navigator })) === "denied") {
+        throw new OvnpError("blocked", 0, "The browser blocked this page from reaching OVNP.");
+      }
+      if (await answersOpaquely(fetch, this.base, DISCOVERY_TIMEOUT_MS)) throw refusedError();
+      throw new OvnpError("network", 0, `Could not reach OVNP at ${this.base}.`);
     }
     let parsed;
     try {
       parsed = await res.json();
-    } catch {
+    } catch (e) {
+      // The page gave up while the answer was arriving: that is the abort,
+      // not a bad answer.
+      if (signal?.aborted) throw signal.reason ?? e;
       parsed = undefined;
     }
-    if (res.ok && parsed !== undefined) return parsed;
+    if (res.ok && parsed !== undefined) {
+      try {
+        return read(parsed);
+      } catch {
+        throw new OvnpError("bad_response", res.status, "OVNP's answer was not what the protocol says.");
+      }
+    }
     if (res.status === 413) {
       throw new OvnpError("too_large", 413, "The request is larger than OVNP accepts.");
     }
@@ -244,5 +312,6 @@ function toBase64(bytes) {
 }
 
 function fromBase64(s) {
+  if (typeof s !== "string") throw new TypeError("not base64");
   return Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 }

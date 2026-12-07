@@ -43,12 +43,16 @@ export interface ConnectOptions {
   ports?: number[];
   /** Per-port discovery timeout. Default 1000 ms. */
   timeoutMs?: number;
+  /** Timeout for the first port while the browser may be showing its Local
+   * Network Access prompt. Default 60000 ms. */
+  promptTimeoutMs?: number;
   fetch?: typeof globalThis.fetch;
   navigator?: Navigator;
 }
 
 /** Finds OVNP on 127.0.0.1 and returns a client. Rejects with
- * `OvnpError` code `not_found`. */
+ * `OvnpError` code `not_found`, or `origin_not_allowed` when OVNP is running
+ * but has refused this site. */
 export function connect(options?: ConnectOptions): Promise<OvnpClient>;
 
 export interface Status {

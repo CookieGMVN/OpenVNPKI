@@ -39,7 +39,7 @@ Mọi chữ ký đều chờ người dùng duyệt trong cửa sổ riêng củ
 
 | Lệnh | Tác dụng |
 |---|---|
-| `connect({ ports?, timeoutMs? })` | Thử `GET /v1/status` trên từng cổng (mặc định 52080 đến 52089, mỗi cổng 1 giây) và trả về client cho cổng đầu tiên trả lời. Thất bại với mã `not_found`. |
+| `connect({ ports?, timeoutMs?, promptTimeoutMs? })` | Thử `GET /v1/status` trên từng cổng (mặc định 52080 đến 52089, mỗi cổng 1 giây; 60 giây cho cổng đầu tiên khi trình duyệt có thể đang hỏi người dùng) và trả về client cho cổng đầu tiên trả lời. Thất bại với mã `not_found`, hoặc `origin_not_allowed` khi OVNP đang chạy nhưng đã từ chối trang web của bạn. |
 | `client.status()` | `{ version, tokens?, certificates? }`. Các con số chỉ được gửi cho trang web được phép. |
 | `client.certificates()` | Các chứng thư số trên token đang cắm. `certificate` là mảng byte DER, `notBefore`/`notAfter` là `Date`, `taxCode` (MST) và `personalId` (CCCD/CMND) lấy từ chủ thể. |
 | `client.sign({ certId, data, document, signal? })` | Băm `data` bằng SHA-256 rồi gọi `signDigest`. |
@@ -77,7 +77,7 @@ Mọi lỗi đều là `OvnpError` với `code` và `status` (mã trạng thái 
 | `pin_locked` | PIN đã bị khóa. OVNP từ chối mà không thử PIN. |
 | `bad_digest`, `bad_request` | Yêu cầu sai định dạng (`bad_digest` cũng do SDK báo trước khi gửi). |
 | `unknown_profile`, `bad_document` | `signXml`: phiên bản OVNP này chưa ký được loại tài liệu này, hoặc đã từ chối tài liệu này. |
-| `too_large` | Vượt giới hạn: 64 KiB với `sign`, 4 MiB với `signXml`. |
+| `too_large` | Vượt giới hạn kích thước yêu cầu: 64 KiB với `sign`, 4 MiB với `signXml`. Tài liệu của `signXml` được gửi dạng base64 trong yêu cầu đó, nên chỉ được khoảng 3 MiB. |
 | `bad_response` | Thứ trả lời không phải OVNP. |
 | `internal` | OVNP gặp lỗi; với `signXml`, bao gồm cả trường hợp chữ ký không xác minh được. |
 

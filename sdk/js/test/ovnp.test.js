@@ -24,7 +24,7 @@ const json = (status, body) =>
   });
 
 /** A fake helper on `port`; `routes` maps "METHOD /path" to a handler. */
-function helper(port, routes = {}) {
+function helper(port, routes = {}, { refuses = false } = {}) {
   const calls = [];
   const fetch = async (url, init = {}) => {
     calls.push({ url, init });
@@ -32,10 +32,16 @@ function helper(port, routes = {}) {
     if (u.hostname !== "127.0.0.1" || Number(u.port) !== port) {
       throw new TypeError("Failed to fetch");
     }
+    if (refuses) {
+      // OVNP answers a refused site without CORS headers: the browser hides
+      // the answer from a cors request and gives no-cors an opaque one.
+      if (init.mode === "no-cors") return { type: "opaque", ok: false, status: 0 };
+      throw new TypeError("Failed to fetch");
+    }
     const key = `${init.method ?? "GET"} ${u.pathname}`;
     if (key === "GET /v1/status" && !routes[key]) return json(200, { version: "0.1.0" });
     const handler = routes[key];
-    if (!handler) return json(404, { error: "not_found" });
+    if (!handler) return json(404);
     return handler(init.body === undefined ? undefined : JSON.parse(init.body), init);
   };
   return { fetch, calls };
@@ -59,15 +65,13 @@ test("every request asks the browser for loopback access", async () => {
   for (const c of h.calls) assert.equal(c.init.targetAddressSpace, "loopback");
 });
 
-test("while Chrome's prompt may be open, the first try has no timeout", async () => {
-  for (const [state, timed] of [["prompt", false], ["granted", true], ["unknown", true]]) {
+test("every discovery try has a time limit", async () => {
+  for (const state of ["prompt", "granted", "unknown"]) {
     const h = helper(52081);
     const navigator =
       state === "unknown" ? {} : { permissions: { query: async () => ({ state }) } };
     await connect({ fetch: h.fetch, navigator });
-    const [first, second] = h.calls;
-    assert.equal(first.init.signal !== undefined, timed, state);
-    assert.ok(second.init.signal, "later ports are always timed");
+    for (const c of h.calls) assert.ok(c.init.signal, state);
   }
 });
 
@@ -79,7 +83,8 @@ test("connect reports not_found when no port answers", async () => {
     assert.equal(e.blocked, false);
     return true;
   });
-  assert.equal(h.calls.length, 10, "tries 52080 to 52089");
+  const discovery = h.calls.filter((c) => c.init.mode !== "no-cors");
+  assert.equal(discovery.length, 10, "tries 52080 to 52089");
 });
 
 test("connect says when the browser blocked loopback access", async () => {
@@ -244,6 +249,104 @@ test("an aborted sign call rejects with the abort, not a network error", async (
   const ovnp = await connect({ fetch });
   const controller = new AbortController();
   controller.abort();
+  await assert.rejects(
+    ovnp.signDigest({ certId: "c", digest: new Uint8Array(32), document: { name: "x", kind: "y" }, signal: controller.signal }),
+    { name: "AbortError" },
+  );
+});
+
+test("a site OVNP refuses is told so, not that OVNP is missing", async () => {
+  const h = helper(52083, {}, { refuses: true });
+  await assert.rejects(connect({ fetch: h.fetch, navigator: {} }), (e) => {
+    assert.equal(e.code, "origin_not_allowed");
+    assert.equal(e.status, 0);
+    return true;
+  });
+  const probes = h.calls.filter((c) => c.init.mode === "no-cors");
+  assert.ok(probes.length >= 1);
+  for (const p of probes) {
+    assert.equal(new URL(p.url).pathname, "/v1/status", "probes never sign");
+    assert.equal(p.init.targetAddressSpace, "loopback");
+  }
+});
+
+test("a site refused after connecting is told so", async () => {
+  let refuses = false;
+  const base = helper(52080);
+  const refused = helper(52080, {}, { refuses: true });
+  const fetch = (url, init) => (refuses ? refused.fetch(url, init) : base.fetch(url, init));
+  const ovnp = await connect({ fetch, navigator: {} });
+  refuses = true;
+  await assert.rejects(ovnp.certificates(), { code: "origin_not_allowed", status: 0 });
+});
+
+test("answers that are not what the protocol says are bad_response", async () => {
+  const cases = [
+    ["GET /v1/certificates", (o) => o.certificates(), json(200, null)],
+    ["GET /v1/certificates", (o) => o.certificates(), json(200, {})],
+    ["GET /v1/certificates", (o) => o.certificates(), json(200, [{ ...CERT, certificate: "%%" }])],
+    ["POST /v1/sign", (o) => o.signDigest({ certId: "c", digest: new Uint8Array(32), document: { name: "x", kind: "y" } }), json(200, {})],
+    ["POST /v1/sign/xml", (o) => o.signXml({ certId: "c", profile: "vn-einvoice", xml: "<HDon/>" }), json(200, { xml: b64([0xff, 0xfe]), certificate: "" })],
+    ["POST /v1/sign/xml", (o) => o.signXml({ certId: "c", profile: "vn-einvoice", xml: "<HDon/>" }), json(200, { xml: 5, certificate: "" })],
+  ];
+  for (const [route, call, reply] of cases) {
+    const h = helper(52080, { [route]: () => reply });
+    const ovnp = await connect({ fetch: h.fetch });
+    await assert.rejects(call(ovnp), (e) => {
+      assert.ok(e instanceof OvnpError, `${route}: ${e}`);
+      assert.equal(e.code, "bad_response", route);
+      return true;
+    });
+  }
+});
+
+test("a sign call is sent once, whatever the answer", async () => {
+  for (const reply of [() => json(500, { error: "internal" }), () => { throw new TypeError("Failed to fetch"); }]) {
+    const h = helper(52080, { "POST /v1/sign": reply });
+    const ovnp = await connect({ fetch: h.fetch, navigator: {} });
+    await assert.rejects(ovnp.signDigest({ certId: "c", digest: new Uint8Array(32), document: { name: "x", kind: "y" } }));
+    assert.equal(h.calls.filter((c) => c.init.method === "POST").length, 1);
+  }
+});
+
+test("while the prompt may be open, the first try still has a long limit", async () => {
+  const h = helper(52080);
+  const navigator = { permissions: { query: async () => ({ state: "prompt" }) } };
+  const used = [];
+  const fetch = (url, init) => {
+    used.push(init.signal);
+    return h.fetch(url, init);
+  };
+  await connect({ fetch, navigator, promptTimeoutMs: 60_000 });
+  assert.ok(used[0], "never wait forever");
+});
+
+test("a fetch that needs window as this still works after connect", async () => {
+  const h = helper(52080, { "GET /v1/certificates": () => json(200, []) });
+  const owner = {};
+  function strictFetch(url, init) {
+    if (this !== undefined && this !== globalThis && this !== owner) throw new TypeError("Illegal invocation");
+    return h.fetch(url, init);
+  }
+  const ovnp = await connect({ fetch: strictFetch });
+  assert.deepEqual(await ovnp.certificates(), []);
+});
+
+test("aborting while the answer is read rejects with the abort", async () => {
+  const controller = new AbortController();
+  const base = helper(52080);
+  const fetch = async (url, init) => {
+    if (init.method !== "POST") return base.fetch(url, init);
+    return {
+      ok: true,
+      status: 200,
+      json: async () => {
+        controller.abort();
+        throw new DOMException("The operation was aborted.", "AbortError");
+      },
+    };
+  };
+  const ovnp = await connect({ fetch });
   await assert.rejects(
     ovnp.signDigest({ certId: "c", digest: new Uint8Array(32), document: { name: "x", kind: "y" }, signal: controller.signal }),
     { name: "AbortError" },
