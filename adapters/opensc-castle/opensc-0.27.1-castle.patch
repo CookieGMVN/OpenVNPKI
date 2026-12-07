@@ -1,11 +1,18 @@
-OpenSC 0.27.1: build the read-only Feitian Castle PKCS#15 emulator
+OpenSC 0.27.1: build the Feitian Castle PKCS#15 emulator
 
 Adds pkcs15-ftcastle.c and ftcastle-parse.c (copied in by build.sh from
 adapters/opensc-castle/src/) to libopensc, registers the "ftcastle"
 builtin emulator, adds its cmocka unit test, and builds an extra PKCS#11
 module, opensc-castle-pkcs11.so, that links libopensc statically.
 
+The card-epass2003.c and cardctl.h hunks add an MSCP mode in which RSA
+keys are addressed by their raw vendor handle (0xA000 | key_ref) and
+erase and key writing are refused. They are taken unchanged from OpenSC
+pull request #3835 by Manoel Neto <manoelneto@ufc.br>,
+https://github.com/OpenSC/OpenSC/pull/3835 (LGPL-2.1-or-later).
+
 Copyright (C) 2026 OpenVNPKI contributors
+Copyright (C) 2026 Manoel Neto (card-epass2003.c and cardctl.h hunks)
 SPDX-License-Identifier: LGPL-2.1-or-later
 
 This patch is free software; you can redistribute it and/or modify it
@@ -142,3 +149,89 @@ index 96ace28..d6576a1 100644
  
  if ENABLE_ZLIB
  noinst_PROGRAMS += compression
+diff --git a/src/libopensc/card-epass2003.c b/src/libopensc/card-epass2003.c
+index 2b88404..69f49cd 100644
+--- a/src/libopensc/card-epass2003.c
++++ b/src/libopensc/card-epass2003.c
+@@ -112,6 +112,7 @@ typedef struct epass2003_exdata_st {
+ 	unsigned char bFipsCertification;	/* fips mode Alg */
+ 	unsigned char currAlg;		/* current Alg */
+ 	unsigned int  ecAlgFlags; 	/* Ec Alg mechanism type*/
++	unsigned char mscp_mode;	/* MSCP personalization: RSA key reference is the raw vendor handle */
+ } epass2003_exdata;
+ 
+ #define REVERSE_ORDER4(x)	(			  \
+@@ -2051,8 +2052,13 @@ epass2003_set_security_env(struct sc_card *card, const sc_security_env_t * env,
+ 	*p++ = 0x81;
+ 	*p++ = 0x02;
+ 
+-	fid = 0x2900;
+-	fid += (unsigned short)(0x20 * (env->key_ref[0] & 0xff));
++	if (exdata->mscp_mode) {
++		/* key_ref carries the low byte of a 0xA0xx vendor key handle */
++		fid = 0xA000 | (env->key_ref[0] & 0xff);
++	} else {
++		fid = 0x2900;
++		fid += (unsigned short)(0x20 * (env->key_ref[0] & 0xff));
++	}
+ 	*p++ = fid >> 8;
+ 	*p++ = fid & 0xff;
+ 	r = (int)(p - sbuf);
+@@ -3018,6 +3024,24 @@ epass2003_card_ctl(struct sc_card *card, unsigned long cmd, void *ptr)
+ 	LOG_FUNC_CALLED(card->ctx);
+ 
+ 	sc_log(card->ctx, "cmd is %0lx", cmd);
++
++	/* A card personalized by the Microsoft minidriver carries an MSCP file
++	 * layout (DF 2003) this driver cannot rebuild. Erasing it or writing
++	 * keys into the PKCS#15 style 0x2900 slots would destroy that
++	 * personalization with no way back, so refuse while MSCP mode is on. */
++	switch (cmd) {
++	case SC_CARDCTL_ENTERSAFE_WRITE_KEY:
++	case SC_CARDCTL_ENTERSAFE_GENERATE_KEY:
++	case SC_CARDCTL_ERASE_CARD:
++		if (card->drv_data && ((epass2003_exdata *)card->drv_data)->mscp_mode) {
++			sc_log(card->ctx, "refusing cmd %0lx: card has an MSCP personalization", cmd);
++			LOG_FUNC_RETURN(card->ctx, SC_ERROR_NOT_ALLOWED);
++		}
++		break;
++	default:
++		break;
++	}
++
+ 	switch (cmd) {
+ 	case SC_CARDCTL_ENTERSAFE_WRITE_KEY:
+ 		return epass2003_write_key(card, (sc_epass2003_wkey_data *) ptr);
+@@ -3027,6 +3051,15 @@ epass2003_card_ctl(struct sc_card *card, unsigned long cmd, void *ptr)
+ 		return epass2003_erase_card(card);
+ 	case SC_CARDCTL_GET_SERIALNR:
+ 		return epass2003_get_serialnr(card, (sc_serial_number_t *) ptr);
++	case SC_CARDCTL_ENTERSAFE_MSCP_MODE:
++		/* ptr is an int* carrying the wanted state, so a caller that turned
++		 * MSCP addressing on can turn it back off; NULL keeps the original
++		 * "enable" meaning for callers that pass nothing. */
++		if (!card->drv_data)
++			return SC_ERROR_INVALID_ARGUMENTS;
++		((epass2003_exdata *)card->drv_data)->mscp_mode =
++				(ptr == NULL || *(int *)ptr != 0) ? 1 : 0;
++		return SC_SUCCESS;
+ 	default:
+ 		return SC_ERROR_NOT_SUPPORTED;
+ 	}
+diff --git a/src/libopensc/cardctl.h b/src/libopensc/cardctl.h
+index 6b898e4..7aadc93 100644
+--- a/src/libopensc/cardctl.h
++++ b/src/libopensc/cardctl.h
+@@ -142,6 +142,12 @@ enum {
+ 	SC_CARDCTL_ENTERSAFE_WRITE_KEY,
+ 	SC_CARDCTL_ENTERSAFE_GENERATE_KEY,
+ 	SC_CARDCTL_ENTERSAFE_PREINSTALL_KEYS,
++	/* Card has a Microsoft minidriver (MSCP) personalization: RSA keys are
++	 * addressed by raw vendor handle instead of 0x2900 + 0x20*n.
++	 * ptr is an int*: non zero enables, zero disables; NULL enables.
++	 * While enabled the driver refuses erase and key writing, because it
++	 * cannot rebuild the MSCP file layout it would destroy. */
++	SC_CARDCTL_ENTERSAFE_MSCP_MODE,
+ 
+ 	/*
+ 	 * Rutoken ECP specific calls
