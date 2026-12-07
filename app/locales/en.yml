@@ -174,6 +174,8 @@ sign:
   deny: "Deny"
   sign: "Sign"
   silent_site_asks: "This site is set to ask every time (Allowed sites)."
+  seller_mismatch: "The seller on this invoice (tax code %{invoice}) does not match this certificate (%{certificate})."
+  cert_no_tax_code: "no tax code"
 
 pin:
   ok: "OK"

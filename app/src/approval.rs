@@ -16,7 +16,9 @@ use egui::{
     Align, Button, Color32, Frame, Grid, Id, Key, Layout, Margin, RichText, ScrollArea, TextEdit,
     Ui, text::LayoutJob, vec2,
 };
-use ovnp_core::{CertId, LogEntry, Outcome, PinState};
+use ovnp_core::{
+    CertId, DetailLabel, DetailWarning, DocumentDetails, DocumentKind, LogEntry, Outcome, PinState,
+};
 use ovnp_gateway::{ApprovalDecision, ApprovalRequest, ConnectRequest};
 use ovnp_store::RememberPin;
 use rust_i18n::t;
@@ -670,6 +672,51 @@ fn site_text(ui: &mut Ui, id_salt: Id, text: &str) {
     });
 }
 
+fn detail_label(label: DetailLabel) -> String {
+    match label {
+        DetailLabel::Document => t!("sign.document"),
+        DetailLabel::Buyer => t!("sign.buyer"),
+        DetailLabel::Amount => t!("sign.amount"),
+    }
+    .into_owned()
+}
+
+/// "XML invoice, 4.1 KB" (with a decimal comma in Vietnamese).
+fn document_format(d: &DocumentDetails) -> String {
+    let size = if d.size_bytes < 1024 {
+        format!("{} B", d.size_bytes)
+    } else {
+        let kb = format!("{:.1} KB", d.size_bytes as f64 / 1024.0);
+        if rust_i18n::locale().starts_with("vi") {
+            kb.replace('.', ",")
+        } else {
+            kb
+        }
+    };
+    match d.kind {
+        DocumentKind::EInvoice => t!("sign.format_xml", size = size).into_owned(),
+    }
+}
+
+fn warning_text(w: &DetailWarning) -> String {
+    match w {
+        DetailWarning::SellerTaxCodeMismatch {
+            invoice,
+            certificate,
+        } => {
+            let certificate = certificate
+                .clone()
+                .unwrap_or_else(|| t!("sign.cert_no_tax_code").into_owned());
+            t!(
+                "sign.seller_mismatch",
+                invoice = invoice,
+                certificate = certificate
+            )
+            .into_owned()
+        }
+    }
+}
+
 /// The contents of the approval modal. Returns the user's decision; the
 /// caller sends it. Sign stays disabled until a PIN is typed, and while the
 /// token is locked or a submitted request is still running.
@@ -706,18 +753,31 @@ pub fn approval_modal(
                         // Rows as tight as the canvas (`gap: 3px`), not button height.
                         ui.spacing_mut().item_spacing.y = 3.0;
                         ui.spacing_mut().interact_size.y = 18.0;
-                        doc_row(ui, t!("sign.document").into_owned(), pal, |ui| {
-                            site_text(ui, Id::unique(("sr-name", id)), &doc.name);
-                        });
-                        if let Some(s) = doc.summary.as_deref().filter(|s| !s.is_empty()) {
-                            doc_row(ui, t!("sign.summary").into_owned(), pal, |ui| {
-                                site_text(ui, Id::unique(("sr-summary", id)), s);
+                        if let Some(details) = &doc.details {
+                            // OVNP read these from the document whose digest
+                            // is signed; the site wrote none of them.
+                            for (i, row) in details.rows.iter().enumerate() {
+                                doc_row(ui, detail_label(row.label), pal, |ui| {
+                                    site_text(ui, Id::unique(("sr-detail", id, i)), &row.value);
+                                });
+                            }
+                            doc_row(ui, t!("sign.format").into_owned(), pal, |ui| {
+                                ui.label(document_format(details));
+                            });
+                        } else {
+                            doc_row(ui, t!("sign.document").into_owned(), pal, |ui| {
+                                site_text(ui, Id::unique(("sr-name", id)), &doc.name);
+                            });
+                            if let Some(s) = doc.summary.as_deref().filter(|s| !s.is_empty()) {
+                                doc_row(ui, t!("sign.summary").into_owned(), pal, |ui| {
+                                    site_text(ui, Id::unique(("sr-summary", id)), s);
+                                });
+                            }
+                            // A short type label ("xml", "pdf"): one line is enough.
+                            doc_row(ui, t!("sign.format").into_owned(), pal, |ui| {
+                                ui.add(egui::Label::new(&doc.kind).truncate());
                             });
                         }
-                        // A short type label ("xml", "pdf"): one line is enough.
-                        doc_row(ui, t!("sign.format").into_owned(), pal, |ui| {
-                            ui.add(egui::Label::new(&doc.kind).truncate());
-                        });
                         doc_row(ui, t!("sign.digest").into_owned(), pal, |ui| {
                             ui.label(
                                 RichText::new(digest_preview(&p.req.request.digest))
@@ -725,6 +785,13 @@ pub fn approval_modal(
                             );
                         });
                     });
+
+                    for w in doc.details.iter().flat_map(|d| &d.warnings) {
+                        ui.add(
+                            egui::Label::new(RichText::new(warning_text(w)).color(pal.warn))
+                                .wrap(),
+                        );
+                    }
 
                     rule(ui);
 
@@ -1128,6 +1195,61 @@ pub mod tests {
         h.run_steps(2);
         h.key_press(Key::Enter);
         h.run_steps(2);
+    }
+
+    /// A request whose document OVNP read itself (format-aware signing).
+    fn read_by_ovnp(warnings: Vec<ovnp_core::DetailWarning>) -> PendingApproval {
+        use ovnp_core::{DetailLabel, DetailRow, DocumentDetails, DocumentKind};
+        let (mut req, rx) = request(1, PinState::Ok);
+        std::mem::forget(rx);
+        let row = |label, value: &str| DetailRow {
+            label,
+            value: value.into(),
+        };
+        req.request.document.name = "Hóa đơn giá trị gia tăng 1C26TAA #185".into();
+        req.request.document.details = Some(DocumentDetails {
+            kind: DocumentKind::EInvoice,
+            size_bytes: 4198,
+            rows: vec![
+                row(DetailLabel::Document, "Hóa đơn giá trị gia tăng 1C26TAA #185"),
+                row(DetailLabel::Buyer, "CÔNG TY CP XYZ"),
+                row(DetailLabel::Amount, "12.540.000 ₫"),
+            ],
+            warnings,
+        });
+        PendingApproval::new(req, RememberPin::Never)
+    }
+
+    #[test]
+    fn shows_what_ovnp_read_from_the_document() {
+        let h = harness(read_by_ovnp(vec![]));
+        for text in [
+            t!("sign.buyer").into_owned(),
+            "CÔNG TY CP XYZ".into(),
+            t!("sign.amount").into_owned(),
+            "12.540.000 ₫".into(),
+            "Hóa đơn giá trị gia tăng 1C26TAA #185".into(),
+            t!("sign.format_xml", size = "4.1 KB").into_owned(),
+        ] {
+            assert!(h.query_by_label(&text).is_some(), "{text} missing");
+        }
+        assert!(h.query_by_label(&t!("sign.summary")).is_none());
+    }
+
+    #[test]
+    fn warns_when_the_invoice_seller_is_someone_else() {
+        let h = harness(read_by_ovnp(vec![
+            ovnp_core::DetailWarning::SellerTaxCodeMismatch {
+                invoice: "0101234567".into(),
+                certificate: None,
+            },
+        ]));
+        let warning = t!(
+            "sign.seller_mismatch",
+            invoice = "0101234567",
+            certificate = t!("sign.cert_no_tax_code")
+        );
+        assert!(h.query_by_label(&warning).is_some(), "{warning} missing");
     }
 
     #[test]
