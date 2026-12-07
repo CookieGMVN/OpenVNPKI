@@ -2,10 +2,24 @@
 # Creates a SoftHSM token with two test keys+certs. Prints only two `export` lines.
 set -euo pipefail
 DIR="${OVNP_TEST_DIR:-$PWD/.ovnp-test}"
-MOD=/opt/homebrew/lib/softhsm/libsofthsm2.so
-UTIL=/opt/homebrew/bin/softhsm2-util
-P11=/opt/homebrew/bin/pkcs11-tool
-SSL=/opt/homebrew/bin/openssl
+# Homebrew on Apple Silicon by default; elsewhere (Linux CI) the tools come
+# from PATH and the module from the first usual location that exists.
+if [ -d /opt/homebrew/bin ]; then
+  MOD=/opt/homebrew/lib/softhsm/libsofthsm2.so
+  UTIL=/opt/homebrew/bin/softhsm2-util
+  P11=/opt/homebrew/bin/pkcs11-tool
+  SSL=/opt/homebrew/bin/openssl
+else
+  MOD=""
+  for m in /usr/lib/softhsm/libsofthsm2.so /usr/lib/x86_64-linux-gnu/softhsm/libsofthsm2.so \
+           /usr/lib64/softhsm/libsofthsm2.so /usr/local/lib/softhsm/libsofthsm2.so; do
+    if [ -f "$m" ]; then MOD="$m"; break; fi
+  done
+  [ -n "$MOD" ] || { echo "libsofthsm2.so not found" >&2; exit 1; }
+  UTIL=softhsm2-util
+  P11=pkcs11-tool
+  SSL=openssl
+fi
 {
   mkdir -p "$DIR"; DIR="$(cd "$DIR" && pwd)"
   # Only ever delete what this script creates, never the whole directory.
