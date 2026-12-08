@@ -5,7 +5,7 @@
 # Contents/Frameworks, with its licenses in Contents/Resources/licenses.
 # Building it needs the tools listed in adapters/opensc-castle/build.sh.
 #
-# Usage: scripts/package-macos.sh [--debug] [--sign IDENTITY] [--dmg]
+# Usage: scripts/package-macos.sh [--debug] [--sign IDENTITY] [--dmg] [--notarize]
 #   --debug          debug build in target/debug (default: release, target/release)
 #   --sign IDENTITY  a "Developer ID Application: …" identity from the keychain.
 #                    The code is then signed with the hardened runtime, a secure
@@ -14,8 +14,9 @@
 #                    this Mac only.
 #   --dmg            also make OpenVNPKI-<version>-macos-<arch>.dmg next to the app
 #   --notarize       with --sign: send the app (and the .dmg) to Apple's notary
-#                    service and staple the tickets. Needs an App Store Connect
-#                    API key in APPLE_API_KEY_PATH (the .p8 file),
+#                    service and staple the tickets. Needs either a notarytool
+#                    keychain profile named in OVNP_NOTARY_PROFILE, or an App
+#                    Store Connect API key in APPLE_API_KEY_PATH (the .p8 file),
 #                    APPLE_API_KEY_ID and APPLE_API_ISSUER.
 #
 # Prints the paths it made, one per line, on stdout.
@@ -37,29 +38,40 @@ while [ $# -gt 0 ]; do
   shift
 done
 
+notary=()
 if [ "$notarize" = yes ]; then
   [ "$identity" != - ] || { echo "--notarize needs --sign" >&2; exit 2; }
-  for v in APPLE_API_KEY_PATH APPLE_API_KEY_ID APPLE_API_ISSUER; do
-    [ -n "${!v:-}" ] || { echo "--notarize needs $v" >&2; exit 2; }
-  done
+  if [ -n "${OVNP_NOTARY_PROFILE:-}" ]; then
+    notary=(--keychain-profile "$OVNP_NOTARY_PROFILE")
+  else
+    for v in APPLE_API_KEY_PATH APPLE_API_KEY_ID APPLE_API_ISSUER; do
+      [ -n "${!v:-}" ] || { echo "--notarize needs OVNP_NOTARY_PROFILE, or $v and the other APPLE_API_KEY_* variables" >&2; exit 2; }
+    done
+    notary=(--key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER")
+  fi
 fi
 
 # Sends $1 to the notary service, waits, and staples the ticket to $2.
 notarize() {
   local result id status
   result=$(mktemp)
-  xcrun notarytool submit "$1" --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY_ID" \
-    --issuer "$APPLE_API_ISSUER" --wait --timeout 30m --output-format json > "$result"
+  xcrun notarytool submit "$1" "${notary[@]}" --wait --timeout 1h --output-format json > "$result"
   id=$(plutil -extract id raw -o - "$result")
   status=$(plutil -extract status raw -o - "$result")
   rm -f "$result"
   echo "notarization $id: $status" >&2
   if [ "$status" != Accepted ]; then
-    xcrun notarytool log "$id" --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY_ID" \
-      --issuer "$APPLE_API_ISSUER" >&2 || true
+    xcrun notarytool log "$id" "${notary[@]}" >&2 || true
     exit 1
   fi
-  xcrun stapler staple "$2" >&2
+  # Right after "Accepted" the ticket isn't always published yet, and stapling
+  # fails with "Record not found". Give Apple a minute.
+  local try
+  for try in 1 2 3 4; do
+    xcrun stapler staple "$2" >&2 && break
+    [ "$try" -lt 4 ] || { echo "could not staple $2 (submission $id); try xcrun stapler staple later" >&2; exit 1; }
+    sleep 20
+  done
   xcrun stapler validate "$2" >&2
 }
 

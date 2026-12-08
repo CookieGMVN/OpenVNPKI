@@ -81,3 +81,14 @@ jobs:
       - name: Tests
         working-directory: sdk/js
         run: npm test
+
+  release-script:
+    name: Release script
+    # macOS, because that's where releases are built: its bash 3.2 and curl are what the script must work with.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Tests (a stand-in bucket on 127.0.0.1; no keys, no Apple)
+        run: /bin/bash scripts/release-test.sh

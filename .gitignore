@@ -22,4 +22,8 @@ Thumbs.db
 # Secrets
 .env
 .env.*
+release.env
+
+# Release builds (scripts/release.sh)
+/release/
 .venv-xml/
