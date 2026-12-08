@@ -140,4 +140,4 @@ Some MATBAO-CA ePass2003 tokens need OVNP's own OpenSC build. It ships inside th
 
 ## Releases
 
-How signed releases are built, and the one-time Apple, Azure and GitHub setup, are in [releasing.md](releasing.md).
+How we build, sign and publish releases on ovnp.maby.vn is in [releasing.md](releasing.md).

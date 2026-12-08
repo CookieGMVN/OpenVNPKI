@@ -142,4 +142,4 @@ Một số token ePass2003 của MATBAO-CA cần bản OpenSC riêng của OVNP.
 
 ## Phát hành
 
-Cách dựng các bản phát hành đã ký, và phần thiết lập một lần cho Apple, Azure và GitHub, nằm ở [releasing.vi.md](releasing.vi.md).
+Cách chúng tôi dựng, ký và đăng bản phát hành lên ovnp.maby.vn nằm ở [releasing.vi.md](releasing.vi.md).
