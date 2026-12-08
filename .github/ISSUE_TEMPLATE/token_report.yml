@@ -5,13 +5,13 @@ body:
   - type: markdown
     attributes:
       value: |
-        Reports from real tokens are how OVNP learns which tokens work. Both "it works" and "it doesn't" help.
+        We only find out which tokens work when people try them, so reports from real tokens matter. "It works" helps as much as "it doesn't".
 
-        **Never post your PIN, or the holder name, tax code (MST), ID number or serial from your certificate.** The CA name and the token model are enough. Please don't keep retrying a PIN to test OVNP: a token locks after a few wrong tries.
+        **Never post your PIN, or the holder name, tax code (MST), ID number or serial from your certificate.** The CA name and the token model are enough. And please don't keep retrying your PIN to test OVNP: a token locks after a few wrong tries.
 
-        Báo cáo từ token thật giúp OVNP biết token nào chạy được. Cả "chạy được" lẫn "không chạy" đều có ích.
+        Chỉ khi có người thử thì chúng tôi mới biết token nào chạy được, nên báo cáo từ token thật rất có giá trị. Báo "chạy được" cũng có ích như báo "không chạy".
 
-        **Đừng bao giờ đăng mã PIN, hay tên chủ sở hữu, mã số thuế, số định danh, số sê-ri trong chứng thư.** Tên CA và loại token là đủ. Đừng thử PIN nhiều lần để kiểm tra OVNP: token sẽ bị khóa sau vài lần nhập sai.
+        **Đừng bao giờ đăng mã PIN, hay tên chủ sở hữu, mã số thuế, số định danh, số sê-ri trong chứng thư.** Tên CA và loại token là đủ. Cũng đừng thử đi thử lại PIN để kiểm tra OVNP: token sẽ bị khóa sau vài lần nhập sai.
   - type: input
     id: ca
     attributes:
@@ -61,13 +61,13 @@ body:
     id: notes
     attributes:
       label: Anything else / Thông tin thêm
-      description: Error messages, what the CA's own tool shows, and so on. Remove personal data first. / Thông báo lỗi, công cụ của CA hiển thị gì, v.v. Hãy xóa thông tin cá nhân trước.
+      description: Error messages, what the CA's own tool shows, that kind of thing. Take out personal data first. / Thông báo lỗi, công cụ của CA hiện gì, những thứ như vậy. Hãy xóa thông tin cá nhân trước.
       render: text
   - type: checkboxes
     id: human
     attributes:
       label: Opened by a person / Do người thật mở
-      description: Issues opened by a bot or an AI agent are closed. See [CONTRIBUTING.md](https://github.com/CookieGMVN/OpenVNPKI/blob/main/CONTRIBUTING.md). / Issue do bot hoặc công cụ AI mở sẽ bị đóng.
+      description: Issues opened by a bot or an AI agent get closed. See [CONTRIBUTING.md](https://github.com/CookieGMVN/OpenVNPKI/blob/main/CONTRIBUTING.md). / Issue do bot hoặc công cụ AI mở sẽ bị đóng. Xem [CONTRIBUTING.vi.md](https://github.com/CookieGMVN/OpenVNPKI/blob/main/CONTRIBUTING.vi.md).
       options:
         - label: I am a person, not a bot or AI agent. I opened this issue myself and will answer questions about it myself. / Tôi là người thật, không phải bot hay công cụ AI. Tôi tự mở issue này và sẽ tự trả lời các câu hỏi về nó.
           required: true

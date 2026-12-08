@@ -69,7 +69,7 @@ If you try OVNP with a token that isn't in this table, please [tell us how it we
 
 ## Installing
 
-Signed builds for Macs with Apple Silicon will be on [ovnp.maby.vn](https://ovnp.maby.vn), not on GitHub. Windows comes with milestone 3. Until the first build is up, you can build it yourself on macOS with Rust 1.88 or newer:
+Signed builds for Macs with Apple Silicon will be on [opensource.maby.vn/ovnp](https://opensource.maby.vn/ovnp), not on GitHub. Windows comes with milestone 3. Until the first build is up, you can build it yourself on macOS with Rust 1.88 or newer:
 
 ```sh
 git clone https://github.com/CookieGMVN/OpenVNPKI.git

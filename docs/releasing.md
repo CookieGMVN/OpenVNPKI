@@ -2,7 +2,7 @@
 
 [Tiếng Việt](releasing.vi.md)
 
-We build and sign releases by hand, on a maintainer's Mac, and put them on [ovnp.maby.vn](https://ovnp.maby.vn). Nothing gets uploaded to GitHub, and no CI job ever sees the signing keys. Both signing certificates belong to **StickUpz LLC**. On macOS that's an Apple Developer ID Application certificate, and the app is notarized with the ticket stapled, so Gatekeeper opens it without complaining, even offline. Windows builds will be signed with Azure Artifact Signing once OVNP runs on Windows (milestone 3).
+We build and sign releases by hand, on a maintainer's Mac, and put them on [opensource.maby.vn/ovnp](https://opensource.maby.vn/ovnp). Nothing gets uploaded to GitHub, and no CI job ever sees the signing keys. Both signing certificates belong to **StickUpz LLC**. On macOS that's an Apple Developer ID Application certificate, and the app is notarized with the ticket stapled, so Gatekeeper opens it without complaining, even offline. Windows builds will be signed with Azure Artifact Signing once OVNP runs on Windows (milestone 3).
 
 ## Making a macOS release
 
@@ -29,7 +29,7 @@ git tag -a v0.2.0 -m "OpenVNPKI 0.2.0"
 git push origin v0.2.0
 ```
 
-Then upload `OpenVNPKI-<version>-macos-arm64.dmg` to ovnp.maby.vn along with its SHA-256.
+Then upload `OpenVNPKI-<version>-macos-arm64.dmg` to opensource.maby.vn/ovnp along with its SHA-256.
 
 If you leave out `--sign`, `scripts/package-macos.sh` makes an ad-hoc signed build. That's fine for trying things on your own Mac, but it won't open anywhere else.
 

@@ -1,13 +1,10 @@
 # OVNP JavaScript SDK
 
-**English** · [Tiếng Việt](README.vi.md)
+[Tiếng Việt](README.vi.md)
 
-Call [OVNP](../../README.md), the open-source signing helper for Vietnamese USB tokens, from a web page. One file, no dependencies, no build step. It implements the [OVNP Local Signing Protocol v1](../../docs/protocol/ovnp-local-signing-protocol-v1.md).
+This is a small library for calling [OVNP](../../README.md), the open-source signing helper for Vietnamese USB tokens, from a web page. It's one file with no dependencies and no build step, and it speaks the [OVNP Local Signing Protocol v1](../../docs/protocol/ovnp-local-signing-protocol-v1.md).
 
-> [!NOTE]
-> The package is not on npm yet. Copy `ovnp.js` (and `ovnp.d.ts` for TypeScript) into your site, or import it from this folder.
-
-## Quick start
+It isn't on npm yet. Copy `ovnp.js` into your site, plus `ovnp.d.ts` if you use TypeScript, or import it from this folder.
 
 ```js
 import { connect, helpText, OvnpError } from "./ovnp.js";
@@ -43,77 +40,103 @@ try {
 }
 ```
 
-Every signature waits for the user to approve it in OVNP's own window and type the PIN there. Calls that sign have no timeout; pass `signal` (an `AbortSignal`) if the page needs to stop waiting.
+Nothing gets signed until the user approves the request in OVNP's own window and types the PIN there. That can take a while, so calls that sign have no timeout. If your page needs to stop waiting, pass an `AbortSignal` as `signal`.
 
 ## API
 
-| Call | What it does |
-|---|---|
-| `connect({ ports?, timeoutMs?, promptTimeoutMs? })` | Tries `GET /v1/status` on each port (default 52080 to 52089, 1 s each; 60 s for the first port while the browser may be asking the user) and returns a client for the first one that answers. Rejects with `not_found`, or `origin_not_allowed` when OVNP is running but has refused your site. |
-| `client.status()` | `{ version, tokens?, certificates? }`. The counts are given to allowed sites only. |
-| `client.certificates()` | The certificates on plugged-in tokens. `certificate` is DER bytes, `notBefore`/`notAfter` are `Date`, `taxCode` and `personalId` come from the subject. |
-| `client.sign({ certId, data, document, signal? })` | Hashes `data` with SHA-256 and calls `signDigest`. |
-| `client.signDigest({ certId, digest, document, signal? })` | `POST /v1/sign` with a 32-byte digest. Returns `{ signature, certificate, publicKey }` as bytes. |
-| `client.signXml({ certId, profile, xml, signal? })` | `POST /v1/sign/xml`. Returns `{ xml, certificate }`. OVNP verifies the signature before returning it. |
-| `client.signPdf({ certId, pdf, fileName?, appearance?, timestamp?, signal? })` | `POST /v1/sign/pdf`. `pdf` is a `Blob`, an `ArrayBuffer` or a `Uint8Array`, up to 16 MiB. `appearance` is `{ page, x, y, width, height }` in points from the top-left of the page as viewed, at least 120 × 36. `timestamp` is `true` (default), `false` or `{ url }`. Returns `{ pdf, certificate, timestamp }` with `pdf` and `certificate` as bytes and `timestamp` as `{ time: Date, tsa }`, or `null` when `timestamp` was `false`. The original bytes are unchanged, so signatures already in the file stay valid. |
-| `localNetworkPermission()` | The browser's Local Network Access decision: `granted`, `prompt`, `denied` or `unknown`. |
-| `helpText(error, "en" \| "vi")` | One sentence to show the user. |
+### `connect({ ports?, timeoutMs?, promptTimeoutMs? })`
 
-Signatures from `sign` and `signDigest` verify directly with WebCrypto: `RSASSA-PKCS1-v1_5` or `ECDSA` (P-256) with SHA-256, using `publicKey`. EC signatures are 64-byte `r‖s`, which is what WebCrypto expects.
+Tries `GET /v1/status` on each port and returns a client for the first one that answers. By default it tries 52080 to 52089 and gives each port 1 s. The first port gets 60 s instead, because the browser may be asking the user for permission at that point.
+
+It rejects with `not_found` if nothing answers, or with `origin_not_allowed` if OVNP is running but has refused your site.
+
+### `client.status()`
+
+Returns `{ version, tokens?, certificates? }`. OVNP only gives the counts to sites the user has allowed.
+
+### `client.certificates()`
+
+Returns the certificates on the tokens that are plugged in. `certificate` is the DER bytes, `notBefore` and `notAfter` are `Date`s, and `taxCode` and `personalId` are read from the subject.
+
+### `client.sign({ certId, data, document, signal? })` and `client.signDigest({ certId, digest, document, signal? })`
+
+`signDigest` sends a 32-byte digest to `POST /v1/sign` and returns `{ signature, certificate, publicKey }`, all as bytes. `sign` hashes `data` with SHA-256 for you and then calls `signDigest`.
+
+You can verify these signatures directly with WebCrypto, using `publicKey`. They're `RSASSA-PKCS1-v1_5` or `ECDSA` (P-256), with SHA-256. EC signatures come back as 64-byte `r‖s`, which is the form WebCrypto expects.
+
+### `client.signXml({ certId, profile, xml, signal? })`
+
+Sends the document to `POST /v1/sign/xml` and returns `{ xml, certificate }`. OVNP verifies the signature before it returns anything.
+
+### `client.signPdf({ certId, pdf, fileName?, appearance?, timestamp?, signal? })`
+
+Sends the file to `POST /v1/sign/pdf`. `pdf` can be a `Blob`, an `ArrayBuffer` or a `Uint8Array`, up to 16 MiB.
+
+`appearance` adds a visible signature box: `{ page, x, y, width, height }`, in points from the top-left of the page as viewed, at least 120 × 36. `timestamp` is `true` (the default), `false` or `{ url }`.
+
+You get back `{ pdf, certificate, timestamp }`. `pdf` and `certificate` are bytes, and `timestamp` is `{ time: Date, tsa }`, or `null` when you passed `timestamp: false`. OVNP leaves the original bytes alone, so signatures already in the file stay valid.
+
+### `localNetworkPermission()`
+
+Returns the browser's Local Network Access decision: `granted`, `prompt`, `denied` or `unknown`.
+
+### `helpText(error, "en" | "vi")`
+
+Returns one sentence you can show the user.
 
 ## Chrome's Local Network Access prompt
 
-Since Chrome 142, a public site that calls `127.0.0.1` makes Chrome ask the user whether the site may reach devices on their computer. Other Chromium browsers follow. What this means for your site:
+Since Chrome 142, when a public site calls `127.0.0.1`, Chrome asks the user whether that site may reach devices on their computer. Other Chromium browsers are following.
 
-- **The first call shows the prompt.** `connect()` waits while the user decides. If they block it, every later call fails, and the browser reports it the same way as "nothing is listening".
-- **The SDK tells the two apart where it can.** When no port answers, `connect()` rejects with `not_found`, and sets `error.blocked = true` if the browser reports the `loopback-network` permission as `denied`. `helpText` then tells the user how to allow the site again instead of telling them to start OVNP.
-- **Every request carries `targetAddressSpace: "loopback"`**, which Chrome needs for an HTTPS page to call `http://127.0.0.1`. Browsers that don't know the option ignore it.
-- **In an iframe**, the embedding page must delegate the permission: `<iframe src="…" allow="local-network; loopback-network">`.
-- **Your site must use HTTPS.** Chrome denies the permission to plain `http://` pages (except `localhost` during development).
+The first call shows the prompt, and `connect()` waits while the user decides. If they block your site, every later call fails, and the browser reports it exactly the way it reports "nothing is listening". The SDK tells the two apart where it can. When no port answers, `connect()` rejects with `not_found`, and sets `error.blocked = true` if the browser reports the `loopback-network` permission as `denied`. `helpText` then tells the user how to allow your site again, instead of telling them to start OVNP.
 
-OVNP also asks the user, in its own window, whether your site may connect the first time it calls. Both answers are needed.
+Your site has to use HTTPS. Chrome denies the permission to plain `http://` pages, except `localhost` during development. Every request the SDK makes carries `targetAddressSpace: "loopback"`, which Chrome needs before an HTTPS page can call `http://127.0.0.1`. Browsers that don't know the option ignore it.
+
+In an iframe, the embedding page has to delegate the permission: `<iframe src="…" allow="local-network; loopback-network">`.
+
+This is separate from OVNP's own question. The first time your site calls, OVNP asks the user in its own window whether your site may connect, and you need a yes from both.
 
 ## Errors
 
-Every failure is an `OvnpError` with `code` and `status` (the HTTP status, or 0 when there was no response).
+Every failure is an `OvnpError` with a `code` and a `status`. `status` is the HTTP status, or 0 if there was no response.
 
 | `code` | Meaning |
 |---|---|
-| `not_found` | OVNP did not answer on any port. Check `error.blocked`. |
+| `not_found` | OVNP didn't answer on any port. Check `error.blocked`. |
 | `blocked` | The browser blocked a call after OVNP had been found. |
 | `network` | The connection failed after OVNP had been found. |
-| `origin_not_allowed` | The user has not allowed your site in OVNP, or has blocked it. |
+| `origin_not_allowed` | The user hasn't allowed your site in OVNP, or has blocked it. |
 | `denied`, `cancelled` | The user declined, or closed the request. |
-| `no_such_certificate`, `token_removed` | The certificate's token is not plugged in, or was unplugged. |
+| `no_such_certificate`, `token_removed` | The certificate's token isn't plugged in, or was unplugged. |
 | `pin_locked` | The PIN is locked. OVNP refuses without trying it. |
-| `bad_digest`, `bad_request` | The request was malformed (`bad_digest` is also raised by the SDK before sending). |
-| `unknown_profile`, `bad_document` | `signXml`, `signPdf`: this OVNP cannot sign this kind of document, or refused this one. |
+| `bad_digest`, `bad_request` | The request was malformed. The SDK also raises `bad_digest` itself, before sending. |
+| `unknown_profile`, `bad_document` | `signXml`, `signPdf`: this OVNP can't sign this kind of document, or refused this one. |
 | `timestamp_failed` | `signPdf`: no timestamp could be obtained, so nothing was signed. Try again, or sign with `timestamp: false`. |
 | `too_large` | Over the request body limit: 64 KiB for `sign`, 4 MiB for `signXml`, 22 MiB for `signPdf`. The `signXml` document travels as base64 inside that body, so it can be about 3 MiB. A PDF can be up to 16 MiB. |
-| `bad_response` | Something answered that is not OVNP. |
-| `internal` | OVNP failed; for `signXml` and `signPdf` this includes a signature that did not verify. |
+| `bad_response` | Something answered, but it isn't OVNP. |
+| `internal` | OVNP failed. For `signXml` and `signPdf` this includes a signature that didn't verify. |
 
-Codes from a newer OVNP pass through unchanged, so handle unknown codes as failures.
+A newer OVNP may send codes that aren't in this table. They pass through unchanged, so treat any code you don't recognize as a failure.
 
 ## Browsers
 
-Chrome, Edge and Firefox on macOS. Safari does not let HTTPS pages call `http://127.0.0.1`; it will work once OVNP serves local HTTPS (milestone 2). Windows and Linux come with milestone 3.
+It works in Chrome, Edge and Firefox on macOS. Safari doesn't let HTTPS pages call `http://127.0.0.1`, so it won't work there until OVNP serves local HTTPS, which is part of milestone 2. Windows and Linux come with milestone 3.
 
-## Try it
+## Trying it
 
-`example/index.html` lists your certificates and signs a text, the sample e-invoice or a PDF you choose:
+`example/index.html` lists your certificates and signs some text, the sample e-invoice or a PDF you pick. From the repo root:
 
 ```sh
 python3 -m http.server 8000 -d sdk/js
 # open http://localhost:8000/example/
 ```
 
-## Tests
+To run the tests:
 
 ```sh
 cd sdk/js && npm test     # Node 20 or newer, no dependencies
 ```
 
-## Licence
+## License
 
 MIT, like the rest of OVNP's code.

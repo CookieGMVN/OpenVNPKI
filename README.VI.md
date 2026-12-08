@@ -71,7 +71,7 @@ Nếu bạn dùng OVNP với một token chưa có trong bảng, hãy [kể cho 
 
 ## Cài đặt
 
-Bản dựng đã ký cho máy Mac chip Apple Silicon sẽ có ở [ovnp.maby.vn](https://ovnp.maby.vn), không đăng trên GitHub. Bản Windows có ở giai đoạn 3. Trong lúc chưa có bản đầu tiên, bạn có thể tự dựng trên macOS với Rust 1.88 trở lên:
+Bản dựng đã ký cho máy Mac chip Apple Silicon sẽ có ở [opensource.maby.vn/ovnp](https://opensource.maby.vn/ovnp), không đăng trên GitHub. Bản Windows có ở giai đoạn 3. Trong lúc chưa có bản đầu tiên, bạn có thể tự dựng trên macOS với Rust 1.88 trở lên:
 
 ```sh
 git clone https://github.com/CookieGMVN/OpenVNPKI.git

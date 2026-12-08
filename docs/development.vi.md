@@ -1,14 +1,16 @@
 # Phát triển OVNP
 
-[English](development.md) · **Tiếng Việt**
+[English](development.md)
 
-Đây là bản dịch. Nếu có khác biệt, bản tiếng Anh là bản gốc.
+Đây là bản dịch. Nếu có chỗ khác nhau, [bản tiếng Anh](development.md) là bản gốc.
 
-## Yêu cầu
+Trang này hướng dẫn dựng và kiểm thử OVNP, và chạy thử trọn quy trình với SoftHSM thay cho USB token.
 
-- Rust 1.88 trở lên (workspace dùng edition 2024).
-- Hiện mới chỉ kiểm thử trên macOS. Bản cho Windows và Linux dự kiến có ở giai đoạn 3.
-- Để chạy các bài kiểm thử với token: SoftHSM và OpenSC.
+## Cần có gì
+
+Rust 1.88 trở lên, vì workspace dùng edition 2024. Đến giờ chúng tôi mới thử trên macOS. Bản cho Windows và Linux dự kiến có ở giai đoạn 3.
+
+Các test dùng token còn cần SoftHSM và OpenSC:
 
 ```sh
 brew install softhsm opensc
@@ -16,7 +18,7 @@ brew install softhsm opensc
 
 ## Token thử
 
-`scripts/softhsm-fixture.sh` tạo một token SoftHSM dùng tạm, có chứng thư RSA và EC P-256 (PIN `123456`), rồi in ra hai dòng `export`. Hãy `source` nó trong cùng shell mà bạn chạy test hoặc chạy ứng dụng:
+`scripts/softhsm-fixture.sh` tạo một token SoftHSM dùng tạm, trong đó có một chứng thư RSA và một chứng thư EC P-256. PIN là `123456`. Script in ra hai dòng `export`, nên bạn hãy `source` nó trong shell mà bạn sẽ chạy test hoặc chạy ứng dụng:
 
 ```sh
 source <(scripts/softhsm-fixture.sh)
@@ -24,19 +26,19 @@ source <(scripts/softhsm-fixture.sh)
 
 ## Chạy ứng dụng
 
-Chạy trong chính shell đó, để SoftHSM tìm được tệp cấu hình qua biến `SOFTHSM2_CONF`:
+Chạy ngay trong shell đó. SoftHSM tìm tệp cấu hình qua biến `SOFTHSM2_CONF`, biến mà fixture vừa `export`:
 
 ```sh
 cargo run -p ovnp
 ```
 
-OVNP không tự tìm SoftHSM. Để thấy token thử:
+OVNP không tự đi tìm SoftHSM, nên bạn phải thêm nó vào:
 
-1. Mở Cài đặt, đến mục Trình điều khiển.
+1. Mở Cài đặt, vào mục Trình điều khiển.
 2. Chọn "Thêm thư viện của nhà cung cấp…".
 3. Chọn `/opt/homebrew/lib/softhsm/libsofthsm2.so`. Trong hộp thoại chọn tệp của macOS, bấm Cmd+Shift+G để gõ đường dẫn.
 
-OVNP lưu thư viện này vào phần cài đặt. Bản build debug đọc biến `OVNP_CONFIG_DIR`, nên lệnh dưới đây sẽ không làm thay đổi phần cài đặt thường ngày của bạn:
+OVNP lưu thư viện này vào phần cài đặt. Bản debug có đọc biến `OVNP_CONFIG_DIR`, nên nếu không muốn thư viện thử lẫn vào cài đặt thường ngày, bạn chạy thế này:
 
 ```sh
 OVNP_CONFIG_DIR=.ovnp-test/config cargo run -p ovnp
@@ -44,7 +46,7 @@ OVNP_CONFIG_DIR=.ovnp-test/config cargo run -p ovnp
 
 ## Kiểm thử
 
-Khi chưa có biến môi trường SoftHSM, các test dùng token tự bỏ qua và phần còn lại vẫn qua. Khi đã có, chúng chạy thật, kể cả test ký đầu-cuối trong `app/tests/e2e_softhsm.rs`:
+Khi chưa có các biến môi trường của SoftHSM, test dùng token tự bỏ qua và phần còn lại vẫn qua. Khi đã có, chúng chạy thật, kể cả test ký trọn quy trình trong `app/tests/e2e_softhsm.rs`:
 
 ```sh
 cargo test --workspace                                           # không SoftHSM: test token tự bỏ qua
@@ -54,36 +56,44 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 ## Ký từ trình duyệt
 
-1. Để OVNP tiếp tục chạy với thư viện SoftHSM đã thêm.
-2. Phục vụ trang thử từ một shell khác:
+1. Để OVNP chạy tiếp, với thư viện SoftHSM đã thêm.
+2. Mở một shell khác và chạy trang thử:
 
    ```sh
    python3 -m http.server 8000 -d tools/testpage
    ```
 
 3. Mở http://localhost:8000.
-4. OVNP sẽ hỏi có cho `http://localhost:8000` kết nối không. Hãy cho phép.
+4. OVNP hỏi có cho `http://localhost:8000` kết nối không. Bạn chọn cho phép.
 5. Chọn một chứng thư, bấm Sign rồi duyệt trong cửa sổ OVNP.
 
-Trang tự kiểm tra chữ ký và hiện "Signature valid" hoặc mã lỗi.
+Trang tự kiểm tra chữ ký, rồi hiện "Signature valid" hoặc mã lỗi.
 
-Trang còn có mục "E-invoice (XML)", điền sẵn một hóa đơn mẫu do dự án tự tạo. Nút "Sign invoice" gửi cả hóa đơn đến `POST /v1/sign/xml`. Cửa sổ OVNP hiển thị số hóa đơn, người mua và tổng tiền mà OVNP đọc được từ hóa đơn. Với chứng thư RSA của SoftHSM, mã số thuế người bán khớp; với chứng thư EC, OVNP sẽ cảnh báo là không khớp. Sau khi bạn duyệt, trang cho tải về hóa đơn đã ký.
+Phía dưới trang có mục "E-invoice (XML)", điền sẵn một hóa đơn bịa ra để thử. Nút "Sign invoice" gửi cả hóa đơn đến `POST /v1/sign/xml`, và cửa sổ OVNP hiện số hóa đơn, người mua và tổng tiền mà nó đọc được từ hóa đơn. Mã số thuế người bán khớp với chứng thư RSA của SoftHSM; nếu ký bằng chứng thư EC, OVNP sẽ cảnh báo là không khớp. Sau khi bạn duyệt, trang cho tải về hóa đơn đã ký.
 
-## Kiểm tra chữ ký PDF bằng một trình xác minh khác
+## Kiểm tra chữ ký PDF bằng công cụ khác
 
-OVNP tự xác minh mọi chữ ký PDF trước khi trả về. Để kiểm tra một tệp PDF đã ký bằng các công cụ độc lập, hãy chạy `scripts/verify-pdf.sh` kèm đường dẫn của tệp. Tập lệnh này dùng pyHanko (trong một virtualenv riêng) để xác thực chữ ký, dấu thời gian và bản cập nhật gia tăng, đồng thời chạy `openssl cms -verify` trên `ByteRange` của tệp:
+OVNP tự xác minh mọi chữ ký PDF trước khi trả về. Để kiểm tra một tệp PDF đã ký bằng công cụ độc lập, bạn đưa đường dẫn tệp cho `scripts/verify-pdf.sh`. Script này dùng pyHanko (trong virtualenv riêng) để xác thực chữ ký, dấu thời gian và bản cập nhật gia tăng, đồng thời chạy `openssl cms -verify` trên `ByteRange` của tệp:
 
 ```sh
 scripts/verify-pdf.sh path/to/signed.pdf
 ```
 
-Lần chạy đầu tiên cài pyHanko 0.38.2 (đã ghim phiên bản) từ PyPI vào `target/verify-pdf-venv`. pyHanko chạy mà không có gốc tin cậy nào, nên nó kiểm tra tính toàn vẹn, phạm vi phủ và chữ ký của dấu thời gian chứ không kiểm tra ai đã ký: dòng kết luận "judged INVALID" (chứng thư chưa được tin cậy) là bình thường, và kết quả do các dòng `RESULT` của chính tập lệnh quyết định. Để tạo mẫu đã ký bằng SoftHSM: `source <(scripts/softhsm-fixture.sh) && OVNP_PDF_SAMPLES=/thu/muc/tuyet/doi cargo test -p ovnp-gateway --test pdf_samples -- --ignored`.
+Lần chạy đầu tiên sẽ cài pyHanko 0.38.2 (đã ghim phiên bản) từ PyPI vào `target/verify-pdf-venv`.
 
-Mục PDF của trang kiểm thử ký một tệp do bạn chọn và cho tải kết quả về. Hãy dùng tài liệu tự tạo, đừng dùng tài liệu thật.
+pyHanko chạy mà không có gốc tin cậy nào. Nó kiểm tra tính toàn vẹn, phạm vi được ký và chữ ký của dấu thời gian, nhưng không kiểm tra ai đã ký, nên dòng kết luận cuối sẽ là "judged INVALID" (chứng thư chưa được tin cậy). Chuyện này là bình thường. Hãy xem các dòng `RESULT` của chính script để biết kết quả.
 
-## Kiểm tra chữ ký XML bằng một trình xác minh khác
+Để tạo mẫu đã ký bằng SoftHSM:
 
-OVNP tự xác minh mọi chữ ký XML trước khi trả về. Để kiểm tra kết quả bằng một bản triển khai độc lập là signxml (lxml và libxml2):
+```sh
+source <(scripts/softhsm-fixture.sh) && OVNP_PDF_SAMPLES=/thu/muc/tuyet/doi cargo test -p ovnp-gateway --test pdf_samples -- --ignored
+```
+
+Trang thử cũng có mục PDF, ký một tệp do bạn chọn rồi cho tải kết quả về. Hãy dùng tài liệu bịa ra, đừng dùng tài liệu thật.
+
+## Kiểm tra chữ ký XML bằng công cụ khác
+
+Chữ ký XML cũng vậy, OVNP tự xác minh trước khi trả về. Để đối chiếu với một bản triển khai độc lập, bạn dùng signxml (chạy trên lxml và libxml2):
 
 ```sh
 python3 -m venv .venv-xml && .venv-xml/bin/pip install signxml
@@ -92,38 +102,38 @@ OVNP_XMLDSIG_SAMPLES="$PWD/.ovnp-test/xml" cargo test -p ovnp-xmldsig --test ein
 .venv-xml/bin/python scripts/verify-xmldsig.py .ovnp-test/xml
 ```
 
-Test này ghi ra bốn mẫu đã ký (RSA, EC, một hóa đơn có thêm namespace, và một hóa đơn không có `DSCKS`), đều từ dữ liệu tự tạo và khóa thử. Script in "valid" cho từng mẫu, hoặc lý do thất bại. Đường dẫn phải là đường dẫn tuyệt đối, vì cargo chạy test từ thư mục của crate.
+Test này ghi ra bốn mẫu đã ký: RSA, EC, một hóa đơn có thêm namespace, và một hóa đơn không có `DSCKS`. Tất cả đều dùng dữ liệu bịa và khóa thử. Script in "valid" cho từng mẫu, hoặc lý do thất bại. Đường dẫn trong `OVNP_XMLDSIG_SAMPLES` phải là đường dẫn tuyệt đối, vì cargo chạy test từ thư mục của crate.
 
 ## Thông báo trên macOS và ứng dụng dev
 
-Trên macOS, `cargo run` chạy một tệp thực thi trần mà macOS không coi là ứng dụng. Thông báo của nó được gửi dưới tên một ứng dụng khác, và OVNP không bao giờ hiện trong System Settings → Notifications.
+Trên macOS, `cargo run` chạy một tệp thực thi trần, và macOS không coi nó là ứng dụng. Thông báo của nó hiện dưới tên một ứng dụng khác, và OVNP không bao giờ có mặt trong System Settings → Notifications.
 
-Để kiểm tra thông báo, hãy đóng gói bản debug thành ứng dụng. Sau đó chạy tệp thực thi bên trong, để các biến môi trường vẫn đến được nó:
+Muốn thử thông báo, bạn đóng gói bản debug thành ứng dụng, rồi chạy tệp thực thi bên trong để các biến môi trường vẫn đến được nó:
 
 ```sh
 scripts/make-dev-app.sh
 target/debug/OpenVNPKI.app/Contents/MacOS/ovnp
 ```
 
-Gói ứng dụng còn chứa bản OpenSC riêng của OVNP, nên script sẽ dựng bản này trước. Việc dựng cần các công cụ liệt kê trong [adapters/opensc-castle/README.vi.md](../adapters/opensc-castle/README.vi.md#dựng-module).
+Gói ứng dụng còn chứa bản OpenSC riêng của OVNP, nên script sẽ dựng bản này trước. Bạn cần các công cụ liệt kê trong [adapters/opensc-castle/README.vi.md](../adapters/opensc-castle/README.vi.md#dựng-module).
 
-Tính năng ký không cần hộp thoại ("Không hỏi lại trong 10 phút") hiện đang tắt. Chỉ bản debug chạy với `OVNP_TEST_SILENT_GRANTS=1` mới bật nó, để một người kiểm tra rằng mỗi lần ký im lặng đều có thông báo.
+Ký không cần hộp thoại ("Không hỏi lại trong 10 phút") hiện đang tắt. Cách duy nhất để bật là chạy bản debug với `OVNP_TEST_SILENT_GRANTS=1`, và biến này có là để một người kiểm tra xem mỗi lần ký im lặng có hiện thông báo hay không.
 
 ## Ảnh chụp màn hình
 
-Bản build debug có thể vẽ một khung hình ra tệp PNG rồi thoát. Các ảnh trong [docs/images/](images/) được tạo theo cách này, với token thử SoftHSM:
+Bản debug có thể vẽ một khung hình ra tệp PNG rồi thoát. Các ảnh trong [docs/images/](images/) được tạo theo cách đó, với token thử SoftHSM:
 
 ```sh
 OVNP_SCREENSHOT=out.png OVNP_SHOT_PAGE=tokens OVNP_SHOT_THEME=dark OVNP_SHOT_LANG=vi cargo run -p ovnp
 ```
 
-`OVNP_SHOT_PROMPT=approval` dựng sẵn một yêu cầu ký mẫu. Không thể ký thật qua yêu cầu này. Danh sách đầy đủ các tùy chọn nằm ở đầu tệp `app/src/debug_shot.rs`.
+`OVNP_SHOT_PROMPT=approval` dựng sẵn một yêu cầu ký mẫu; không ký được gì thật qua nó. Danh sách đầy đủ các tùy chọn nằm ở đầu tệp `app/src/debug_shot.rs`.
 
-Đừng bao giờ chụp màn hình khi đang cắm token thật và đã nạp trình điều khiển của nó. Chứng thư thật hiển thị tên, mã số thuế và số định danh của chủ sở hữu.
+Đừng bao giờ chụp màn hình khi đang cắm token thật và đã nạp trình điều khiển của nó. Chứng thư thật có tên, mã số thuế và số định danh của chủ sở hữu.
 
 ## Bộ chuyển đổi Feitian Castle
 
-Một số token ePass2003 của MATBAO-CA cần bản OpenSC riêng của OVNP. Bản này được đóng gói sẵn trong gói ứng dụng do `scripts/make-dev-app.sh` tạo ra, và thay cho bản OpenSC của hệ thống. Xem [adapters/opensc-castle/README.vi.md](../adapters/opensc-castle/README.vi.md) để biết cách dựng nó, và cách dùng nó khi chạy bằng `cargo run`.
+Một số token ePass2003 của MATBAO-CA cần bản OpenSC riêng của OVNP. Bản này nằm sẵn trong gói ứng dụng do `scripts/make-dev-app.sh` tạo ra, và trong gói đó nó được dùng thay cho OpenSC của hệ thống. [adapters/opensc-castle/README.vi.md](../adapters/opensc-castle/README.vi.md) giải thích cách dựng nó và cách dùng nó khi chạy bằng `cargo run`.
 
 ## Cấu trúc dự án
 
@@ -142,4 +152,4 @@ Một số token ePass2003 của MATBAO-CA cần bản OpenSC riêng của OVNP.
 
 ## Phát hành
 
-Cách chúng tôi dựng, ký và đăng bản phát hành lên ovnp.maby.vn nằm ở [releasing.vi.md](releasing.vi.md).
+Cách chúng tôi dựng, ký và đăng bản phát hành lên opensource.maby.vn/ovnp nằm ở [releasing.vi.md](releasing.vi.md).

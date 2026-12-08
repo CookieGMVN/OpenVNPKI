@@ -4,7 +4,7 @@
 
 Đây là bản dịch. Nếu có chỗ khác nhau, [bản tiếng Anh](releasing.md) là bản gốc.
 
-Chúng tôi dựng và ký bản phát hành bằng tay, trên máy Mac của người duy trì dự án, rồi đăng ở [ovnp.maby.vn](https://ovnp.maby.vn). Không có gì được tải lên GitHub, và không job CI nào chạm tới khóa ký. Cả hai chứng thư ký mã đều thuộc về **StickUpz LLC**. Trên macOS đó là chứng thư Developer ID Application của Apple; ứng dụng được công chứng (notarize) và gắn sẵn vé công chứng, nên Gatekeeper mở nó mà không cảnh báo, kể cả khi không có mạng. Bản Windows sẽ được ký bằng Azure Artifact Signing khi OVNP chạy được trên Windows (giai đoạn 3).
+Chúng tôi dựng và ký bản phát hành bằng tay, trên máy Mac của người duy trì dự án, rồi đăng ở [opensource.maby.vn/ovnp](https://opensource.maby.vn/ovnp). Không có gì được tải lên GitHub, và không job CI nào chạm tới khóa ký. Cả hai chứng thư ký mã đều thuộc về **StickUpz LLC**. Trên macOS đó là chứng thư Developer ID Application của Apple; ứng dụng được công chứng (notarize) và gắn sẵn vé công chứng, nên Gatekeeper mở nó mà không cảnh báo, kể cả khi không có mạng. Bản Windows sẽ được ký bằng Azure Artifact Signing khi OVNP chạy được trên Windows (giai đoạn 3).
 
 ## Phát hành bản macOS
 
@@ -31,7 +31,7 @@ git tag -a v0.2.0 -m "OpenVNPKI 0.2.0"
 git push origin v0.2.0
 ```
 
-Cuối cùng, tải `OpenVNPKI-<phiên bản>-macos-arm64.dmg` lên ovnp.maby.vn kèm mã SHA-256 của nó.
+Cuối cùng, tải `OpenVNPKI-<phiên bản>-macos-arm64.dmg` lên opensource.maby.vn/ovnp kèm mã SHA-256 của nó.
 
 Nếu bỏ `--sign`, `scripts/package-macos.sh` sẽ tạo bản ký ad-hoc. Bản đó đủ để thử trên máy của bạn, nhưng sẽ không mở được trên máy khác.
 

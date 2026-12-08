@@ -2,11 +2,11 @@
 
 [Tiếng Việt](feitian-castle-epass2003.vi.md)
 
-Status: research note, 2026-12-07. It describes what we observed on one token. It is not a specification from Feitian or from any CA.
+Research notes, 2026-12-07. This is what we observed on one token, not a specification from Feitian or from any CA.
 
-## Why this matters
+## The problem
 
-Many Vietnamese CAs ship the Feitian ePass2003 USB token. On macOS, OpenSC recognises the chip but cannot read its contents:
+Many Vietnamese CAs ship the Feitian ePass2003 USB token. On macOS, OpenSC recognises the chip but can't read what's on it:
 
 ```
 $ opensc-tool -n
@@ -18,19 +18,21 @@ $ pkcs15-tool --dump
 PKCS#15 binding failed: Unsupported card
 ```
 
-OpenSC's `epass2003` card driver works. What fails is the PKCS#15 layer, because there is no PKCS#15 application on the token: `3F00/5015` and `3F00/5031` return "File not found". The CA's own middleware reads the token through a different file layout. If OpenSC understood that layout, OVNP and every other OpenSC user could read these tokens without a vendor driver.
+OpenSC's `epass2003` card driver is fine. It's the PKCS#15 layer that fails, because the token has no PKCS#15 application: `3F00/5015` and `3F00/5031` both return "File not found". The CA's own middleware reads the token through a different file layout. If OpenSC understood that layout, OVNP and every other OpenSC user could read these tokens without a vendor driver.
 
 ## The token and the vendor software
 
 - Token: Feitian ePass2003 (reader name `FT ePass2003Auto`), issued by MATBAO-CA.
 - ATR: `3b:9f:95:81:31:fe:9f:00:66:46:53:05:10:52:39:71:df:00:00:84:00:00:fc`
-- Vendor software for Windows: "MATBAO-CA Token Manager v1.0" and a certificate registration tool. Both are signed by Mobile-ID Technologies and Services JSC. A source path left in the tool, `…\castle\project_branches\ePass2003_Mobile-ID_MATBAO-CA_…`, shows it is a CA-branded build of Feitian's **Castle** middleware. The PKCS#11 module itself, "MATBAO-CA PKCS#11 Module v1.0", is a separate Windows DLL. We have not seen it.
+- Windows software: "MATBAO-CA Token Manager v1.0" and a certificate registration tool, both signed by Mobile-ID Technologies and Services JSC.
 
-Other CAs that ship Castle-based middleware probably use the same layout. This needs checking with their tokens.
+A source path left in the tool, `…\castle\project_branches\ePass2003_Mobile-ID_MATBAO-CA_…`, shows it's a CA-branded build of Feitian's Castle middleware. The PKCS#11 module itself, "MATBAO-CA PKCS#11 Module v1.0", is a separate Windows DLL that we haven't seen.
 
-## Method
+Other CAs that ship Castle-based middleware probably use the same layout, but we haven't checked that against their tokens.
 
-The file layout was read with OpenSC 0.27.1 (`opensc-explorer`), using only SELECT, LIST FILES and READ BINARY. No PIN was sent and nothing was written to the token. We did not disassemble or decompile any vendor software. We read text strings from the Windows tool to identify the vendor. Later, the token's holder recorded one login and one signature made by the CA's own driver on Windows (see below).
+## How we looked
+
+We read the file layout with OpenSC 0.27.1 (`opensc-explorer`), using only SELECT, LIST FILES and READ BINARY. No PIN was sent and nothing was written to the token. We didn't disassemble or decompile any vendor software; we only read text strings from the Windows tool to identify the vendor. Later, the token's holder recorded one login and one signature made by the CA's own driver on Windows (see [below](#what-one-signing-session-showed)).
 
 ## File layout
 
@@ -50,11 +52,11 @@ The file layout was read with OpenSC 0.27.1 (`opensc-explorer`), using only SELE
     └── 9F00  (not selectable)
 ```
 
-Access conditions reported by the card: on the MF, DELETE and CREATE are `NONE`. On DF 2003, DELETE is `CHV1` and CREATE is `NONE`.
+The card reports these access conditions: on the MF, DELETE and CREATE are `NONE`; on DF 2003, DELETE is `CHV1` and CREATE is `NONE`.
 
 ### Directory table (EF 6F01)
 
-The table is a sequence of 30-byte entries:
+The table is a run of 30-byte entries:
 
 | Offset | Size | Meaning |
 |---|---|---|
@@ -66,13 +68,13 @@ The table is a sequence of 30-byte entries:
 | 26 | 2 | Allocated size, little-endian |
 | 28 | 2 | Used size, little-endian |
 
-Observed entries: the folders `mscp`, `pkcs11`, `internal` and `tkinfdir`; then `mscp/cmapfile` (2400), `internal/containermap` (2420), `tkinfdir/tokeninfo` (2440), `cardid` (2460), and `pkcs11/pubk0001` (2480), `pkcs11/prvk0001` (24A0) and `pkcs11/cert0001` (24C0). The sizes in the table match the EF sizes reported by the card.
+On our token the table lists the folders `mscp`, `pkcs11`, `internal` and `tkinfdir`, then `mscp/cmapfile` (2400), `internal/containermap` (2420), `tkinfdir/tokeninfo` (2440), `cardid` (2460), `pkcs11/pubk0001` (2480), `pkcs11/prvk0001` (24A0) and `pkcs11/cert0001` (24C0). The sizes in the table match the EF sizes the card reports.
 
-The `mscp` folder and `cmapfile` / `containermap` names follow the Microsoft smart card minidriver file system. The `pkcs11` folder holds the PKCS#11 objects.
+The `mscp` folder and the `cmapfile` and `containermap` names come from the Microsoft smart card minidriver file system. The `pkcs11` folder holds the PKCS#11 objects.
 
 ### PKCS#11 object files (pkcs11/*)
 
-Each object file is a list of PKCS#11 attributes in this format:
+Each object file is a list of PKCS#11 attributes:
 
 ```
 repeat:
@@ -81,7 +83,7 @@ repeat:
   value   <length> bytes
 ```
 
-The file ends with the last attribute, and any space after it is padding. Booleans are one byte. CK_ULONG values are 4 bytes, little-endian.
+The file ends with the last attribute; anything after it is padding. Booleans are one byte, and CK_ULONG values are 4 bytes, little-endian.
 
 | File | CKA_CLASS | Attributes seen |
 |---|---|---|
@@ -89,50 +91,51 @@ The file ends with the last attribute, and any space after it is padding. Boolea
 | `pubk0001` | 2 (public key) | KEY_TYPE=RSA, ID, ENCRYPT, WRAP, VERIFY, VERIFY_RECOVER, MODULUS (256 bytes), MODULUS_BITS=2048, PUBLIC_EXPONENT=65537 |
 | `prvk0001` | 3 (private key) | PRIVATE=1, KEY_TYPE=RSA, ID, SENSITIVE=1, DECRYPT, UNWRAP, SIGN, SIGN_RECOVER, MODULUS, PUBLIC_EXPONENT, EXTRACTABLE=0, NEVER_EXTRACTABLE=1, ALWAYS_SENSITIVE=1 |
 
-The three objects share one CKA_ID, which is a 38-byte ASCII GUID with braces. The private key file holds **no** private key material. The key stays inside the chip.
+The three objects share one CKA_ID, a 38-byte ASCII GUID with braces. Despite its name, the private key file holds no private key material. The key itself stays inside the chip.
 
-All three files also carry the attributes `0x171` and `0x172` (one byte each), plus a vendor-defined attribute `0x80000100` (4 bytes):
-
-- in `pubk0001` it is `0x00008000`, which matches the internal EF `8000`;
-- in `prvk0001` it is `0x0000A020`.
-
-These are probably references to the key inside the chip, but this is **not confirmed**. The private key also carries `0x202` and `0x210` (one byte each).
+All three files also carry the attributes `0x171` and `0x172` (one byte each) and a vendor-defined attribute `0x80000100` (4 bytes). In `pubk0001` that one is `0x00008000`, which matches the internal EF `8000`; in `prvk0001` it's `0x0000A020`. From the file listing alone, these looked like references to keys inside the chip, but we couldn't confirm it. The signing capture below did confirm it for the private key. The private key also carries `0x202` and `0x210` (one byte each).
 
 The certificate, the public key and the private key's description can all be read without the PIN.
 
 ## What one signing session showed
 
-The token holder recorded the card commands while the CA's own Windows PKCS#11 driver (`matbaoca_csp11_v1.dll`, 64-bit, a combined CSP and PKCS#11 module) logged in once and signed once. The recording tool, `tools/castle-capture/`, wraps only `SCardTransmit`. We did not disassemble the driver.
+The token holder recorded the card commands while the CA's own Windows PKCS#11 driver (`matbaoca_csp11_v1.dll`, 64-bit, a combined CSP and PKCS#11 module) logged in once and signed once. The recording tool, [`tools/castle-capture/`](../../tools/castle-capture/), wraps only `SCardTransmit`. We didn't disassemble the driver.
 
-- **Secure messaging.** Every command after the handshake is encrypted and MACed. The handshake is the same one OpenSC's `epass2003` driver performs (`80 50` INITIALIZE UPDATE, then `84 82 03 00` mutual authentication). It uses AES with the **publicly known default keys** found in OpenSC's source. Anyone who records the USB traffic can therefore decrypt the whole session.
-- **PIN presentation.** There is no VERIFY command. The driver asks for an 8-byte challenge (`84 00 00 08`) and answers with an 8-byte cryptogram in EXTERNAL AUTHENTICATE, key 1 (`82 01 81`). This is the same command pair OpenSC's `epass2003` driver uses. However, OpenSC's way of turning the PIN into a key (3DES keyed with the SHA-1 of the PIN), and two close variants, do **not** reproduce the cryptogram. Castle derives the key some other way, which is still unknown.
-- **Signing key.** MANAGE SECURITY ENVIRONMENT `22 41 B6` carries `80 01 82` (algorithm) and `81 02 A0 20`, a reference to key file `A020`. This is the value of the vendor attribute `0x80000100` in `prvk0001`, so that attribute **is** the key reference.
-- **Signing.** PERFORM SECURITY OPERATION `2A 90 80` sends the message itself, and the token returns its SHA-256 hash. `2A 9E 9A` then returns a 256-byte RSA PKCS#1 v1.5 signature, which verified against the token's certificate.
-- **Other reads.** GET DATA `CA 01 81` to `01 86` return card information. `01 83` returns the ATR, and `01 85` returns a table of key slots.
-- The token flags were `0x0008040D`, which includes `CKF_USER_PIN_TO_BE_CHANGED`.
+Every command after the handshake is wrapped in secure messaging, encrypted and MACed. The handshake is the same one OpenSC's `epass2003` driver performs (`80 50` INITIALIZE UPDATE, then `84 82 03 00` mutual authentication), and it uses AES with the publicly known default keys that are in OpenSC's source. So anyone who records the USB traffic can decrypt the whole session.
 
-Note that OpenSC's `epass2003` signing path differs. It computes raw RSA (`22 41 B8`, algorithm `84`, `2A 80 86`), and it derives the key file as `0x2900 + 0x20 × index`, which cannot address `A020`.
+There's no VERIFY command. To present the PIN, the driver asks for an 8-byte challenge (`84 00 00 08`) and answers with an 8-byte cryptogram in EXTERNAL AUTHENTICATE, key 1 (`82 01 81`). That's the same command pair OpenSC's `epass2003` driver uses. But OpenSC's way of turning the PIN into a key (3DES keyed with the SHA-1 of the PIN), and two close variants of it, don't reproduce the cryptogram. Castle derives the key some other way, and we still don't know how.
+
+For signing, MANAGE SECURITY ENVIRONMENT `22 41 B6` carries `80 01 82` (algorithm) and `81 02 A0 20`, a reference to key file `A020`. That's the value of the vendor attribute `0x80000100` in `prvk0001`, so that attribute is the key reference.
+
+PERFORM SECURITY OPERATION `2A 90 80` then sends the message itself, and the token returns its SHA-256 hash. `2A 9E 9A` returns a 256-byte RSA PKCS#1 v1.5 signature, which verified against the token's certificate.
+
+The driver also sent GET DATA `CA 01 81` through `01 86`, which return card information. `01 83` returns the ATR and `01 85` returns a table of key slots. The token flags were `0x0008040D`, which includes `CKF_USER_PIN_TO_BE_CHANGED`.
+
+OpenSC's `epass2003` signing path is different. It computes raw RSA (`22 41 B8`, algorithm `84`, `2A 80 86`), and it derives the key file as `0x2900 + 0x20 × index`, which can't address `A020`.
 
 ## Other Castle builds
 
-- **VNPT-CA's macOS driver** (SecureMetric, universal binary, ad-hoc signed) shows an empty slot for this MATBAO-CA token. Castle builds appear to be locked to their own CA.
-- **Feitian's generic Castle SDK headers** define `CKA_CONTAINER_NAME` (`0x80455053`) and `CKA_REAL_KEY_INDEX` (`0x80455054`), plus a `EP_GET_PIN_INFO` extension. The MATBAO-CA driver reports a container name equal to the GUID in `CKA_ID`, and says `CKA_REAL_KEY_INDEX` is invalid (`CKR_ATTRIBUTE_TYPE_INVALID`).
+VNPT-CA's macOS driver (SecureMetric, universal binary, ad-hoc signed) shows an empty slot for this MATBAO-CA token. It looks like each Castle build is locked to its own CA.
 
-## What is still unknown
+Feitian's generic Castle SDK headers define `CKA_CONTAINER_NAME` (`0x80455053`) and `CKA_REAL_KEY_INDEX` (`0x80455054`), plus an `EP_GET_PIN_INFO` extension. The MATBAO-CA driver reports a container name equal to the GUID in `CKA_ID`, and says `CKA_REAL_KEY_INDEX` is invalid (`CKR_ATTRIBUTE_TYPE_INVALID`).
 
-1. **How Castle derives the login key from the PIN.** The capture matched no known scheme. OpenSC pull request [#3835](https://github.com/OpenSC/OpenSC/pull/3835) reports that a Castle-layout ePass2003 accepts OpenSC's standard `epass2003` PIN check, so the vendor's scheme may not be required. A MATBAO-CA token accepted it on 2026-12-07, on the first try. Whether every Castle build does is not known. A wrong cryptogram uses up a PIN try, so **never test guesses against a real token.**
-2. How to give the token a hash that was computed elsewhere, rather than the whole message.
+## Still unknown
+
+1. How Castle derives the login key from the PIN. The capture matched no scheme we know. OpenSC pull request [#3835](https://github.com/OpenSC/OpenSC/pull/3835) reports that a Castle-layout ePass2003 accepts OpenSC's standard `epass2003` PIN check, so we may not need the vendor's scheme at all. A MATBAO-CA token accepted it on 2026-12-07, on the first try. We don't know whether every Castle build does. A wrong cryptogram uses up a PIN try, so never test guesses against a real token.
+2. How to give the token a hash computed elsewhere, instead of the whole message.
 3. Whether other CAs' Castle builds use the same layout and the same PIN derivation.
-4. The meaning of `tokeninfo`, `cardid` and `containermap`.
+4. What `tokeninfo`, `cardid` and `containermap` mean.
 
-## Plan for OVNP
+## What OVNP does with this
 
-1. An **OpenSC emulator** for this layout (`adapters/opensc-castle/`). It finds DF `ENTERSAFE-ESPK`, parses `6F01` and the `pkcs11/*` objects, and exposes the certificates. Done.
-2. **Signing**, ported from pull request #3835. The emulator adds a user PIN and the RSA private keys (key handle from `0x80000100`), and the `epass2003` driver addresses the key as file `0xA000 | key reference`. It signs with OpenSC's raw RSA operation, not the vendor's `B6` / `82` / hash sequence. Done: on 2026-12-07 a MATBAO-CA token logged in with the standard PIN check and signed, and the signature verified against its certificate.
-3. **Upstream:** offer the emulator to OpenSC, so every OpenSC user benefits.
+1. An OpenSC emulator for this layout, in [`adapters/opensc-castle/`](../../adapters/opensc-castle/). It finds DF `ENTERSAFE-ESPK`, parses `6F01` and the `pkcs11/*` objects, and exposes the certificates. Done.
+2. Signing, ported from pull request #3835. The emulator adds a user PIN and the RSA private keys (key handle from `0x80000100`), and the `epass2003` driver addresses the key as file `0xA000 | key reference`. It signs with OpenSC's raw RSA operation, not the vendor's `B6` / `82` / hash sequence. Done: on 2026-12-07 a MATBAO-CA token logged in with the standard PIN check and signed, and the signature verified against its certificate.
+3. Offer the emulator to OpenSC upstream, so every OpenSC user gets it.
 
-## Safety notes for anyone repeating this
+## If you repeat this
 
-- Use only SELECT, LIST FILES and READ BINARY. Never write, and never send VERIFY or CHANGE REFERENCE DATA.
-- On the token we examined, the MF allows CREATE and DELETE without a PIN. A careless tool could damage the token's structure.
-- Do not publish dumps from a real token. The certificate holds the holder's name and tax or ID numbers. Use synthetic test data instead.
+Use only SELECT, LIST FILES and READ BINARY. Never write, and never send VERIFY or CHANGE REFERENCE DATA.
+
+Be careful with tools: on the token we examined, the MF allows CREATE and DELETE without a PIN, so a careless tool could damage the token's structure.
+
+Don't publish dumps from a real token. The certificate holds the holder's name and tax or ID numbers. Use synthetic test data instead.

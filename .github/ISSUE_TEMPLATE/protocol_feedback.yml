@@ -5,9 +5,9 @@ body:
   - type: markdown
     attributes:
       value: |
-        For CAs, signing-plugin vendors, and developers of e-government, tax and e-invoice systems, among others. The draft is [here](https://github.com/CookieGMVN/OpenVNPKI/blob/main/docs/protocol/ovnp-local-signing-protocol-v1.md). Breaking changes are still possible while version 1 is a draft.
+        Anyone can use this form, but we especially want to hear from CAs, signing-plugin vendors, and people building e-government, tax and e-invoice systems. The draft is [here](https://github.com/CookieGMVN/OpenVNPKI/blob/main/docs/protocol/ovnp-local-signing-protocol-v1.md). Version 1 is still a draft, so breaking changes are still possible.
 
-        Dành cho các tổ chức CA, nhà cung cấp plugin ký số, đội ngũ phát triển hệ thống dịch vụ công, thuế, hóa đơn điện tử, và những ai quan tâm. Bản dự thảo nằm [ở đây](https://github.com/CookieGMVN/OpenVNPKI/blob/main/docs/protocol/ovnp-local-signing-protocol-v1.vi.md). Khi phiên bản 1 còn là dự thảo, các thay đổi lớn vẫn có thể được đưa vào.
+        Ai cũng có thể dùng mẫu này, nhưng chúng tôi đặc biệt muốn nghe ý kiến từ các CA, nhà cung cấp plugin ký số, và những người làm hệ thống dịch vụ công, thuế, hóa đơn điện tử. Bản dự thảo nằm [ở đây](https://github.com/CookieGMVN/OpenVNPKI/blob/main/docs/protocol/ovnp-local-signing-protocol-v1.vi.md). Phiên bản 1 vẫn còn là dự thảo, nên vẫn có thể có thay đổi phá vỡ tương thích.
   - type: dropdown
     id: role
     attributes:
@@ -28,19 +28,19 @@ body:
     id: feedback
     attributes:
       label: Feedback / Góp ý
-      description: What is missing, unclear or wrong, and what you would change. / Điều gì còn thiếu, chưa rõ hoặc chưa đúng, và bạn muốn sửa thế nào.
+      description: What's missing, unclear or wrong, and what you'd change. / Chỗ nào còn thiếu, chưa rõ hoặc chưa đúng, và bạn muốn sửa thế nào.
     validations:
       required: true
   - type: textarea
     id: current
     attributes:
       label: How your current plugin or system does it (optional) / Plugin hoặc hệ thống hiện tại của bạn làm thế nào (không bắt buộc)
-      description: This helps us keep the protocol, and future compatibility adapters, close to what is already in use. / Thông tin này giúp giao thức, và các bộ chuyển đổi tương thích sau này, sát với những gì đang được dùng.
+      description: It helps us keep the protocol, and the compatibility adapters we plan to write, close to what's already in use. / Thông tin này giúp chúng tôi giữ cho giao thức, và các bộ chuyển đổi tương thích sẽ làm sau này, sát với những gì đang được dùng.
   - type: checkboxes
     id: human
     attributes:
       label: Opened by a person / Do người thật mở
-      description: Issues opened by a bot or an AI agent are closed. See [CONTRIBUTING.md](https://github.com/CookieGMVN/OpenVNPKI/blob/main/CONTRIBUTING.md). / Issue do bot hoặc công cụ AI mở sẽ bị đóng.
+      description: Issues opened by a bot or an AI agent get closed. See [CONTRIBUTING.md](https://github.com/CookieGMVN/OpenVNPKI/blob/main/CONTRIBUTING.md). / Issue do bot hoặc công cụ AI mở sẽ bị đóng. Xem [CONTRIBUTING.vi.md](https://github.com/CookieGMVN/OpenVNPKI/blob/main/CONTRIBUTING.vi.md).
       options:
         - label: I am a person, not a bot or AI agent. I opened this issue myself and will answer questions about it myself. / Tôi là người thật, không phải bot hay công cụ AI. Tôi tự mở issue này và sẽ tự trả lời các câu hỏi về nó.
           required: true

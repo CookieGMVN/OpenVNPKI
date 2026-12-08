@@ -1,20 +1,20 @@
 name: Bug report / Báo lỗi
-description: Something in OVNP does not work as it should. / Một chức năng của OVNP không chạy đúng.
+description: Something in OVNP doesn't work the way it should. / Có gì đó trong OVNP không chạy đúng.
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting. **Don't paste your PIN, or anything from a real certificate** (name, tax code/MST, ID number, serial). Replace them with `***`.
-        For a security problem, use the private [vulnerability report](https://github.com/CookieGMVN/OpenVNPKI/security/advisories/new) instead.
+        Thanks for the report. **Don't paste your PIN, or anything from a real certificate** (name, tax code/MST, ID number, serial). Put `***` in their place.
+        If it's a security problem, send a private [vulnerability report](https://github.com/CookieGMVN/OpenVNPKI/security/advisories/new) instead.
 
         Cảm ơn bạn đã báo lỗi. **Đừng dán mã PIN, hay bất kỳ thông tin nào từ chứng thư thật** (tên, mã số thuế, số định danh, số sê-ri). Hãy thay chúng bằng `***`.
-        Nếu là lỗ hổng bảo mật, hãy dùng [báo cáo riêng](https://github.com/CookieGMVN/OpenVNPKI/security/advisories/new).
+        Nếu là lỗ hổng bảo mật, hãy gửi [báo cáo riêng](https://github.com/CookieGMVN/OpenVNPKI/security/advisories/new) thay vì mở issue.
   - type: textarea
     id: what
     attributes:
       label: What happened? / Chuyện gì đã xảy ra?
-      description: What you did, what you expected, and what happened instead. / Bạn đã làm gì, mong đợi điều gì, và thực tế ra sao.
+      description: What you did, what you expected, and what happened instead. / Bạn đã làm gì, mong đợi điều gì, và thực tế thì ra sao.
     validations:
       required: true
   - type: textarea
@@ -43,7 +43,7 @@ body:
     id: version
     attributes:
       label: OVNP version or commit / Phiên bản hoặc commit của OVNP
-      description: Shown at the bottom of the side bar, or `git rev-parse --short HEAD`. / Hiện ở cuối thanh bên, hoặc chạy `git rev-parse --short HEAD`.
+      description: It's at the bottom of the sidebar. If you built from source, `git rev-parse --short HEAD` gives the commit. / Có ở cuối thanh bên. Nếu bạn tự dựng từ mã nguồn, chạy `git rev-parse --short HEAD` để lấy commit.
     validations:
       required: true
   - type: input
@@ -62,13 +62,13 @@ body:
     id: logs
     attributes:
       label: Error message or log / Thông báo lỗi hoặc log
-      description: Remove PINs and certificate details first. / Hãy xóa PIN và thông tin chứng thư trước khi dán.
+      description: Take out PINs and certificate details before you paste. / Hãy xóa PIN và thông tin chứng thư trước khi dán.
       render: text
   - type: checkboxes
     id: human
     attributes:
       label: Opened by a person / Do người thật mở
-      description: Issues opened by a bot or an AI agent are closed. See [CONTRIBUTING.md](https://github.com/CookieGMVN/OpenVNPKI/blob/main/CONTRIBUTING.md). / Issue do bot hoặc công cụ AI mở sẽ bị đóng.
+      description: Issues opened by a bot or an AI agent get closed. See [CONTRIBUTING.md](https://github.com/CookieGMVN/OpenVNPKI/blob/main/CONTRIBUTING.md). / Issue do bot hoặc công cụ AI mở sẽ bị đóng. Xem [CONTRIBUTING.vi.md](https://github.com/CookieGMVN/OpenVNPKI/blob/main/CONTRIBUTING.vi.md).
       options:
         - label: I am a person, not a bot or AI agent. I opened this issue myself and will answer questions about it myself. / Tôi là người thật, không phải bot hay công cụ AI. Tôi tự mở issue này và sẽ tự trả lời các câu hỏi về nó.
           required: true

@@ -5,14 +5,14 @@ body:
   - type: markdown
     attributes:
       value: |
-        Check the [roadmap](https://github.com/CookieGMVN/OpenVNPKI#roadmap) first; XML and PDF signing, Windows and Linux are already planned.
+        Have a look at [what's next](https://github.com/CookieGMVN/OpenVNPKI#whats-next) in the README first. XML and PDF signing are mostly done, and Windows and Linux are already planned.
 
-        Hãy xem [lộ trình](https://github.com/CookieGMVN/OpenVNPKI/blob/main/README.VI.md#lộ-trình) trước; ký XML, ký PDF, Windows và Linux đã có trong kế hoạch.
+        Hãy xem phần [Sắp tới](https://github.com/CookieGMVN/OpenVNPKI/blob/main/README.VI.md#sắp-tới) trong README trước. Ký XML và ký PDF đã gần xong, còn Windows và Linux đã có trong kế hoạch.
   - type: textarea
     id: need
     attributes:
       label: What do you need to do? / Bạn cần làm việc gì?
-      description: 'The task, not the solution. For example, "file my monthly VAT return on thuedientu.gdt.gov.vn". / Mô tả công việc, chưa cần giải pháp. Ví dụ: "nộp tờ khai GTGT hằng tháng trên thuedientu.gdt.gov.vn".'
+      description: 'Describe the task, not a solution. For example: "file my monthly VAT return on thuedientu.gdt.gov.vn". / Hãy tả công việc, chưa cần nói giải pháp. Ví dụ: "nộp tờ khai GTGT hằng tháng trên thuedientu.gdt.gov.vn".'
     validations:
       required: true
   - type: textarea
@@ -27,7 +27,7 @@ body:
     id: human
     attributes:
       label: Opened by a person / Do người thật mở
-      description: Issues opened by a bot or an AI agent are closed. See [CONTRIBUTING.md](https://github.com/CookieGMVN/OpenVNPKI/blob/main/CONTRIBUTING.md). / Issue do bot hoặc công cụ AI mở sẽ bị đóng.
+      description: Issues opened by a bot or an AI agent get closed. See [CONTRIBUTING.md](https://github.com/CookieGMVN/OpenVNPKI/blob/main/CONTRIBUTING.md). / Issue do bot hoặc công cụ AI mở sẽ bị đóng. Xem [CONTRIBUTING.vi.md](https://github.com/CookieGMVN/OpenVNPKI/blob/main/CONTRIBUTING.vi.md).
       options:
         - label: I am a person, not a bot or AI agent. I opened this issue myself and will answer questions about it myself. / Tôi là người thật, không phải bot hay công cụ AI. Tôi tự mở issue này và sẽ tự trả lời các câu hỏi về nó.
           required: true

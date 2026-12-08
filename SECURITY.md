@@ -1,53 +1,63 @@
-# Security policy / Chính sách bảo mật
+# Security policy
 
-OVNP handles signing keys and PINs, so security reports matter more to us than any other kind.
+[Tiếng Việt](#tiếng-việt)
+
+OVNP handles signing keys and PINs, so a security report matters more to us than any other kind of report.
 
 ## Reporting a vulnerability
 
-**Don't open a public issue.** Report it privately through GitHub instead: [Security → Report a vulnerability](https://github.com/CookieGMVN/OpenVNPKI/security/advisories/new).
+Please don't open a public issue. Report it privately on GitHub instead, under [Security → Report a vulnerability](https://github.com/CookieGMVN/OpenVNPKI/security/advisories/new).
 
-Please include:
+Tell us:
 
-- what an attacker can do, and what they need first (for example: a malicious website, another app on the same computer, physical access);
-- steps to reproduce, ideally with the SoftHSM test token from [docs/development.md](docs/development.md);
+- what an attacker can do, and what they need first (a malicious website, another app on the same computer, physical access, and so on);
+- how to reproduce it, ideally with the SoftHSM test token from [docs/development.md](docs/development.md);
 - the OVNP version or commit, and your operating system.
 
-Never send a real PIN, private key, or the certificate of a real person or company. Use test data.
+Use test data. Never send us a real PIN, a private key, or the certificate of a real person or company.
 
-We will acknowledge your report, keep you informed, and credit you in the fix unless you prefer otherwise. OVNP is a small, early-stage project, so there is no bug bounty.
+We'll acknowledge your report, keep you posted, and credit you in the fix unless you'd rather we didn't. OVNP is a small, early-stage project, so there's no bug bounty.
 
-## What counts
+## What we want to hear about
 
-Examples of what we want to hear about:
+For example:
 
-- a website that is not allowed can list certificates or get a signature;
+- a website that hasn't been allowed can list certificates or get a signature;
 - a signature can be made without the user seeing and approving it;
 - a PIN leaks: to a website, to disk, to logs, or after it should have been forgotten;
 - a token loses PIN tries because of something OVNP did on its own;
 - a malformed token, driver response or request crashes OVNP or corrupts its state.
 
-Out of scope, as stated in the [design](docs/superpowers/specs/2026-12-07-openvnpki-design.md): malware already running as your user on the same computer.
+Malware that's already running as your user on the same computer is out of scope, as the [design](docs/superpowers/specs/2026-12-07-openvnpki-design.md) says.
 
 ## Supported versions
 
-Only the latest commit on `main` is supported while OVNP is in early development.
+While OVNP is in early development, only the latest commit on `main` is supported.
 
----
+## Tiếng Việt
 
-## Báo cáo lỗ hổng (tiếng Việt)
+OVNP xử lý khóa ký số và PIN, nên với chúng tôi, báo cáo bảo mật quan trọng hơn mọi loại báo cáo khác.
 
-OVNP xử lý khóa ký số và mã PIN, nên báo cáo bảo mật là loại báo cáo quan trọng nhất với chúng tôi.
+Xin đừng mở issue công khai. Hãy báo cáo riêng qua GitHub, ở mục [Security → Report a vulnerability](https://github.com/CookieGMVN/OpenVNPKI/security/advisories/new).
 
-**Đừng mở issue công khai.** Hãy báo cáo riêng qua GitHub: [Security → Report a vulnerability](https://github.com/CookieGMVN/OpenVNPKI/security/advisories/new).
+Hãy cho chúng tôi biết:
 
-Vui lòng cho biết:
-
-- kẻ tấn công làm được gì, và cần có điều kiện gì trước (ví dụ: một trang web độc hại, một ứng dụng khác trên cùng máy, quyền truy cập trực tiếp vào máy);
-- các bước tái hiện, tốt nhất là với token thử SoftHSM trong [docs/development.vi.md](docs/development.vi.md);
+- kẻ tấn công làm được gì, và cần có sẵn những gì (một trang web độc hại, một ứng dụng khác trên cùng máy, quyền tiếp cận máy trực tiếp, v.v.);
+- cách tái hiện lỗi, tốt nhất là với token thử SoftHSM trong [docs/development.vi.md](docs/development.vi.md);
 - phiên bản hoặc commit của OVNP, và hệ điều hành bạn dùng.
 
-Đừng bao giờ gửi PIN thật, khóa bí mật, hay chứng thư của một người hoặc doanh nghiệp có thật. Hãy dùng dữ liệu thử.
+Hãy dùng dữ liệu thử. Đừng bao giờ gửi cho chúng tôi PIN thật, khóa bí mật, hay chứng thư của một người hoặc doanh nghiệp có thật.
 
-Chúng tôi sẽ xác nhận đã nhận báo cáo, cập nhật tiến độ cho bạn, và ghi công bạn trong bản sửa lỗi nếu bạn đồng ý. OVNP là dự án nhỏ và còn ở giai đoạn đầu, nên chưa có chương trình thưởng.
+Chúng tôi sẽ xác nhận đã nhận báo cáo, báo cho bạn biết tiến độ, và ghi công bạn trong bản sửa lỗi, trừ khi bạn không muốn. OVNP là dự án nhỏ, còn ở giai đoạn đầu, nên không có chương trình thưởng lỗi.
 
-Chỉ commit mới nhất trên nhánh `main` được hỗ trợ trong giai đoạn này. Mã độc đã chạy sẵn trên máy dưới tài khoản của bạn nằm ngoài phạm vi.
+Những lỗi chúng tôi muốn nghe, chẳng hạn:
+
+- một trang web chưa được cho phép mà vẫn xem được danh sách chứng thư hoặc lấy được chữ ký;
+- có chữ ký được tạo ra mà người dùng không thấy và không duyệt;
+- PIN bị lộ: cho trang web, ra đĩa, vào log, hoặc vẫn còn sau lúc lẽ ra đã bị quên;
+- token bị mất lượt thử PIN vì OVNP tự làm gì đó;
+- token, phản hồi của trình điều khiển hoặc yêu cầu bị lỗi định dạng làm OVNP sập hoặc hỏng trạng thái.
+
+Mã độc đã chạy sẵn dưới tài khoản của bạn trên cùng máy nằm ngoài phạm vi, như [tài liệu thiết kế](docs/superpowers/specs/2026-12-07-openvnpki-design.vi.md) đã nêu.
+
+Trong giai đoạn phát triển đầu, chỉ commit mới nhất trên nhánh `main` được hỗ trợ.
