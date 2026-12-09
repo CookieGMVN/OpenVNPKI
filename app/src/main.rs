@@ -12,6 +12,9 @@ mod notify;
 mod pages;
 #[cfg(target_os = "macos")]
 mod preview;
+// Used from the controller and Settings page added in later tasks.
+#[allow(dead_code, unused_imports)]
+mod safari;
 mod status_bar;
 mod theme;
 mod tray;

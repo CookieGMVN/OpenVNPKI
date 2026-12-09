@@ -29,6 +29,15 @@ pub enum RememberPin {
     UntilUnplug,
 }
 
+/// The last expiry notice sent about the local HTTPS certificate.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HttpsNotice {
+    /// Unix seconds of the certificate's expiry, i.e. which certificate this is about.
+    pub not_after: i64,
+    /// The smallest notice sent so far (30 or 7).
+    pub sent_days: u8,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -42,6 +51,7 @@ pub struct Settings {
     pub log_raw: bool,
     /// The timestamp server for PDF signatures; `None` uses the default.
     pub tsa_url: Option<String>,
+    pub https_notice: Option<HttpsNotice>,
 }
 
 impl Default for Settings {
@@ -58,6 +68,7 @@ impl Default for Settings {
             ask_unknown_sites: true,
             log_raw: false,
             tsa_url: None,
+            https_notice: None,
         }
     }
 }
@@ -93,6 +104,12 @@ mod tests {
         ] {
             assert_eq!(valid_tsa_url(s), ok, "{s:?}");
         }
+    }
+
+    #[test]
+    fn old_settings_file_has_no_https_notice() {
+        let s: Settings = serde_json::from_str(r#"{"port":52080}"#).unwrap();
+        assert_eq!(s.https_notice, None);
     }
 
     #[test]
