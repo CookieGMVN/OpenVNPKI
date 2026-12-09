@@ -122,7 +122,7 @@ Phiên bản OVNP mới hơn có thể gửi những mã không có trong bảng
 
 ## Trình duyệt
 
-SDK chạy trên Chrome, Edge và Firefox trên macOS. Safari không cho trang HTTPS gọi `http://127.0.0.1`, nên chưa dùng được cho đến khi OVNP có HTTPS cục bộ, việc này nằm trong giai đoạn 2. Windows và Linux có ở giai đoạn 3.
+SDK chạy trên Chrome, Edge và Firefox trên macOS. Safari không cho trang HTTPS gọi `http://127.0.0.1`, nên chỉ dùng được sau khi bạn bật Hỗ trợ Safari trong Cài đặt của ứng dụng OVNP. Chúng tôi vẫn khuyên dùng Chrome, Edge hoặc Firefox, vì phần lớn trang của cơ quan nhà nước giao tiếp với phần mềm ký qua HTTP thuần. Windows và Linux có ở giai đoạn 3.
 
 ## Chạy thử
 

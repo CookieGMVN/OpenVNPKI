@@ -107,7 +107,7 @@ The [JavaScript SDK](sdk/js/) wraps all of this in one file, including Chrome's 
 
 ## What's next
 
-- **Milestone 2**, mostly done: XML signing for e-invoices (still needs checking against real invoices) and for tax filings, PDF signing with Government CA timestamps, the JS SDK and Change PIN. A local HTTPS certificate, so Safari can connect, is still to do.
+- **Milestone 2**, mostly done: XML signing for e-invoices (still needs checking against real invoices) and for tax filings, PDF signing with Government CA timestamps, the JS SDK and Change PIN. Safari support (a local HTTPS certificate you turn on in Settings) is in too; pairing is still to do.
 - **Milestone 3:** Windows, Linux, installers and auto-update.
 - **Later:** adapters that speak the local protocols of the existing CA plugins, so sites built for those plugins work with OVNP without changes.
 

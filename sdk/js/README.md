@@ -120,7 +120,7 @@ A newer OVNP may send codes that aren't in this table. They pass through unchang
 
 ## Browsers
 
-It works in Chrome, Edge and Firefox on macOS. Safari doesn't let HTTPS pages call `http://127.0.0.1`, so it won't work there until OVNP serves local HTTPS, which is part of milestone 2. Windows and Linux come with milestone 3.
+It works in Chrome, Edge and Firefox on macOS. Safari doesn't let HTTPS pages call `http://127.0.0.1`, so it only works after you turn on Safari support in the OVNP app's Settings. We still recommend Chrome, Edge or Firefox, because most Vietnamese government sites talk to signing helpers over plain HTTP. Windows and Linux come with milestone 3.
 
 ## Trying it
 

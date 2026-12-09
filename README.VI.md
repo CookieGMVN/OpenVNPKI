@@ -109,7 +109,7 @@ Với hóa đơn điện tử, hãy gửi chính hóa đơn đến `POST /v1/sig
 
 ## Sắp tới
 
-- **Giai đoạn 2**, gần xong: ký XML cho hóa đơn điện tử (còn phải đối chiếu với hóa đơn thật) và tờ khai thuế, ký PDF kèm dấu thời gian của CA Chính phủ, JS SDK và đổi PIN. Còn lại chứng chỉ HTTPS cục bộ, để Safari kết nối được.
+- **Giai đoạn 2**, gần xong: ký XML cho hóa đơn điện tử (còn phải đối chiếu với hóa đơn thật) và tờ khai thuế, ký PDF kèm dấu thời gian của CA Chính phủ, JS SDK và đổi PIN. Hỗ trợ Safari (chứng chỉ HTTPS cục bộ, bật trong Cài đặt) cũng đã có; còn lại việc ghép cặp.
 - **Giai đoạn 3:** Windows, Linux, bộ cài đặt và tự động cập nhật.
 - **Sau đó:** các bộ chuyển đổi nói được giao thức cục bộ của những plugin CA hiện có, để trang web làm cho các plugin đó chạy được với OVNP mà không phải sửa gì.
 
