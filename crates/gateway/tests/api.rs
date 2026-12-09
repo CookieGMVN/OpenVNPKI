@@ -140,6 +140,7 @@ fn token() -> TokenInfo {
         pin_state: PinState::Ok,
         certs: vec![cert()],
         write_protected: false,
+        castle: false,
     }
 }
 

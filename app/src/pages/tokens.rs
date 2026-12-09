@@ -461,6 +461,7 @@ mod tests {
             pin_state,
             certs: vec![crate::approval::tests::cert()],
             write_protected: false,
+            castle: false,
         }
     }
 

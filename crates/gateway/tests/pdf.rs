@@ -55,6 +55,7 @@ impl TokenBackend for SoftToken {
             pin_state: PinState::Ok,
             certs: vec![cert(&self.cn)],
             write_protected: false,
+            castle: false,
         }]
     }
 

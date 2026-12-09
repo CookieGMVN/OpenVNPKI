@@ -72,9 +72,14 @@ pub struct TokenInfo {
     pub module: PathBuf,
     pub pin_state: PinState,
     pub certs: Vec<CertInfo>,
-    /// `CKF_WRITE_PROTECTED`: OVNP does not offer to change the PIN.
+    /// `CKF_WRITE_PROTECTED`: OVNP does not offer to change the PIN, unless
+    /// `castle` is set.
     #[serde(default)]
     pub write_protected: bool,
+    /// A Castle token served by OVNP's bundled OpenSC: write-protected, but
+    /// its user PIN can be changed (8–16 characters).
+    #[serde(default)]
+    pub castle: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

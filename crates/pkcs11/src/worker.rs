@@ -368,6 +368,7 @@ impl Worker {
                     }),
                     certs: Vec::new(),
                     write_protected: ti.write_protected(),
+                    castle: castle_pin_change(ti.model(), &m.info.source),
                 });
             }
         }
@@ -476,6 +477,23 @@ pub struct FreshToken<'a> {
     pub max_pin_len: usize,
     /// `CKF_WRITE_PROTECTED`. Changing the PIN is a write.
     pub write_protected: bool,
+    /// See [`castle_pin_change`].
+    pub castle: bool,
+}
+
+/// The model OVNP's bundled OpenSC reports for a Feitian Castle token, whose
+/// user PIN its patched epass2003 driver can change.
+pub const CASTLE_MODEL: &str = "ePass2003 Castle";
+
+/// New PIN length for a Castle token, in bytes, inclusive: the CA's own
+/// software wants at least 8, OpenSC's epass2003 driver handles at most 16.
+pub const CASTLE_PIN_LEN: (usize, usize) = (8, 16);
+
+/// Whether a token is a Castle token whose PIN OVNP may change although it
+/// is write-protected: only when OVNP's bundled OpenSC serves it, since
+/// another OpenSC build may report the same model without the driver fix.
+pub fn castle_pin_change(model: &str, source: &ModuleSource) -> bool {
+    *source == ModuleSource::Bundled && model.trim() == CASTLE_MODEL
 }
 
 /// Whether a PIN change for token `asked` may be sent, with a new PIN of
@@ -489,14 +507,19 @@ pub fn pin_change_allowed(
         return Err(OvnpError::TokenRemoved);
     }
     require_user_pin(fresh.user_pin_initialized)?;
-    if fresh.write_protected {
+    if fresh.write_protected && !fresh.castle {
         return Err(OvnpError::Unsupported(
             "this token is write-protected".into(),
         ));
     }
     precheck(pin_state_from_flags(fresh.flags))?;
-    let too_short = fresh.min_pin_len > 0 && new_len < fresh.min_pin_len;
-    let too_long = fresh.max_pin_len > 0 && new_len > fresh.max_pin_len;
+    let (min, max) = if fresh.castle {
+        CASTLE_PIN_LEN
+    } else {
+        (fresh.min_pin_len, fresh.max_pin_len)
+    };
+    let too_short = min > 0 && new_len < min;
+    let too_long = max > 0 && new_len > max;
     if too_short || too_long {
         return Err(OvnpError::PinNotAccepted);
     }
@@ -534,6 +557,7 @@ impl Worker {
                 min_pin_len: fresh.min_pin_length(),
                 max_pin_len: fresh.max_pin_length(),
                 write_protected: fresh.write_protected(),
+                castle: castle_pin_change(fresh.model(), &module.info.source),
             },
             new.len(),
         )?;
@@ -849,12 +873,13 @@ mod pin_change_tests {
             min_pin_len: 4,
             max_pin_len: 16,
             write_protected: false,
+            castle: false,
         }
     }
 
-    /// OpenSC's Castle adapter marks its tokens read-only. A PIN change
-    /// there would check the PIN, then fail before writing; and a PIN
-    /// written by OpenSC may not work with the CA's own driver.
+    /// A write-protected token that is not a Castle token from the bundled
+    /// OpenSC: its driver may check the PIN and then fail before writing,
+    /// leaving the outcome unclear.
     #[test]
     fn a_write_protected_token_is_refused_before_the_pin_is_sent() {
         let read_only = FreshToken {
@@ -863,6 +888,58 @@ mod pin_change_tests {
         };
         assert!(matches!(
             pin_change_allowed("S1", &read_only, 6),
+            Err(OvnpError::Unsupported(_))
+        ));
+    }
+
+    #[test]
+    fn castle_pin_change_needs_bundled_and_model() {
+        assert!(castle_pin_change("ePass2003 Castle", &ModuleSource::Bundled));
+        assert!(castle_pin_change("ePass2003 Castle  ", &ModuleSource::Bundled));
+        assert!(!castle_pin_change("PKCS#15 emulated", &ModuleSource::Bundled));
+        assert!(!castle_pin_change("ePass2003 Castle", &ModuleSource::System));
+        assert!(!castle_pin_change("ePass2003 Castle", &ModuleSource::Custom));
+    }
+
+    fn castle() -> FreshToken<'static> {
+        FreshToken {
+            write_protected: true,
+            castle: true,
+            min_pin_len: 4,
+            max_pin_len: 16,
+            ..fresh()
+        }
+    }
+
+    #[test]
+    fn a_castle_token_may_change_its_pin() {
+        assert_eq!(pin_change_allowed("S1", &castle(), 8), Ok(()));
+    }
+
+    /// The CA's own software wants at least 8 characters, whatever the
+    /// token reports (4); OpenSC's epass2003 driver handles at most 16.
+    #[test]
+    fn castle_new_pin_out_of_range_is_refused() {
+        for len in [7, 17] {
+            assert_eq!(
+                pin_change_allowed("S1", &castle(), len),
+                Err(OvnpError::PinNotAccepted),
+                "length {len}"
+            );
+        }
+        assert_eq!(pin_change_allowed("S1", &castle(), 16), Ok(()));
+    }
+
+    /// The same model string from a user's own OpenSC build is not trusted:
+    /// only OVNP's bundled module carries the Castle PIN change.
+    #[test]
+    fn castle_model_from_another_module_is_refused() {
+        let other = FreshToken {
+            castle: false,
+            ..castle()
+        };
+        assert!(matches!(
+            pin_change_allowed("S1", &other, 8),
             Err(OvnpError::Unsupported(_))
         ));
     }
@@ -1235,6 +1312,7 @@ mod tests {
                 der: vec![],
             }],
             write_protected: false,
+            castle: false,
         }
     }
 
