@@ -70,6 +70,16 @@ If the spike fails:
 - **`CA:FALSE` isn't accepted as its own anchor:** use a single-use CA instead. Generate a CA restricted to these two names, use it to sign the server certificate, and delete the CA's private key straight away. Only the CA certificate is trusted. A leaked server key can still only impersonate OVNP, and there's no CA key left to leak, so the anti-goals still hold. Never make the served certificate itself `CA:TRUE`: its key would then be able to sign other certificates.
 - **Safari still refuses the loopback HTTPS fetch with trust in place:** stop, record what was tried, and take it back to the user before building anything else.
 
+### Spike results (2026-12-09, macOS 27.2, Safari, run by the user)
+
+- A self-signed `CA:FALSE` certificate with the fields above is accepted as its own trust anchor. The single-use CA fallback isn't needed.
+- `security add-trusted-cert -r trustRoot -p ssl -s 127.0.0.1 -s localhost -k ~/Library/Keychains/login.keychain-db cert.pem` works. It asks for Touch ID or the password and stores two user-domain trust settings, both SSL policy, one per host name. It also adds the certificate to the login keychain.
+- With that trust in place, Safari on `https://example.com` can `fetch` both `https://127.0.0.1:52099/v1/status` and `https://localhost:52099/v1/status`.
+- `security verify-cert -c cert.pem -p ssl -s <host> -L -q` reads the trust back without a prompt: exit 0 when trusted for that host, 1 when not (also 1 for the same certificate checked as `example.com`).
+- Every trust change asks again: a second `add-trusted-cert` for another certificate, and each `remove-trusted-cert`.
+- Cancelling the dialog: exit 1, with `SecTrustSettingsSetTrustSettings: The authorization was canceled by the user.` on stderr when adding, and `SecTrustSettingsRemoveTrustSettings: …` with the same text when removing.
+- `security delete-certificate -Z <sha1>` doesn't ask for anything, and it **leaves the trust in place**. Afterwards `dump-trust-settings` lists nothing, but `verify-cert` still passes and Safari still connects. Hence the rule above: remove trust first, then delete.
+
 ### Serving HTTPS on the same ports
 
 - The gateway keeps listening on `127.0.0.1`, ports 52080 to 52089, as now.
@@ -88,8 +98,8 @@ There's a new row in the Gateway section, shown on macOS only:
 ```
 Safari support                                          [ Turn on… ]
   Lets websites in Safari reach OVNP over a local secure connection.
-  macOS asks for your password once to trust OVNP's certificate.
-  Other browsers don't need this.
+  macOS asks for your password or Touch ID when you turn this on,
+  renew it or turn it off. Other browsers don't need this.
 
   Safari support is not recommended and not compatible with Vietnamese
   government websites. Consider using Chrome or another browser for the
@@ -105,9 +115,9 @@ The row shows one of these states:
 - **Expiring:** within 30 days of expiry, "Renew…" replaces the date line. Renewing generates a new certificate and key, trusts the new one (one password prompt), and deletes the old key and certificate files. The old certificate's trust setting may be left in the keychain if removing it would cost a second password prompt. Once its key is deleted, nobody can use it, and it expires on its own. Turn off cleans up any such leftovers.
 - **Not trusted:** the files exist, but the trust is gone (for example, the user removed it in Keychain Access) or the certificate has expired. The row says so and offers "Turn on again…". HTTPS is not served in this state.
 
-**Turn off** stops serving HTTPS and deletes both files first, so the feature is off even if the rest is cancelled. It then removes OVNP's certificates and their trust settings from the keychain, including leftovers from renewals, using as few password prompts as macOS allows. If the user cancels the keychain cleanup, HTTPS is still off and the key is still gone. The row then offers "Remove from keychain…" so they can finish the cleanup later.
+**Turn off** stops serving HTTPS and deletes both files first (the certificate is kept in memory, and is in the keychain anyway, for the next step), so the feature is off even if the rest is cancelled. It then removes OVNP's certificates and their trust settings from the keychain, including leftovers from renewals, using as few password prompts as macOS allows. A certificate's trust is always removed before the certificate is deleted from the keychain, never the other way round: the spike showed that deleting it leaves the trust behind, with nothing in Keychain Access to remove it by. If the user cancels the keychain cleanup, HTTPS is still off and the key is still gone. The row then offers "Remove from keychain…" so they can finish the cleanup later.
 
-The help text must match what the spike finds. If turning on, renewing and turning off each ask for the password, the second line reads "macOS asks for your password when you turn this on or renew it" rather than "once".
+The help text matches what the spike found: turning on, renewing and turning off each ask for the password or Touch ID.
 
 The state is worked out from the files and the trust setting when the app starts and when Settings opens. It's not stored as a separate flag that could drift.
 

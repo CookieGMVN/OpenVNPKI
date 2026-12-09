@@ -35,7 +35,7 @@
 
 ---
 
-### Task 1: Spike on a real Mac (manual, gates everything else)
+### Task 1: Spike on a real Mac (manual, gates everything else) — DONE 2026-12-09, results in the spec
 
 The user runs this; it needs their Mac password and Safari. Nothing here is committed except the results in the spec.
 
@@ -245,8 +245,8 @@ git commit -m "gateway: serve HTTPS on the same ports when a TLS config is set"
   - `pub fn due_notice(not_after: OffsetDateTime, now: OffsetDateTime, sent: Option<&HttpsNotice>) -> Option<u8>`
 - Produces, in `crate::safari::keychain`:
   - `#[derive(Debug, PartialEq, Eq)] pub enum KeychainError { Cancelled, Failed(String) }`
-  - `pub trait Keychain: Send + Sync { fn trust(&self, cert: &Path) -> Result<(), KeychainError>; fn is_trusted(&self, cert: &Path) -> bool; fn has_leftovers(&self) -> bool; fn remove_all(&self) -> Result<(), KeychainError>; }`
-  - `#[cfg(target_os = "macos")] pub struct SecurityCli;` implementing it with `/usr/bin/security`, using the command forms and cancel signature recorded in the spike. `has_leftovers` and `remove_all` find OVNP's certificates by `find-certificate -a -c "OpenVNPKI local connection" -Z`.
+  - `pub trait Keychain: Send + Sync { fn trust(&self, cert: &Path) -> Result<(), KeychainError>; fn is_trusted(&self, cert: &Path) -> bool; fn has_leftovers(&self, current_sha1: Option<&str>) -> bool; fn remove_all(&self, known_pems: &[String]) -> Result<(), KeychainError>; }`
+  - `#[cfg(target_os = "macos")] pub struct SecurityCli;` implementing it with `/usr/bin/security`, using the command forms and cancel signature recorded in the spike. `has_leftovers` and `remove_all` find OVNP's certificates by `find-certificate -a -c "OpenVNPKI local connection" -Z -p` in the login keychain. `has_leftovers` is true when any of them is not `current_sha1`. `remove_all` works on those plus `known_pems` (de-duplicated by SHA-1): for each one that `verify-cert` says is trusted, `remove-trusted-cert <temp pem>` (one Touch ID prompt each), and only after that succeeds, `delete-certificate -Z <sha1>`. **Never delete a certificate before its trust is removed:** the spike showed the trust survives the delete with nothing left in Keychain Access to remove it by. A cancel stops at once and returns `Cancelled`. Every `security` call runs with `LC_ALL=C` and `LANG=C`, so the cancel message is the English one.
   - `pub fn trust_args(cert: &Path, keychain: &Path) -> Vec<OsString>` and `pub fn classify(status: Option<i32>, stderr: &str) -> Result<(), KeychainError>`: pure, unit-tested, used by `SecurityCli`.
   - `#[cfg(test)] pub struct FakeKeychain` with settable answers (`trust_result`, `trusted`, `leftovers`, `remove_result`) and a call log.
 
@@ -272,9 +272,9 @@ fn due_notice_table() {
     // already expired -> None
 }
 #[test]
-fn trust_args_limit_to_ssl();          // contains "add-trusted-cert", "-r", "trustRoot", "-p", "ssl", the -s hosts the spike chose, "-k", keychain, cert
+fn trust_args_limit_to_ssl();          // == ["add-trusted-cert","-r","trustRoot","-p","ssl","-s","127.0.0.1","-s","localhost","-k",<keychain>,<cert>]
 #[test]
-fn classify_tells_cancel_from_failure(); // spike's cancel stderr/status -> Cancelled; other non-zero -> Failed(stderr); 0 -> Ok
+fn classify_tells_cancel_from_failure(); // (Some(1), "SecTrustSettingsSetTrustSettings: The authorization was canceled by the user.") and the same for SecTrustSettingsRemoveTrustSettings -> Cancelled; (Some(1), other text) -> Failed(text trimmed); (Some(0), _) -> Ok; (None, _) (killed) -> Failed
 #[test]
 fn old_settings_file_has_no_https_notice(); // in settings.rs: {"port":52080} -> https_notice == None
 ```
@@ -322,7 +322,7 @@ Runs every keychain call on a helper thread (the password dialog blocks) and rep
     - `pub fn poll(&mut self, now: OffsetDateTime) -> Option<SafariOutcome>`: picks up a finished job, refreshes, returns its outcome.
   - `#[cfg(test)] pub fn wait(&mut self, now) -> Option<SafariOutcome>`: blocks until the job ends.
 
-`turn_on`: `generate` → `save_pending` → thread: `keychain.trust(pending)` → `Ok`: `promote_pending` (`Renewed` if a current pair existed, else `TurnedOn`); `Cancelled` / `Failed`: `delete_pending`. `turn_off`: set the switch to `None` and `https::delete` on the UI thread first, then thread: `keychain.remove_all()`; `Cancelled` leaves `Off { leftovers: true }`.
+`turn_on`: `generate` → `save_pending` → thread: `keychain.trust(pending)` → `Ok`: `promote_pending` (`Renewed` if a current pair existed, else `TurnedOn`); `Cancelled` / `Failed`: `delete_pending`. `turn_off`: set the switch to `None` and `https::delete` on the UI thread first, then thread: `keychain.remove_all(&[current cert PEM, read into memory before the files were deleted])`; `Cancelled` leaves `Off { leftovers: true }`. `remove_leftovers` calls `remove_all(&[])`.
 
 - [ ] **Step 1: Write the failing tests** (all with `FakeKeychain`, a tempdir and a fresh `TlsSwitch`)
 
@@ -382,7 +382,7 @@ Locale keys (EN copy fixed by the spec where it gives one; VI is natural Vietnam
 |---|---|
 | `settings.safari` | Safari support |
 | `settings.safari_help` | Lets websites in Safari reach OVNP over a local secure connection. |
-| `settings.safari_password` | macOS asks for your password once to trust OVNP's certificate. *(or the spike's wording)* |
+| `settings.safari_password` | macOS asks for your password or Touch ID when you turn this on, renew it or turn it off. |
 | `settings.safari_others` | Other browsers don't need this. |
 | `settings.safari_reminder` | the spec's reminder, verbatim |
 | `settings.safari_turn_on` / `_turn_off` / `_renew` / `_turn_on_again` / `_remove_leftovers` | Turn on… / Turn off / Renew… / Turn on again… / Remove from keychain… |
