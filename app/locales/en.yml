@@ -238,7 +238,7 @@ change_pin:
   unclear: "OVNP cannot tell whether the token took the new PIN. The next time you sign, try the new PIN first. If it is refused, the old one is still in use. Each refused PIN uses a try. Details: %{error}."
   wrong: "The current PIN is wrong. Check it and try again."
   locked: "The PIN is locked. Ask your certificate provider to unlock it."
-  not_accepted: "The token did not accept the new PIN. It may be too short or too long; try a different one."
+  not_accepted: "The token did not accept the new PIN, so the current one still works. It may want a different length or other characters; try a different PIN."
   removed: "The token was unplugged. The PIN was not changed."
   unsupported: "This token cannot change its PIN here. Use your certificate provider's tool."
   failed: "OVNP could not change the PIN (%{error})."

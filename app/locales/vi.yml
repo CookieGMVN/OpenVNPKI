@@ -238,7 +238,7 @@ change_pin:
   unclear: "OVNP không biết token đã nhận PIN mới hay chưa. Lần ký tới, hãy thử PIN mới trước. Nếu bị từ chối thì PIN cũ vẫn đang được dùng. Mỗi lần nhập sai sẽ mất một lượt. Chi tiết: %{error}."
   wrong: "PIN hiện tại không đúng. Kiểm tra lại rồi nhập lại."
   locked: "PIN đã bị khóa. Hãy liên hệ nhà cung cấp chứng thư số để mở khóa."
-  not_accepted: "Token không nhận PIN mới này. PIN có thể quá ngắn hoặc quá dài; hãy chọn PIN khác."
+  not_accepted: "Token không nhận PIN mới này, nên PIN hiện tại vẫn dùng được. Token có thể cần PIN dài hơn, ngắn hơn hoặc gồm ký tự khác; hãy chọn PIN khác."
   removed: "Token đã bị rút ra. PIN chưa được đổi."
   unsupported: "Token này không đổi PIN được tại đây. Hãy dùng công cụ của nhà cung cấp chứng thư số."
   failed: "OVNP không đổi được PIN (%{error})."
