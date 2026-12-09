@@ -835,8 +835,8 @@ test_tokeninfo_label_rules(void **state)
 {
 	unsigned char buf[64];
 	struct ftcastle_tokeninfo ti;
-	static const unsigned char utf8[] = { 'N', 'g', 'u', 'y', 0xE1, 0xBB };
-	size_t i;
+	/* "Nguyễn" */
+	static const unsigned char utf8[] = { 'N', 'g', 'u', 'y', 0xE1, 0xBB, 0x85, 'n', 0 };
 
 	/* the field ends at the first NUL; what follows is ignored */
 	put_tokeninfo(buf, sizeof(buf), "AB", 0);
@@ -862,15 +862,31 @@ test_tokeninfo_label_rules(void **state)
 	assert_int_equal(ftcastle_parse_tokeninfo(buf, sizeof(buf), &ti), FTCASTLE_OK);
 	assert_string_equal(ti.label, "A??");
 
-	/* a UTF-8 sequence cut by the 32-byte field is dropped, not split */
-	memset(buf, ' ', sizeof(buf));
-	for (i = 0; i + sizeof(utf8) <= FTCASTLE_TOKENINFO_LABEL_LEN; i += sizeof(utf8))
-		memcpy(buf + i, utf8, sizeof(utf8));
-	/* fill the rest so the last character is a cut 2-byte sequence */
+	/* a character cut by the end of the 32-byte field is dropped, not
+	 * split: here the first two bytes of "ễ" (E1 BB 85) */
+	memset(buf, 'A', FTCASTLE_TOKENINFO_LABEL_LEN - 2);
 	buf[FTCASTLE_TOKENINFO_LABEL_LEN - 2] = 0xE1;
 	buf[FTCASTLE_TOKENINFO_LABEL_LEN - 1] = 0xBB;
 	assert_int_equal(ftcastle_parse_tokeninfo(buf, sizeof(buf), &ti), FTCASTLE_OK);
-	assert_true(ti.label[0] != '\0');
+	assert_int_equal(strlen(ti.label), FTCASTLE_TOKENINFO_LABEL_LEN - 2);
+	assert_int_equal(strspn(ti.label, "A"), FTCASTLE_TOKENINFO_LABEL_LEN - 2);
+
+	/* only the lead byte left */
+	buf[FTCASTLE_TOKENINFO_LABEL_LEN - 1] = 0xE1;
+	assert_int_equal(ftcastle_parse_tokeninfo(buf, sizeof(buf), &ti), FTCASTLE_OK);
+	assert_int_equal(strlen(ti.label), FTCASTLE_TOKENINFO_LABEL_LEN - 1);
+
+	/* a whole character at the very end stays */
+	memset(buf, 'A', FTCASTLE_TOKENINFO_LABEL_LEN - 3);
+	memcpy(buf + FTCASTLE_TOKENINFO_LABEL_LEN - 3, "\xE1\xBB\x85", 3);
+	assert_int_equal(ftcastle_parse_tokeninfo(buf, sizeof(buf), &ti), FTCASTLE_OK);
+	assert_int_equal(strlen(ti.label), FTCASTLE_TOKENINFO_LABEL_LEN);
+	assert_memory_equal(ti.label + FTCASTLE_TOKENINFO_LABEL_LEN - 3, "\xE1\xBB\x85", 3);
+
+	/* so does a whole one followed by padding */
+	put_tokeninfo(buf, sizeof(buf), (const char *)utf8, 0);
+	assert_int_equal(ftcastle_parse_tokeninfo(buf, sizeof(buf), &ti), FTCASTLE_OK);
+	assert_string_equal(ti.label, (const char *)utf8);
 }
 
 static void

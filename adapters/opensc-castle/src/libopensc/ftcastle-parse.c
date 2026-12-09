@@ -339,6 +339,32 @@ ftcastle_copy_label(const struct ftcastle_bytes *label, char *out, size_t outlen
 	return n;
 }
 
+/* Length of s[0..n) without a UTF-8 character cut short at its end: a
+ * fixed-size field can end in the middle of one. */
+static size_t
+utf8_drop_cut_tail(const char *s, size_t n)
+{
+	size_t k = n, cont = 0, need;
+	unsigned char lead;
+
+	while (k > 0 && cont < 3 && ((unsigned char)s[k - 1] & 0xC0) == 0x80) {
+		k--;
+		cont++;
+	}
+	if (k == 0)
+		return n;
+	lead = (unsigned char)s[k - 1];
+	if (lead >= 0xF0)
+		need = 3;
+	else if (lead >= 0xE0)
+		need = 2;
+	else if (lead >= 0xC0)
+		need = 1;
+	else
+		return n;
+	return cont < need ? k - 1 : n;
+}
+
 int
 ftcastle_parse_tokeninfo(const unsigned char *buf, size_t len, struct ftcastle_tokeninfo *out)
 {
@@ -354,6 +380,8 @@ ftcastle_parse_tokeninfo(const unsigned char *buf, size_t len, struct ftcastle_t
 	label.ptr = buf;
 	label.len = FTCASTLE_TOKENINFO_LABEL_LEN;
 	n = ftcastle_copy_label(&label, out->label, sizeof(out->label));
+	n = utf8_drop_cut_tail(out->label, n);
+	out->label[n] = '\0';
 	/* the field is space padded, not zero padded */
 	while (n > 0 && out->label[n - 1] == ' ')
 		out->label[--n] = '\0';
