@@ -155,7 +155,7 @@ index 96ace28..d6576a1 100644
  if ENABLE_ZLIB
  noinst_PROGRAMS += compression
 diff --git a/src/libopensc/card-epass2003.c b/src/libopensc/card-epass2003.c
-index 2b88404..b74feee 100644
+index 2b88404..502264e 100644
 --- a/src/libopensc/card-epass2003.c
 +++ b/src/libopensc/card-epass2003.c
 @@ -46,6 +46,7 @@
@@ -262,20 +262,65 @@ index 2b88404..b74feee 100644
  	LOG_TEST_RET(card->ctx, ret, "select max counter file failed");
  
  	ret = sc_read_binary(card, 0, maxcounter, 2, 0);
-@@ -3224,6 +3278,13 @@ epass2003_pin_cmd(struct sc_card *card, struct sc_pin_cmd_data *data, int *tries
+@@ -3155,20 +3209,16 @@ external_key_auth(struct sc_card *card, unsigned char kid,
+ 
+ static int
+ update_secret_key(struct sc_card *card, unsigned char ktype, unsigned char kid,
+-		const unsigned char *data, unsigned long datalen)
++		unsigned char maxtries, const unsigned char *data, unsigned long datalen)
+ {
+ 	int r;
+ 	struct sc_apdu apdu;
+ 	unsigned char hash[HASH_LEN] = {0};
+ 	unsigned char tmp_data[256] = {0};
+-	unsigned char maxtries = 0;
+ 
+ 	r = hash_data(card, data, datalen, hash, SC_ALGORITHM_ECDSA_HASH_SHA1);
+ 	LOG_TEST_RET(card->ctx, r, "hash data failed");
+ 
+-	r = get_external_key_maxtries(card, &maxtries);
+-	LOG_TEST_RET(card->ctx, r, "get max counter failed");
+-
+ 	tmp_data[0] = (maxtries << 4) | maxtries;
+ 	memcpy(&tmp_data[1], hash, HASH_LEN);
+ 	sc_format_apdu(card, &apdu, SC_APDU_CASE_3_SHORT, 0xe5, ktype, kid);
+@@ -3224,11 +3274,35 @@ epass2003_pin_cmd(struct sc_card *card, struct sc_pin_cmd_data *data, int *tries
  				data->pin1.len);
  		LOG_TEST_RET(card->ctx, r, "verify pin failed");
  	} else if (data->cmd == SC_PIN_CMD_CHANGE || data->cmd == SC_PIN_CMD_UNBLOCK) { /* change */
++		int mscp = card->drv_data
++			&& ((epass2003_exdata *)card->drv_data)->mscp_mode;
++
 +		/* Castle: a new PIN the CA's own software would refuse never
 +		 * reaches the card, and the old PIN is not tried either. */
-+		if (data->cmd == SC_PIN_CMD_CHANGE && card->drv_data
-+				&& ((epass2003_exdata *)card->drv_data)->mscp_mode
++		if (data->cmd == SC_PIN_CMD_CHANGE && mscp
 +				&& !ftcastle_new_pin_len_ok(data->pin2.len))
 +			LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_PIN_LENGTH);
++
++		/* Castle: read max tries before the PIN check. Reading it selects
++		 * from 3F00, and leaving DF 2003 between EXTERNAL AUTHENTICATE
++		 * and the key write drops the PIN's security status, so the
++		 * token answers the write with 6982. Selecting 9F00 leaves DF
++		 * 2003 current, which is where the PIN key is. */
++		if (mscp) {
++			r = get_external_key_maxtries(card, &maxtries);
++			LOG_TEST_RET(card->ctx, r, "get max counter failed");
++		}
 +
  		r = external_key_auth(card, kid, (unsigned char *)data->pin1.data,
  				data->pin1.len);
  		LOG_TEST_RET(card->ctx, r, "verify pin failed");
+ 
+-		r = update_secret_key(card, 0x04, kid, data->pin2.data,
++		if (!mscp) {
++			r = get_external_key_maxtries(card, &maxtries);
++			LOG_TEST_RET(card->ctx, r, "get max counter failed");
++		}
++
++		r = update_secret_key(card, 0x04, kid, maxtries, data->pin2.data,
+ 				(unsigned long)data->pin2.len);
+ 		LOG_TEST_RET(card->ctx, r, "change pin failed");
+ 	} else {
 diff --git a/src/libopensc/cardctl.h b/src/libopensc/cardctl.h
 index 6b898e4..7aadc93 100644
 --- a/src/libopensc/cardctl.h
