@@ -58,6 +58,26 @@ pub fn classify(status: Option<i32>, stderr: &str) -> Result<(), KeychainError> 
     }
 }
 
+/// What to do with a certificate after `remove-trusted-cert` ran on it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RemovalStep {
+    Delete,
+    StopCancelled,
+    StopFailed(String),
+}
+
+pub fn after_trust_removal(status: Option<i32>, stderr: &str) -> RemovalStep {
+    match classify(status, stderr) {
+        Ok(()) => RemovalStep::Delete,
+        Err(KeychainError::Cancelled) => RemovalStep::StopCancelled,
+        // No trust setting existed, so nothing can be stranded.
+        Err(KeychainError::Failed(_)) if stderr.contains("could not be found") => {
+            RemovalStep::Delete
+        }
+        Err(KeychainError::Failed(e)) => RemovalStep::StopFailed(e),
+    }
+}
+
 #[cfg(target_os = "macos")]
 pub use cli::SecurityCli;
 
@@ -192,9 +212,13 @@ mod cli {
                     .map_err(|e| KeychainError::Failed(e.to_string()))?;
                 std::io::Write::write_all(&mut file, pem.as_bytes())
                     .map_err(|e| KeychainError::Failed(e.to_string()))?;
-                if self.is_trusted(file.path()) {
-                    let out = security(&["remove-trusted-cert".into(), file.path().into()])?;
-                    classify(out.status, &out.stderr)?;
+                // Unconditional: an expired certificate fails verify-cert,
+                // but its trust setting is still there.
+                let out = security(&["remove-trusted-cert".into(), file.path().into()])?;
+                match after_trust_removal(out.status, &out.stderr) {
+                    RemovalStep::Delete => {}
+                    RemovalStep::StopCancelled => return Err(KeychainError::Cancelled),
+                    RemovalStep::StopFailed(e) => return Err(KeychainError::Failed(e)),
                 }
                 // Only now: deleting first would strand the trust setting.
                 let out = security(&[
@@ -327,6 +351,24 @@ mod fake {
             );
             assert_eq!(classify(Some(0), "noise"), Ok(()));
             assert!(matches!(classify(None, ""), Err(KeychainError::Failed(_))));
+        }
+
+        #[test]
+        fn after_trust_removal_table() {
+            let nf = "SecTrustSettingsRemoveTrustSettings: The specified item could not be found in the keychain.";
+            let cn =
+                "SecTrustSettingsRemoveTrustSettings: The authorization was canceled by the user.";
+            assert_eq!(after_trust_removal(Some(0), ""), RemovalStep::Delete);
+            assert_eq!(after_trust_removal(Some(1), nf), RemovalStep::Delete);
+            assert_eq!(after_trust_removal(Some(1), cn), RemovalStep::StopCancelled);
+            assert_eq!(
+                after_trust_removal(Some(1), "something else"),
+                RemovalStep::StopFailed("something else".into())
+            );
+            assert!(matches!(
+                after_trust_removal(None, ""),
+                RemovalStep::StopFailed(_)
+            ));
         }
 
         #[test]
