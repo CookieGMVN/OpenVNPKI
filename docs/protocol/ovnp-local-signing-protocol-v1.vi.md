@@ -100,7 +100,7 @@ Với `POST /v1/sign`, máy khách tự tính giá trị băm, và phần mềm 
 
 1. Phần mềm hỗ trợ ký PHẢI phục vụ HTTP/1.1 [RFC9112] trên địa chỉ loopback IPv4 `127.0.0.1`.
 2. Phần mềm hỗ trợ ký KHÔNG ĐƯỢC lắng nghe trên bất kỳ giao diện nào khác, kể cả `0.0.0.0`, `::` và các địa chỉ không phải loopback.
-3. Phiên bản 1 dùng HTTP thuần. Trình duyệt coi `http://127.0.0.1` là nguồn gốc có khả năng tin cậy (potentially trustworthy origin) [SECURE-CONTEXTS], vì vậy các trang được phục vụ qua HTTPS có thể gọi đến địa chỉ này mà không bị chặn nội dung hỗn hợp (mixed content) trên những trình duyệt tuân theo quy tắc đó.
+3. Phiên bản 1 mặc định dùng HTTP thuần. Trình duyệt coi `http://127.0.0.1` là nguồn gốc có khả năng tin cậy (potentially trustworthy origin) [SECURE-CONTEXTS], vì vậy các trang được phục vụ qua HTTPS có thể gọi đến địa chỉ này mà không bị chặn nội dung hỗn hợp (mixed content) trên những trình duyệt tuân theo quy tắc đó.
 4. Một số trình duyệt, đáng chú ý là Safari, không tuân theo quy tắc này. Với các trình duyệt đó, phần mềm hỗ trợ ký có thể cung cấp thêm HTTPS (mục 6).
 5. Thân yêu cầu và thân phản hồi là JSON [RFC8259] mã hóa UTF-8, với kiểu phương tiện (media type) `application/json`.
 6. Phần mềm hỗ trợ ký CÓ THỂ nhận thêm TLS 1.2 trở lên trên cùng các cổng đó, song song với HTTP thuần. Mọi quy tắc trong tài liệu này, kể cả quy tắc về Host, Origin, CORS và phê duyệt, áp dụng y nguyên khi đi qua TLS, và `GET /v1/status` không đổi. Máy khách NÊN thử HTTP thuần trước, và CÓ THỂ thử `https://127.0.0.1:<cổng>` khi không kết nối được bằng HTTP. Chứng chỉ của phần mềm hỗ trợ ký là việc của riêng nó; chứng chỉ tự ký mà người dùng đã chọn tin cậy là đủ.

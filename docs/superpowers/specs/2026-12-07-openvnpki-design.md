@@ -20,7 +20,7 @@ Who installs it first, and why now, has not been stated yet (open question O1).
 
 **Non-goals for the first milestone** (planned later, see §8)
 - XML-DSig (e-invoices, tax filings), PAdES/PDF signing, and CMS/PKCS#7 containers.
-- A local HTTPS certificate authority, and Safari support.
+- Local HTTPS and Safari support.
 - Installers, code signing and notarization, auto-update, and automatic driver installation.
 
 **Anti-goals** (failures even if everything else works)
@@ -34,7 +34,7 @@ Who installs it first, and why now, has not been stated yet (open question O1).
 - **Driver licensing.** Most vendor PKCS#11 libraries (SafeNet eToken and the CA-branded ones) are proprietary, and we may not be allowed to redistribute them. So we bundle OpenSC (LGPL-2.1, loaded dynamically), find vendor libraries at known paths on each OS, and let the user point to a custom library. Bundling a vendor library needs that vendor's written permission.
 - **PIN retry counts.** PKCS#11 only exposes flags (`CKF_USER_PIN_COUNT_LOW`, `CKF_USER_PIN_FINAL_TRY`, `CKF_USER_PIN_LOCKED`), not a number. The UI shows "few tries left", "last try" or "locked" from these flags. It shows an exact count only where a vendor exposes one. The canvas's "3 of 10" text is illustrative.
 - **Blocking, non-thread-safe drivers.** PKCS#11 calls block, and some vendor drivers are not thread-safe. One dedicated token worker thread owns every PKCS#11 context, and the rest of the app talks to it through channels.
-- **Browsers.** Chrome 142+ shows a "Local Network Access" permission prompt when a public site calls `127.0.0.1`, and the JS SDK must explain that prompt. Chrome and Firefox treat `http://127.0.0.1` as a secure origin, so HTTPS pages may call it. Safari does not, so Safari needs the local-HTTPS milestone.
+- **Browsers.** Chrome 142+ shows a "Local Network Access" permission prompt when a public site calls `127.0.0.1`, and the JS SDK must explain that prompt. Chrome and Firefox treat `http://127.0.0.1` as a secure origin, so HTTPS pages may call it. Safari does not, so Safari needs local HTTPS (M2).
 - **egui with no window visible.** eframe can stop running its update loop while the window is hidden on some platforms. A signature request must still bring up the approval dialog. Milestone 1 includes a spike to prove the approach: keep the window minimized rather than hidden, or open approval as its own always-on-top viewport.
 - **Tray.** The `tray-icon` crate needs the main-thread event loop, and on Linux it needs GTK (or libappindicator).
 
@@ -100,7 +100,7 @@ This milestone is my proposal for what "build the core things first" means.
 
 ## 8. Later milestones
 
-- **M2:** a local HTTPS CA added to the OS trust store, and Safari support. XML-DSig for e-invoices and tax filings. CMS/PAdES for PDF. The JS SDK package, which also handles the LNA prompt.
+- **M2:** optional Safari support on macOS: one self-signed certificate, valid only for `127.0.0.1` and `localhost`, which the user trusts in the keychain with their password or Touch ID. There's no CA, and other browsers are still recommended over Safari. XML-DSig for e-invoices and tax filings. CMS/PAdES for PDF. The JS SDK package, which also handles the LNA prompt.
 - **Later: vendor protocol adapters.** Reverse-engineer the local protocols of existing vendor plugins (their schemas, ports and message formats), so that sites already built for those plugins can work with OVNP unchanged. Each vendor gets its own adapter in front of the same token worker and approval flow.
 - **M3:** Windows and Linux CI. Installers (dmg/pkg, MSI, deb/rpm/AppImage), code signing and notarization, auto-update, and a curated vendor driver path list for each CA.
 

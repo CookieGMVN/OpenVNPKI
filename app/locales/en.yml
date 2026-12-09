@@ -156,7 +156,7 @@ settings:
   safari: "Safari support"
   safari_help: "Lets websites in Safari reach OVNP over a local secure connection."
   safari_password: "macOS asks for your password or Touch ID when you turn this on, renew it or turn it off."
-  safari_others: "Other browsers don't need this."
+  safari_others: "Other browsers don’t need this."
   safari_reminder: "Safari support is not recommended and not compatible with Vietnamese government websites. Consider using Chrome or another browser for the best experience."
   safari_turn_on: "Turn on…"
   safari_turn_off: "Turn off"
@@ -165,8 +165,8 @@ settings:
   safari_remove_leftovers: "Remove from keychain…"
   safari_on: "On. Certificate valid until %{date}."
   safari_expiring: "The certificate expires on %{date}."
-  safari_not_trusted: "macOS no longer trusts OVNP's certificate, or it has expired. Safari can't connect."
-  safari_leftovers: "Off. OVNP's old certificate is still in your keychain."
+  safari_not_trusted: "macOS no longer trusts OVNP’s certificate, or it has expired. Safari can’t connect."
+  safari_leftovers: "Off. OVNP’s old certificate is still in your keychain."
   safari_waiting: "Waiting for macOS…"
 
 sign:

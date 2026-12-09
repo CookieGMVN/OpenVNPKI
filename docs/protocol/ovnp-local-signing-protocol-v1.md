@@ -90,7 +90,7 @@ With `POST /v1/sign` the client computes the digest itself, and the helper never
 
 1. The helper MUST serve HTTP/1.1 [RFC9112] on the IPv4 loopback address `127.0.0.1`.
 2. The helper MUST NOT listen on any other interface, including `0.0.0.0`, `::` and non-loopback addresses.
-3. Version 1 uses plain HTTP. Browsers treat `http://127.0.0.1` as a potentially trustworthy origin [SECURE-CONTEXTS], so pages served over HTTPS can call it without mixed-content blocking in browsers that follow that rule.
+3. Version 1 uses plain HTTP by default. Browsers treat `http://127.0.0.1` as a potentially trustworthy origin [SECURE-CONTEXTS], so pages served over HTTPS can call it without mixed-content blocking in browsers that follow that rule.
 4. Some browsers, notably Safari, do not. For them the helper can offer HTTPS as well (item 6).
 5. Request and response bodies are JSON [RFC8259] encoded as UTF-8, with media type `application/json`.
 6. A helper MAY also accept TLS 1.2 or later on the same ports, next to plain HTTP. Everything in this document, including the Host, Origin, CORS and approval rules, applies unchanged over TLS, and `GET /v1/status` does not change. A client SHOULD try plain HTTP first, and MAY try `https://127.0.0.1:<port>` when HTTP cannot be reached. The helper's certificate is its own concern; a self-signed one that the user has chosen to trust is enough.

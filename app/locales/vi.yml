@@ -162,11 +162,11 @@ settings:
   safari_turn_off: "Tắt"
   safari_renew: "Gia hạn…"
   safari_turn_on_again: "Bật lại…"
-  safari_remove_leftovers: "Xóa khỏi Keychain…"
+  safari_remove_leftovers: "Xóa khỏi chuỗi khóa…"
   safari_on: "Đang bật. Chứng chỉ có hiệu lực đến %{date}."
   safari_expiring: "Chứng chỉ hết hạn vào %{date}."
   safari_not_trusted: "macOS không còn tin cậy chứng chỉ của OVNP, hoặc chứng chỉ đã hết hạn. Safari không kết nối được."
-  safari_leftovers: "Đã tắt. Chứng chỉ cũ của OVNP vẫn còn trong Keychain."
+  safari_leftovers: "Đã tắt. Chứng chỉ cũ của OVNP vẫn còn trong chuỗi khóa."
   safari_waiting: "Đang chờ macOS…"
 
 sign:

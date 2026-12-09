@@ -20,7 +20,7 @@ Ai sẽ là người cài đặt đầu tiên và vì sao lại là lúc này th
 
 **Phi mục tiêu của giai đoạn (milestone) đầu tiên** (dự kiến làm sau, xem §8)
 - XML-DSig (hóa đơn điện tử, tờ khai thuế), ký PDF theo PAdES, và các container CMS/PKCS#7.
-- Một tổ chức cấp chứng thư HTTPS cục bộ, và hỗ trợ Safari.
+- HTTPS cục bộ và hỗ trợ Safari.
 - Bộ cài đặt, ký mã nguồn (code signing) và notarization, tự động cập nhật, và tự động cài driver.
 
 **Phản mục tiêu** (những lỗi bị coi là thất bại dù mọi thứ khác đều chạy tốt)
@@ -34,7 +34,7 @@ Ai sẽ là người cài đặt đầu tiên và vì sao lại là lúc này th
 - **Giấy phép driver.** Phần lớn thư viện PKCS#11 của nhà cung cấp (SafeNet eToken và các thư viện mang thương hiệu của từng CA) là phần mềm độc quyền, và có thể chúng ta không được phép phân phối lại. Vì vậy chúng ta đóng gói kèm OpenSC (LGPL-2.1, nạp động), tìm các thư viện của nhà cung cấp tại các đường dẫn quen thuộc trên từng hệ điều hành, và cho phép người dùng trỏ tới một thư viện tùy chọn. Việc đóng gói kèm thư viện của một nhà cung cấp cần có sự cho phép bằng văn bản của nhà cung cấp đó.
 - **Số lần thử PIN còn lại.** PKCS#11 chỉ cung cấp các cờ (`CKF_USER_PIN_COUNT_LOW`, `CKF_USER_PIN_FINAL_TRY`, `CKF_USER_PIN_LOCKED`), không cung cấp một con số cụ thể. Giao diện hiển thị "few tries left" (còn ít lượt thử), "last try" (lượt thử cuối) hoặc "locked" (đã khóa) dựa trên các cờ này. Giao diện chỉ hiện số lần chính xác ở nơi nào nhà cung cấp có cung cấp. Dòng chữ "3 of 10" (3 trên 10) trong canvas chỉ mang tính minh họa.
 - **Driver chặn luồng và không an toàn đa luồng.** Các lời gọi PKCS#11 là lời gọi chặn (blocking), và một số driver của nhà cung cấp không an toàn đa luồng (thread-safe). Một luồng token worker riêng sở hữu toàn bộ các ngữ cảnh PKCS#11, và phần còn lại của ứng dụng giao tiếp với luồng đó qua các channel.
-- **Trình duyệt.** Chrome 142+ hiển thị lời nhắc xin quyền "Local Network Access" (Truy cập mạng cục bộ) khi một trang web công khai gọi tới `127.0.0.1`, và JS SDK phải giải thích lời nhắc đó. Chrome và Firefox coi `http://127.0.0.1` là origin an toàn, nên các trang HTTPS được phép gọi tới đó. Safari thì không, nên Safari cần giai đoạn HTTPS cục bộ.
+- **Trình duyệt.** Chrome 142+ hiển thị lời nhắc xin quyền "Local Network Access" (Truy cập mạng cục bộ) khi một trang web công khai gọi tới `127.0.0.1`, và JS SDK phải giải thích lời nhắc đó. Chrome và Firefox coi `http://127.0.0.1` là origin an toàn, nên các trang HTTPS được phép gọi tới đó. Safari thì không, nên Safari cần HTTPS cục bộ (M2).
 - **egui khi không có cửa sổ nào hiển thị.** Trên một số nền tảng, eframe có thể ngừng chạy vòng lặp update khi cửa sổ bị ẩn. Một yêu cầu ký vẫn phải hiện được hộp thoại xác nhận. Giai đoạn 1 gồm một spike để chứng minh cách tiếp cận: giữ cửa sổ ở trạng thái thu nhỏ thay vì ẩn, hoặc mở hộp thoại xác nhận như một viewport riêng luôn nằm trên cùng.
 - **Khay hệ thống.** Crate `tray-icon` cần vòng lặp sự kiện trên luồng chính, và trên Linux cần GTK (hoặc libappindicator).
 
@@ -100,7 +100,7 @@ Giai đoạn này là đề xuất của tôi về việc "build the core things
 
 ## 8. Các giai đoạn sau
 
-- **M2:** một CA HTTPS cục bộ được thêm vào kho tin cậy của hệ điều hành, và hỗ trợ Safari. XML-DSig cho hóa đơn điện tử và tờ khai thuế. CMS/PAdES cho PDF. Gói JS SDK, cũng xử lý lời nhắc LNA.
+- **M2:** hỗ trợ Safari (tùy chọn) trên macOS: một chứng chỉ tự ký, chỉ dùng cho `127.0.0.1` và `localhost`, do người dùng tự tin cậy trong chuỗi khóa bằng mật khẩu hoặc Touch ID. Không dùng CA nào, và vẫn nên dùng trình duyệt khác thay vì Safari. XML-DSig cho hóa đơn điện tử và tờ khai thuế. CMS/PAdES cho PDF. Gói JS SDK, cũng xử lý lời nhắc LNA.
 - **Sau đó: các bộ chuyển đổi giao thức của nhà cung cấp.** Dịch ngược các giao thức cục bộ của những plugin nhà cung cấp hiện có (schema, cổng và định dạng thông điệp của chúng), để các trang web đã xây dựng cho những plugin đó có thể hoạt động với OVNP mà không cần sửa. Mỗi nhà cung cấp có một bộ chuyển đổi riêng đặt trước cùng token worker và luồng xác nhận.
 - **M3:** CI cho Windows và Linux. Bộ cài đặt (dmg/pkg, MSI, deb/rpm/AppImage), ký mã nguồn và notarization, tự động cập nhật, và danh sách đường dẫn driver nhà cung cấp được tuyển chọn cho từng CA.
 
