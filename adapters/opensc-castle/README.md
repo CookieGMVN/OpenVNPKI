@@ -18,13 +18,13 @@ On a card it does bind to, it shows:
 
 Keys with a handle outside that range are skipped and logged. The ePass2003 driver passes only the low byte of the handle, so such a key would come back as a different key. The token label comes from the token's `tokeninfo` file, or is "Feitian Castle" when it has none, and the serial number is the chip's own serial, read with the driver's GET DATA command.
 
-Listing the token sends only SELECT FILE, READ BINARY and GET DATA. The PIN goes to the card only when you log in, through the `epass2003` driver's standard PIN check (GET CHALLENGE, then EXTERNAL AUTHENTICATE). Signing uses the card's raw RSA operation: OpenSC hashes and pads on the computer, and the card applies the private key.
+Listing the token sends only SELECT FILE, READ BINARY and GET DATA. The PIN goes to the card only when you log in or change it, through the `epass2003` driver's standard PIN check (GET CHALLENGE, then EXTERNAL AUTHENTICATE). Signing uses the card's raw RSA operation: OpenSC hashes and pads on the computer, and the card applies the private key.
 
 The number of PIN tries left normally can't be read without the PIN, so the adapter reports it as unknown. When the token's `tokeninfo` file says the PIN is locked or on its final try, the adapter reports that instead, so OVNP can warn you. Otherwise type the PIN carefully.
 
-You can't change the PIN through this adapter. The token is reported as write-protected, so OVNP doesn't offer Change PIN for it; use your CA's own tool instead. OpenSC's `epass2003` PIN change reads a file (`3F00/5015/9F00`) that Castle tokens don't have, so it fails after checking the old PIN and before writing anything. Even if it worked, it would store the PIN the OpenSC way, and the CA's own driver might not accept the result.
+You can change the user PIN, in OVNP or with any PKCS#11 tool. The new PIN must be 8 to 16 characters: the CA's own software won't take a shorter one, and the `epass2003` driver can't handle a longer one. A new PIN outside that range is refused before anything is sent, so it costs no try. Otherwise the driver checks the old PIN (a wrong one costs a try), reads the PIN's maximum tries from `3F00/2003/9F00`, and writes the new PIN key with the same commands the CA's own driver sends, so the CA's software keeps working with the new PIN. If anything goes wrong, your CA can reset the PIN. The token's model reads `ePass2003 Castle`; OVNP offers Change PIN on a write-protected token only when it carries that model and comes from OVNP's bundled OpenSC.
 
-The token stays write-protected in general. Once the emulator binds, the driver is switched to an "MSCP mode" in which it signs with the key at file `0xA000 | key reference` and refuses to erase the card or write keys. These driver changes come from pull request #3835, by Manoel Neto.
+The token stays write-protected in general. Once the emulator binds, the driver is switched to an "MSCP mode" in which it signs with the key at file `0xA000 | key reference` and refuses to erase the card or write keys. These driver changes come from pull request #3835, by Manoel Neto. OVNP added the PIN change: in MSCP mode the driver reads the maximum tries from `3F00/2003/9F00` instead of `3F00/5015/9F00`, refuses new PINs outside 8 to 16 characters, and reports the model.
 
 We treat everything read from the token as untrusted. Every length is checked, and a malformed object is skipped and logged.
 
@@ -80,7 +80,7 @@ Don't use any write or init option against a Castle token, ever. And don't log i
 | `src/libopensc/ftcastle-parse.c`, `.h` | pure parsers for the directory table and object files (no card access) |
 | `src/tests/unittests/ftcastle.c` | cmocka unit tests for the parsers |
 | `src/tests/unittests/ftcastle-fixture.h` | a synthetic self-signed test certificate (made-up subject) |
-| `opensc-0.27.1-castle.patch` | adds the files to OpenSC's build and the emulator to the built-in list, and adds MSCP mode to the `epass2003` driver (from PR #3835) |
+| `opensc-0.27.1-castle.patch` | adds the files to OpenSC's build and the emulator to the built-in list, adds MSCP mode to the `epass2003` driver (from PR #3835), and lets that driver change a Castle token's user PIN |
 | `build.sh` | the reproducible build described above |
 
 ## License

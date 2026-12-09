@@ -45,16 +45,18 @@ Chúng tôi đọc cấu trúc tệp bằng OpenSC 0.27.1 (`opensc-explorer`), c
     ├── 6F01  EF, 1500 byte: bảng thư mục (xem dưới)
     ├── 2400  mscp/cmapfile          (không chọn được nếu chưa xác thực)
     ├── 2420  internal/containermap  EF, 1024 byte
-    ├── 2440  tkinfdir/tokeninfo     (không chọn được)
-    ├── 2460  cardid                 (không chọn được)
+    ├── 2440  tkinfdir/tokeninfo     EF, 40 byte
+    ├── 2460  cardid                 EF, 16 byte
     ├── 2480  pkcs11/pubk0001        EF, 477 byte
     ├── 24A0  pkcs11/prvk0001        EF, 510 byte
     ├── 24C0  pkcs11/cert0001        EF, 1748 byte
     ├── 8000  EF nội bộ (hiển thị với kích thước 0)
-    └── 9F00  (không chọn được)
+    └── 9F00  EF, 2 byte: số lượt nhập PIN tối đa
 ```
 
 Thẻ báo các điều kiện truy cập như sau: ở MF, DELETE và CREATE là `NONE`; ở DF 2003, DELETE là `CHV1` và CREATE là `NONE`.
+
+Lần khảo sát đầu, chúng tôi ghi `2440`, `2460` và `9F00` là không chọn được. Điều đó sai: ngày 10/12/2026, `opensc-explorer` của OpenSC 0.27.1 đã chọn và đọc được cả ba mà không cần PIN. `tokeninfo` (2440) và `cardid` (2460) có READ và UPDATE là `NONE`; `9F00` có READ là `NONE` và UPDATE là `CHV1`. Trên token của chúng tôi, `tokeninfo` chứa nhãn `MATBAO-CA Token v1.0` và các cờ `0x0000040D`, còn `9F00` chứa `08 08`: mỗi PIN người dùng và PIN SO có 8 lượt.
 
 ### Bảng thư mục (EF 6F01)
 
@@ -125,6 +127,10 @@ Nó xác nhận cấu trúc tệp chúng tôi đã đọc từ token. Hàm mount
 
 Cryptogram của PIN giờ đã rõ. `AuthManager2003` xin token một challenge 8 byte, suy ra khóa 3DES 24 byte là `SHA-1(PIN)` nối với độ dài PIN dạng số 32-bit big-endian, mã hóa challenge bằng khóa đó (ECB, một khối), rồi gửi kết quả trong EXTERNAL AUTHENTICATE với tham chiếu khóa `0x401` cho PIN người dùng (`0x402` cho PIN SO). Chúng tôi kiểm tra bằng cách giả lập chính đoạn mã của DLL: các hàm SHA-1 của nó khớp với `hashlib.sha1` trên nhiều đầu vào, và hàm 3DES khớp với PyCryptodome với khóa suy ra được. Hàm `hash_data()` trong `card-epass2003.c` của OpenSC suy ra đúng khóa đó (SHA-1, rồi `REVERSE_ORDER4(datalen)`), nên bước đăng nhập chuẩn đã chạy được trên token.
 
+DLL tự cập nhật các cờ PIN trong `tokeninfo`. Sau mỗi lần kiểm tra PIN, nó ghi lại từ cờ theo mã trạng thái của thẻ: `6983` hoặc `63C0` bật USER_PIN_LOCKED, `63C1` bật COUNT_LOW và FINAL_TRY, các `63Cx` khác bật COUNT_LOW, còn `9000` xóa cả ba. Nó chỉ ghi tệp khi các cờ thay đổi. Lệnh mở khóa PIN của nó xóa ba cờ đó và bật USER_PIN_TO_BE_CHANGED. Sau một lần kiểm tra thất bại, nó hỏi số lượt còn lại bằng GET CHALLENGE và một lệnh EXTERNAL AUTHENTICATE không kèm dữ liệu. OpenSC không bao giờ ghi các cờ này, nên chúng phản ánh lần cuối phần mềm của CA thấy.
+
+Chức năng đổi PIN của nó gửi đúng các lệnh mà trình điều khiển `epass2003` của OpenSC gửi. Nó kiểm tra PIN cũ bằng GET CHALLENGE và EXTERNAL AUTHENTICATE, đọc tệp số lượt tối đa `9F00` (2 byte) trong DF 2003, rồi ghi khóa mới bằng `80 E5 04 01`, dữ liệu `[(max << 4) | max][khóa 24 byte]`, khóa suy ra như trên. Khác biệt duy nhất là vị trí của `9F00`: OpenSC tìm ở `3F00/5015`, nơi token Castle không có. Hộp thoại PIN và bước khởi tạo token của DLL nhận PIN dài từ 8 đến 255 ký tự; hàm C_Login của nó không kiểm tra độ dài.
+
 Khi ký, DLL dựng MANAGE SECURITY ENVIRONMENT `22 41 B6` với `80 01 <mã thuật toán> 81 02 <mã khóa>`, băm bằng PERFORM SECURITY OPERATION `2A 90 <…>`, và ký bằng `2A 9E 9A`, đúng như bản ghi cho thấy. Bảng tra khóa của nó gán khóa bí mật cho mã `0xA020` và khóa công khai cho `0x8000`, khớp với thuộc tính riêng `0x80000100`.
 
 ## Các bản Castle khác
@@ -145,7 +151,8 @@ Các tệp header trong bộ SDK Castle chung của Feitian định nghĩa `CKA_
 1. Một trình giả lập OpenSC cho cấu trúc này, nằm ở [`adapters/opensc-castle/`](../../adapters/opensc-castle/). Nó tìm DF `ENTERSAFE-ESPK`, đọc `6F01` và các đối tượng `pkcs11/*`, rồi đưa ra các chứng thư. Đã xong.
 2. Chức năng ký, chuyển từ pull request #3835. Trình giả lập thêm PIN người dùng và các khóa bí mật RSA (mã khóa lấy từ `0x80000100`), còn trình điều khiển `epass2003` gọi khóa theo tệp `0xA000 | key reference`. Việc ký dùng phép RSA thô của OpenSC, không dùng chuỗi lệnh `B6` / `82` / băm của nhà cung cấp. Đã xong: ngày 07/12/2026, một token MATBAO-CA đã đăng nhập bằng bước kiểm tra PIN chuẩn và ký được, chữ ký khớp với chứng thư.
 3. Đọc `tokeninfo` để lấy nhãn của chính token, và các cờ PIN khi token có ghi. Đã xong: trình giả lập quay về "Feitian Castle" khi tệp không có hoặc không đọc được.
-4. Đề xuất đưa trình giả lập vào OpenSC, để mọi người dùng OpenSC đều có.
+4. Đổi PIN người dùng. Ở chế độ MSCP của trình giả lập, trình điều khiển `epass2003` đọc số lượt tối đa từ `3F00/2003/9F00`, từ chối PIN mới ngoài khoảng 8 đến 16 ký tự trước khi gửi bất cứ thứ gì, và báo model `ePass2003 Castle`, để OVNP biết mà cho đổi PIN trên token chống ghi này. Đã làm xong ngày 10/12/2026; chưa đổi thử trên token thật lần nào.
+5. Đề xuất đưa trình giả lập vào OpenSC, để mọi người dùng OpenSC đều có.
 
 ## Nếu bạn muốn làm lại
 

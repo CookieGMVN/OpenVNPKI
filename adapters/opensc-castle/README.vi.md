@@ -20,13 +20,13 @@ Với thẻ đã nhận, nó hiển thị:
 
 Khóa có mã nằm ngoài khoảng đó bị bỏ qua và ghi vào log. Trình điều khiển ePass2003 chỉ truyền byte thấp của mã khóa, nên khóa đó sẽ bị hiểu thành một khóa khác. Nhãn token lấy từ tệp `tokeninfo` của token, hoặc là "Feitian Castle" khi token không có tệp đó; số sê-ri là sê-ri của chính con chip, đọc bằng lệnh GET DATA của trình điều khiển.
 
-Khi liệt kê token, nó chỉ gửi SELECT FILE, READ BINARY và GET DATA. PIN chỉ được gửi tới thẻ khi bạn đăng nhập, qua bước kiểm tra PIN chuẩn của trình điều khiển `epass2003` (GET CHALLENGE rồi EXTERNAL AUTHENTICATE). Khi ký, nó dùng phép RSA thô của thẻ: OpenSC băm và đệm dữ liệu trên máy tính, thẻ chỉ áp khóa riêng.
+Khi liệt kê token, nó chỉ gửi SELECT FILE, READ BINARY và GET DATA. PIN chỉ được gửi tới thẻ khi bạn đăng nhập hoặc đổi PIN, qua bước kiểm tra PIN chuẩn của trình điều khiển `epass2003` (GET CHALLENGE rồi EXTERNAL AUTHENTICATE). Khi ký, nó dùng phép RSA thô của thẻ: OpenSC băm và đệm dữ liệu trên máy tính, thẻ chỉ áp khóa riêng.
 
 Thường không đọc được số lượt nhập PIN còn lại nếu chưa có PIN, nên bộ chuyển đổi báo con số này là không rõ. Khi tệp `tokeninfo` của token nói PIN đã bị khóa hoặc còn lượt cuối, bộ chuyển đổi báo đúng như vậy để OVNP cảnh báo bạn. Còn lại thì hãy gõ PIN cẩn thận.
 
-Bạn không đổi được PIN qua bộ chuyển đổi này. Token được báo là chống ghi, nên OVNP không hiện chức năng đổi PIN cho nó; muốn đổi PIN thì dùng công cụ của CA. Lệnh đổi PIN của trình điều khiển `epass2003` trong OpenSC đọc một tệp (`3F00/5015/9F00`) mà token Castle không có, nên nó thất bại sau khi kiểm tra PIN cũ và trước khi ghi bất cứ thứ gì. Kể cả khi chạy được, nó sẽ lưu PIN theo cách của OpenSC, và trình điều khiển của CA có thể không nhận PIN đó.
+Bạn đổi được PIN người dùng, trong OVNP hoặc bằng bất kỳ công cụ PKCS#11 nào. PIN mới phải dài từ 8 đến 16 ký tự: phần mềm của CA không nhận PIN ngắn hơn, còn trình điều khiển `epass2003` không xử lý được PIN dài hơn. PIN mới nằm ngoài khoảng đó bị từ chối trước khi gửi bất cứ thứ gì, nên không mất lượt nhập nào. Còn lại, trình điều khiển kiểm tra PIN cũ (sai thì mất một lượt), đọc số lượt tối đa của PIN từ `3F00/2003/9F00`, rồi ghi khóa PIN mới bằng đúng các lệnh mà trình điều khiển của CA gửi, nên phần mềm của CA vẫn dùng được PIN mới. Nếu có trục trặc, CA có thể đặt lại PIN cho bạn. Model của token hiện là `ePass2003 Castle`; OVNP chỉ cho đổi PIN trên token chống ghi khi token mang model đó và do OpenSC đi kèm OVNP phục vụ.
 
-Nói chung token vẫn ở trạng thái chống ghi. Khi trình giả lập đã nhận token, trình điều khiển được chuyển sang "chế độ MSCP": ký bằng khóa ở tệp `0xA000 | key reference`, và từ chối xóa thẻ hay ghi khóa. Các thay đổi này trong trình điều khiển lấy từ pull request #3835 của Manoel Neto.
+Nói chung token vẫn ở trạng thái chống ghi. Khi trình giả lập đã nhận token, trình điều khiển được chuyển sang "chế độ MSCP": ký bằng khóa ở tệp `0xA000 | key reference`, và từ chối xóa thẻ hay ghi khóa. Các thay đổi này trong trình điều khiển lấy từ pull request #3835 của Manoel Neto. OVNP thêm phần đổi PIN: ở chế độ MSCP, trình điều khiển đọc số lượt tối đa từ `3F00/2003/9F00` thay vì `3F00/5015/9F00`, từ chối PIN mới ngoài khoảng 8 đến 16 ký tự, và báo model.
 
 Mọi thứ đọc từ token đều bị coi là không đáng tin. Độ dài nào cũng được kiểm tra, đối tượng nào sai định dạng thì bị bỏ qua và ghi vào log.
 
@@ -82,7 +82,7 @@ Tuyệt đối không dùng tùy chọn ghi hay khởi tạo nào với token Ca
 | `src/libopensc/ftcastle-parse.c`, `.h` | bộ phân tích thuần cho bảng thư mục và tệp đối tượng (không truy cập thẻ) |
 | `src/tests/unittests/ftcastle.c` | kiểm thử đơn vị cmocka cho bộ phân tích |
 | `src/tests/unittests/ftcastle-fixture.h` | chứng thư tự ký dùng để kiểm thử, với chủ thể bịa ra |
-| `opensc-0.27.1-castle.patch` | đưa các tệp vào hệ thống build của OpenSC, thêm trình giả lập vào danh sách có sẵn, và thêm chế độ MSCP cho trình điều khiển `epass2003` (từ PR #3835) |
+| `opensc-0.27.1-castle.patch` | đưa các tệp vào hệ thống build của OpenSC, thêm trình giả lập vào danh sách có sẵn, thêm chế độ MSCP cho trình điều khiển `epass2003` (từ PR #3835), và cho trình điều khiển đó đổi PIN người dùng của token Castle |
 | `build.sh` | quy trình dựng có thể lặp lại như mô tả ở trên |
 
 ## Giấy phép
