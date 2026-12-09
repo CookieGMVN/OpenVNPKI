@@ -33,6 +33,7 @@ pub struct LocalCert {
 
 /// What the app shows and checks about a certificate.
 pub struct CertInfo {
+    pub not_before: OffsetDateTime,
     pub not_after: OffsetDateTime,
     /// SHA-1 of the DER, upper-case hex, as `security -Z` prints it.
     pub sha1_hex: String,
@@ -76,13 +77,14 @@ pub fn generate(now: OffsetDateTime) -> Result<LocalCert, HttpsError> {
     })
 }
 
-/// Reads the expiry and fingerprint out of a PEM certificate.
+/// Reads the validity dates and fingerprint out of a PEM certificate.
 pub fn cert_info(cert_pem: &str) -> Result<CertInfo, HttpsError> {
     let (_, pem) = x509_parser::pem::parse_x509_pem(cert_pem.as_bytes()).map_err(bad)?;
     let x = pem.parse_x509().map_err(bad)?;
     let digest = Sha1::digest(&pem.contents);
     let sha1_hex = digest.iter().map(|b| format!("{b:02X}")).collect();
     Ok(CertInfo {
+        not_before: x.validity().not_before.to_datetime(),
         not_after: x.validity().not_after.to_datetime(),
         sha1_hex,
     })
@@ -249,11 +251,12 @@ mod tests {
     }
 
     #[test]
-    fn cert_info_reads_expiry_and_sha1() {
+    fn cert_info_reads_validity_and_sha1() {
         let c = generate(now()).unwrap();
         let info = cert_info(&c.cert_pem).unwrap();
         let expect = now() - time::Duration::days(1) + time::Duration::days(VALID_DAYS);
         assert_eq!(info.not_after, expect);
+        assert_eq!(info.not_before, now() - time::Duration::days(1));
         assert_eq!(info.sha1_hex.len(), 40);
         assert!(
             info.sha1_hex

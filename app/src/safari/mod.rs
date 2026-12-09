@@ -80,6 +80,7 @@ mod tests {
     }
     fn c(days: i64) -> CertInfo {
         CertInfo {
+            not_before: now() - Duration::days(1),
             not_after: now() + Duration::days(days),
             sha1_hex: "AA".into(),
         }
