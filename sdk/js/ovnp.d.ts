@@ -32,6 +32,8 @@ export class OvnpError extends Error {
   status: number;
   /** On `not_found`: the browser has denied loopback access. */
   blocked: boolean;
+  /** On `not_found`: the browser is Safari. */
+  safari: boolean;
 }
 
 export type LocalNetworkPermission = "granted" | "prompt" | "denied" | "unknown";
@@ -49,7 +51,12 @@ export interface ConnectOptions {
   promptTimeoutMs?: number;
   fetch?: typeof globalThis.fetch;
   navigator?: Navigator;
+  /** Where the page is; on `https:` the HTTPS ports are tried after HTTP. */
+  location?: { protocol: string };
 }
+
+/** Whether the browser is Safari (not Chrome, Edge, Firefox or Opera). */
+export function isSafari(navigator?: { userAgent?: string }): boolean;
 
 /** Finds OVNP on 127.0.0.1 and returns a client. Rejects with
  * `OvnpError` code `not_found`, or `origin_not_allowed` when OVNP is running

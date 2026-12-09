@@ -53,6 +53,8 @@ export class OvnpError extends Error {
     this.status = status;
     /** Set on `not_found` when the browser has denied loopback access. */
     this.blocked = false;
+    /** Set on `not_found`: the browser is Safari. */
+    this.safari = false;
   }
 }
 
@@ -69,41 +71,57 @@ export async function localNetworkPermission({ navigator = globalThis.navigator 
   }
 }
 
+/** Whether `navigator` is Safari: its user agent says Safari, and none of
+ * the other browsers that also say it. */
+export function isSafari(navigator = globalThis.navigator) {
+  const ua = navigator?.userAgent;
+  if (typeof ua !== "string") return false;
+  return ua.includes("Safari/") && !/Chrome|Chromium|CriOS|FxiOS|Edg|OPR|Android/.test(ua);
+}
+
 /** Finds OVNP on 127.0.0.1, ports 52080 to 52089 in order, and returns a
- * client for it. Rejects with `OvnpError("not_found")`; its `blocked` is
- * true when the browser has denied loopback access. */
+ * client for it. Tries `http://` first; only when none answers and the page
+ * is on `https:` (Safari support in OVNP) does it try `https://` on the same
+ * ports. Rejects with `OvnpError("not_found")`; its `blocked` is true when
+ * the browser has denied loopback access, and its `safari` when the browser
+ * is Safari. */
 export async function connect({
   ports = PORTS,
   timeoutMs = DISCOVERY_TIMEOUT_MS,
   promptTimeoutMs = PROMPT_TIMEOUT_MS,
   fetch = globalThis.fetch.bind(globalThis),
   navigator = globalThis.navigator,
+  location = globalThis.location,
 } = {}) {
   // Chrome may hold the first request while it asks the user whether this
   // site may reach the computer; a short timeout would cut that short.
   const mayPrompt = (await localNetworkPermission({ navigator })) === "prompt";
   const unreachable = [];
-  for (const [i, port] of ports.entries()) {
-    const base = `http://127.0.0.1:${port}`;
-    const limit = mayPrompt && i === 0 ? promptTimeoutMs : timeoutMs;
-    let res;
-    try {
-      res = await fetch(`${base}/v1/status`, {
-        targetAddressSpace: "loopback",
-        signal: timeoutSignal(limit),
-      });
-    } catch {
-      unreachable.push(base);
-      continue;
-    }
-    let body = null;
-    try {
-      body = res.ok ? await res.json() : null;
-    } catch {
-      // Not JSON: not OVNP.
-    }
-    if (body && typeof body.version === "string") {
-      return new OvnpClient(base, fetch, navigator);
+  const schemes = location?.protocol === "https:" ? ["http", "https"] : ["http"];
+  for (const scheme of schemes) {
+    for (const [i, port] of ports.entries()) {
+      const base = `${scheme}://127.0.0.1:${port}`;
+      // The long limit is for the very first try only.
+      const limit = mayPrompt && scheme === "http" && i === 0 ? promptTimeoutMs : timeoutMs;
+      let res;
+      try {
+        res = await fetch(`${base}/v1/status`, {
+          targetAddressSpace: "loopback",
+          signal: timeoutSignal(limit),
+        });
+      } catch {
+        unreachable.push(base);
+        continue;
+      }
+      let body = null;
+      try {
+        body = res.ok ? await res.json() : null;
+      } catch {
+        // Not JSON: not OVNP.
+      }
+      if (body && typeof body.version === "string") {
+        return new OvnpClient(base, fetch, navigator);
+      }
     }
   }
   const blocked = (await localNetworkPermission({ navigator })) === "denied";
@@ -118,6 +136,7 @@ export async function connect({
     "OVNP was not found on 127.0.0.1, ports 52080 to 52089.",
   );
   error.blocked = blocked;
+  error.safari = isSafari(navigator);
   throw error;
 }
 
@@ -279,6 +298,8 @@ const HELP = {
   en: {
     not_found:
       "OVNP is not running on this computer. Start OVNP (it lives in the menu bar or system tray) and try again.",
+    not_found_safari:
+      "Safari can't reach OVNP. Open this page in Chrome, Edge or Firefox to sign, or turn on Safari support in OVNP \u2192 Settings.",
     blocked:
       "Your browser is blocking this page from reaching OVNP on your computer. Allow local network access for this site in the browser's site settings, then try again.",
     network: "The connection to OVNP was lost. Check that OVNP is still running and try again.",
@@ -299,6 +320,8 @@ const HELP = {
   vi: {
     not_found:
       "OVNP chưa chạy trên máy tính này. Hãy mở OVNP (biểu tượng nằm trên thanh menu hoặc khay hệ thống) rồi thử lại.",
+    not_found_safari:
+      "Safari không kết nối được tới OVNP. Hãy mở trang này bằng Chrome, Edge hoặc Firefox để ký, hoặc bật Hỗ trợ Safari trong OVNP \u2192 Cài đặt.",
     blocked:
       "Trình duyệt đang chặn trang này kết nối tới OVNP trên máy tính của bạn. Hãy cho phép truy cập mạng cục bộ cho trang này trong phần cài đặt trang của trình duyệt, rồi thử lại.",
     network: "Mất kết nối tới OVNP. Hãy kiểm tra OVNP vẫn đang chạy rồi thử lại.",
@@ -323,7 +346,11 @@ const HELP = {
  * (`"en"`) or Vietnamese (`"vi"`). */
 export function helpText(error, lang = "en") {
   const table = HELP[lang] ?? HELP.en;
-  const code = error?.code === "not_found" && error.blocked ? "blocked" : error?.code;
+  let code = error?.code;
+  if (code === "not_found") {
+    if (error.blocked) code = "blocked";
+    else if (error.safari) code = "not_found_safari";
+  }
   return table[code] ?? table.other;
 }
 

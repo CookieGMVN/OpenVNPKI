@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { connect, OvnpError, localNetworkPermission, helpText } from "../ovnp.js";
+import { connect, OvnpError, localNetworkPermission, helpText, isSafari } from "../ovnp.js";
 
 const CERT = {
   id: "TOK1:01",
@@ -24,12 +24,12 @@ const json = (status, body) =>
   });
 
 /** A fake helper on `port`; `routes` maps "METHOD /path" to a handler. */
-function helper(port, routes = {}, { refuses = false } = {}) {
+function helper(port, routes = {}, { refuses = false, scheme = "http" } = {}) {
   const calls = [];
   const fetch = async (url, init = {}) => {
     calls.push({ url, init });
     const u = new URL(url);
-    if (u.hostname !== "127.0.0.1" || Number(u.port) !== port) {
+    if (u.protocol !== `${scheme}:` || u.hostname !== "127.0.0.1" || Number(u.port) !== port) {
       throw new TypeError("Failed to fetch");
     }
     if (refuses) {
@@ -540,4 +540,105 @@ test("helpText explains errors in English and Vietnamese", () => {
     assert.ok(en && vi && en !== vi, code);
   }
   assert.ok(helpText(new OvnpError("never_heard_of_it", 400, "x")).length > 0);
+});
+
+const SAFARI_UA =
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
+
+test("on an https page, connect tries https after http", async () => {
+  const h = helper(52081, {}, { scheme: "https" });
+  const ovnp = await connect({ fetch: h.fetch, navigator: {}, location: { protocol: "https:" } });
+  assert.equal(ovnp.base, "https://127.0.0.1:52081");
+  const urls = h.calls.map((c) => c.url);
+  assert.deepEqual(urls.slice(0, 10), Array.from({ length: 10 }, (_, i) => `http://127.0.0.1:${52080 + i}/v1/status`));
+  assert.deepEqual(urls.slice(10), ["https://127.0.0.1:52080/v1/status", "https://127.0.0.1:52081/v1/status"]);
+});
+
+test("on an http page, connect never tries https", async () => {
+  const h = helper(52081, {}, { scheme: "https" });
+  await assert.rejects(connect({ fetch: h.fetch, navigator: {}, location: { protocol: "http:" } }), (e) => {
+    assert.equal(e.code, "not_found");
+    return true;
+  });
+  assert.ok(h.calls.every((c) => c.url.startsWith("http://")));
+});
+
+test("when http answers, https is never tried", async () => {
+  const h = helper(52082);
+  const ovnp = await connect({ fetch: h.fetch, navigator: {}, location: { protocol: "https:" } });
+  assert.equal(ovnp.base, "http://127.0.0.1:52082");
+  assert.ok(h.calls.every((c) => c.url.startsWith("http://")));
+});
+
+test("the https pass has no long prompt limit", async () => {
+  const h = helper(1);
+  const navigator = { permissions: { query: async () => ({ state: "prompt" }) } };
+  const limits = [];
+  const real = AbortSignal.timeout;
+  AbortSignal.timeout = (ms) => (limits.push(ms), real.call(AbortSignal, ms));
+  try {
+    await assert.rejects(
+      connect({ fetch: h.fetch, navigator, location: { protocol: "https:" }, timeoutMs: 7, promptTimeoutMs: 99 }),
+    );
+  } finally {
+    AbortSignal.timeout = real;
+  }
+  assert.equal(limits[0], 99);
+  assert.equal(limits.filter((ms) => ms === 99).length, 1);
+  assert.equal(limits.slice(1, 20).every((ms) => ms === 7), true);
+});
+
+test("a refused site on https is told so", async () => {
+  const h = helper(52083, {}, { refuses: true, scheme: "https" });
+  await assert.rejects(connect({ fetch: h.fetch, navigator: {}, location: { protocol: "https:" } }), (e) => {
+    assert.equal(e.code, "origin_not_allowed");
+    return true;
+  });
+});
+
+test("not_found in Safari says to use another browser", async () => {
+  const h = helper(1);
+  const navigator = { userAgent: SAFARI_UA };
+  await assert.rejects(connect({ fetch: h.fetch, navigator }), (e) => {
+    assert.equal(e.code, "not_found");
+    assert.equal(e.safari, true);
+    assert.equal(
+      helpText(e, "en"),
+      "Safari can't reach OVNP. Open this page in Chrome, Edge or Firefox to sign, or turn on Safari support in OVNP \u2192 Settings.",
+    );
+    assert.equal(
+      helpText(e, "vi"),
+      "Safari kh\u00f4ng k\u1ebft n\u1ed1i \u0111\u01b0\u1ee3c t\u1edbi OVNP. H\u00e3y m\u1edf trang n\u00e0y b\u1eb1ng Chrome, Edge ho\u1eb7c Firefox \u0111\u1ec3 k\u00fd, ho\u1eb7c b\u1eadt H\u1ed7 tr\u1ee3 Safari trong OVNP \u2192 C\u00e0i \u0111\u1eb7t.",
+    );
+    return true;
+  });
+});
+
+test("not_found outside Safari is not marked safari, and blocked wins", async () => {
+  const h = helper(1);
+  await assert.rejects(connect({ fetch: h.fetch, navigator: {} }), (e) => e.safari === false);
+  const navigator = { userAgent: SAFARI_UA, permissions: { query: async () => ({ state: "denied" }) } };
+  await assert.rejects(connect({ fetch: h.fetch, navigator }), (e) => {
+    assert.equal(e.safari, true);
+    assert.equal(helpText(e, "en"), helpText({ code: "blocked" }, "en"));
+    return true;
+  });
+});
+
+test("isSafari tells Safari from Chrome, Edge and Firefox", () => {
+  const cases = [
+    [SAFARI_UA, true],
+    ["Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36", false],
+    ["Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0", false],
+    ["Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:133.0) Gecko/20100101 Firefox/133.0", false],
+    ["Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/131.0.6778.73 Mobile/15E148 Safari/604.1", false],
+    ["Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) FxiOS/133.0 Mobile/15E148 Safari/605.1.15", false],
+    ["Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 OPR/115.0.0.0", false],
+    ["Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36", false],
+  ];
+  for (const [userAgent, expected] of cases) {
+    assert.equal(isSafari({ userAgent }), expected, userAgent);
+  }
+  assert.equal(isSafari(undefined), false);
+  assert.equal(isSafari({}), false);
 });
