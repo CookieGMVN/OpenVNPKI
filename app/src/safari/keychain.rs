@@ -254,6 +254,10 @@ mod fake {
         pub calls: Mutex<Vec<String>>,
         /// When set, `trust` waits for a message (or the sender dropping) first.
         pub trust_gate: Mutex<Option<Receiver<()>>>,
+        /// When set, `remove_all` waits for a message (or the sender dropping) first.
+        pub remove_gate: Mutex<Option<Receiver<()>>>,
+        /// The `known_pems` of every `remove_all` call, in order.
+        pub removed_pems: Mutex<Vec<Vec<String>>>,
     }
 
     impl Default for FakeKeychain {
@@ -265,6 +269,8 @@ mod fake {
                 remove_result: Mutex::new(Ok(())),
                 calls: Mutex::new(Vec::new()),
                 trust_gate: Mutex::new(None),
+                remove_gate: Mutex::new(None),
+                removed_pems: Mutex::new(Vec::new()),
             }
         }
     }
@@ -292,7 +298,11 @@ mod fake {
             if let Some(rx) = gate {
                 let _ = rx.recv();
             }
-            Self::clone_err(&self.trust_result.lock().unwrap())
+            let r = Self::clone_err(&self.trust_result.lock().unwrap());
+            if r.is_ok() {
+                *self.trusted.lock().unwrap() = true;
+            }
+            r
         }
         fn is_trusted(&self, cert: &Path) -> bool {
             self.log(format!("is_trusted {}", cert.display()));
@@ -304,7 +314,17 @@ mod fake {
         }
         fn remove_all(&self, known_pems: &[String]) -> Result<(), KeychainError> {
             self.log(format!("remove_all {}", known_pems.len()));
-            Self::clone_err(&self.remove_result.lock().unwrap())
+            self.removed_pems.lock().unwrap().push(known_pems.to_vec());
+            let gate = self.remove_gate.lock().unwrap().take();
+            if let Some(rx) = gate {
+                let _ = rx.recv();
+            }
+            let r = Self::clone_err(&self.remove_result.lock().unwrap());
+            if r.is_ok() {
+                *self.trusted.lock().unwrap() = false;
+                *self.leftovers.lock().unwrap() = false;
+            }
+            r
         }
     }
 

@@ -1,7 +1,11 @@
 //! Safari support: the rules for what the Settings row shows and when an
-//! expiry notice is due. Pure functions, no I/O.
+//! expiry notice is due (pure functions here), the keychain, and the
+//! controller that turns it on and off.
 
+mod controller;
 pub mod keychain;
+
+pub use controller::{SafariOutcome, SafariSupport};
 
 use ovnp_gateway::https::CertInfo;
 use ovnp_store::HttpsNotice;
