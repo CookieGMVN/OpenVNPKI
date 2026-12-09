@@ -1367,6 +1367,34 @@ mod safari_row {
         }
     }
 
+    /// With Safari support never turned on, start-up and the daily check
+    /// don't run `security` at all; opening Settings does.
+    #[test]
+    fn safari_off_leaves_the_keychain_alone_until_settings() {
+        let _l = crate::test_locale("en");
+        let start = OffsetDateTime::now_utc();
+        let clock = Arc::new(TestClock(Mutex::new(start)));
+        let mut f = app_with(Options {
+            clock: Some(Arc::clone(&clock) as Arc<dyn ovnp_gateway::Clock>),
+            ..Options::default()
+        });
+        f.harness.run_steps(2);
+        assert!(f.harness.state().last_safari_check.is_some());
+        assert!(f.keychain.calls().is_empty(), "{:?}", f.keychain.calls());
+
+        // The next day's check.
+        *clock.0.lock().unwrap() = start + time::Duration::days(1);
+        f.harness.run_steps(2);
+        assert_eq!(
+            f.harness.state().last_safari_check,
+            Some(start + time::Duration::days(1))
+        );
+        assert!(f.keychain.calls().is_empty(), "{:?}", f.keychain.calls());
+
+        goto(&mut f, Page::Settings);
+        assert_eq!(f.keychain.calls(), vec!["has_leftovers None".to_string()]);
+    }
+
     #[test]
     fn safari_turn_on_from_settings() {
         let _l = crate::test_locale("en");

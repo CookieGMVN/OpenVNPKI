@@ -3,7 +3,8 @@
 //! Every keychain change can show the macOS password dialog, which blocks, so
 //! it runs on a helper thread and reports back through a channel with a
 //! repaint, like `dialogs.rs`. Only one job runs at a time; clicks meanwhile
-//! do nothing. `refresh` is the only place that sets the TLS switch.
+//! do nothing. `refresh` and `recheck` are the only places that set the TLS
+//! switch.
 
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -59,8 +60,24 @@ impl SafariSupport {
 
     /// Works the state out from the files and the keychain, and serves HTTPS
     /// only when it is on (or expiring). Asks the keychain a few questions;
-    /// none of them prompts.
+    /// none of them prompts. For opening Settings and the end of a change.
     pub fn refresh(&mut self, now: OffsetDateTime) {
+        self.read(now, true);
+    }
+
+    /// Like [`refresh`](Self::refresh), but with no certificate files it
+    /// asks the keychain nothing and keeps the leftovers Settings last found.
+    /// For start-up and the daily check, so nobody who never turned Safari
+    /// support on runs `security` in the background.
+    pub fn recheck(&mut self, now: OffsetDateTime) {
+        self.read(now, false);
+    }
+
+    fn read(&mut self, now: OffsetDateTime, ask_leftovers: bool) {
+        if !self.busy() {
+            // Left behind by a quit while the password dialog was up.
+            let _ = https::delete_pending(&self.dir);
+        }
         let mut info = None;
         let mut config = None;
         let files = match https::load(&self.dir) {
@@ -75,9 +92,12 @@ impl SafariSupport {
         };
         let readable = info.is_some() && config.is_some();
         let trusted = readable && self.keychain.is_trusted(&self.dir.join(CERT_FILE));
-        let leftovers = self
-            .keychain
-            .has_leftovers(info.as_ref().map(|i| i.sha1_hex.as_str()));
+        let leftovers = if files || ask_leftovers {
+            self.keychain
+                .has_leftovers(info.as_ref().map(|i| i.sha1_hex.as_str()))
+        } else {
+            matches!(self.state, SafariState::Off { leftovers: true })
+        };
         self.state = if files && info.is_none() {
             SafariState::NotTrusted
         } else {
@@ -461,6 +481,73 @@ mod tests {
         assert_eq!(r.s.state(), &SafariState::NotTrusted);
         assert!(!r.serving());
         assert!(r.s.cert_info().is_none());
+    }
+
+    #[test]
+    fn recheck_without_files_asks_the_keychain_nothing() {
+        let mut r = rig();
+        *r.kc.leftovers.lock().unwrap() = true;
+        r.s.recheck(now());
+        assert!(r.kc.calls().is_empty(), "{:?}", r.kc.calls());
+        assert_eq!(r.s.state(), &SafariState::Off { leftovers: false });
+
+        // Opening Settings asks; a recheck after that keeps what it found.
+        r.s.refresh(now());
+        assert_eq!(r.s.state(), &SafariState::Off { leftovers: true });
+        let asked = r.kc.calls().len();
+        r.s.recheck(now());
+        assert_eq!(r.kc.calls().len(), asked);
+        assert_eq!(r.s.state(), &SafariState::Off { leftovers: true });
+    }
+
+    #[test]
+    fn recheck_with_files_reads_the_trust() {
+        let mut r = rig();
+        let c = https::generate(now()).unwrap();
+        https::save_pending(r.dir.path(), &c).unwrap();
+        https::promote_pending(r.dir.path()).unwrap();
+        r.s.recheck(now());
+        assert!(matches!(r.s.state(), SafariState::On { .. }));
+        assert!(r.serving());
+        assert!(r.kc.calls().iter().any(|c| c.starts_with("is_trusted ")));
+
+        *r.kc.trusted.lock().unwrap() = false;
+        r.s.recheck(now());
+        assert_eq!(r.s.state(), &SafariState::NotTrusted);
+        assert!(!r.serving());
+    }
+
+    #[test]
+    fn refresh_sweeps_stale_pending_files() {
+        // As after quitting while the password dialog was up.
+        for full in [true, false] {
+            let mut r = rig();
+            let c = https::generate(now()).unwrap();
+            https::save_pending(r.dir.path(), &c).unwrap();
+            assert_eq!(r.files().len(), 2);
+            if full {
+                r.s.refresh(now());
+            } else {
+                r.s.recheck(now());
+            }
+            assert!(r.files().is_empty(), "{:?}", r.files());
+            assert_eq!(r.s.state(), &SafariState::Off { leftovers: false });
+        }
+    }
+
+    #[test]
+    fn refresh_while_busy_keeps_the_pending_files() {
+        let mut r = rig();
+        r.s.refresh(now());
+        let (tx, rx) = channel();
+        *r.kc.trust_gate.lock().unwrap() = Some(rx);
+        r.s.turn_on();
+        r.s.refresh(now());
+        r.s.recheck(now());
+        assert!(r.dir.path().join(PENDING_CERT_FILE).exists());
+        tx.send(()).unwrap();
+        assert_eq!(r.s.wait(now()), Some(SafariOutcome::TurnedOn));
+        assert_eq!(r.files(), current_pair());
     }
 
     #[test]

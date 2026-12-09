@@ -445,14 +445,15 @@ impl OvnpApp {
     /// Re-reads Safari support (which stops HTTPS once the certificate has
     /// expired) and sends the 30- or 7-day renewal notice when one is due.
     /// What was sent is saved, so a restart does not repeat it. OVNP never
-    /// renews by itself: that needs the user's password.
+    /// renews by itself: that needs the user's password. With Safari support
+    /// off this asks the keychain nothing.
     pub fn check_safari_expiry(&mut self, now: OffsetDateTime) {
         self.last_safari_check = Some(now);
         let Some(s) = self.safari.as_mut() else {
             return;
         };
         if !s.busy() {
-            s.refresh(now);
+            s.recheck(now);
         }
         let Some(not_after) = s.cert_info().map(|c| c.not_after) else {
             return;
