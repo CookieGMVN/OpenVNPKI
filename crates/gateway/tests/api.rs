@@ -18,7 +18,8 @@ use ovnp_core::{
 };
 use ovnp_gateway::{
     ApprovalDecision, ApprovalRequest, GatewayEvent, GatewayState, ServeLimits, SessionPolicy,
-    SystemClock, TokenBackend, router, serve, serve_with_limits, serve_with_shutdown,
+    SystemClock, TlsSwitch, TokenBackend, https, router, serve, serve_with_limits,
+    serve_with_shutdown, serve_with_tls,
 };
 use ovnp_store::{RememberPin, RequestLog, SiteKind, Sites};
 use serde_json::{Value, json};
@@ -1659,6 +1660,249 @@ async fn idle_keep_alive_connection_is_closed() {
         .expect("an idle keep-alive connection must not hold its slot forever")
         .unwrap();
     assert!(String::from_utf8_lossy(&buf).starts_with("HTTP/1.1 200"));
+}
+
+/// A listener started with [`serve_with_tls`] and HTTPS switched on, plus a
+/// client that trusts only its certificate.
+struct TlsServer {
+    addr: std::net::SocketAddr,
+    stop: oneshot::Sender<()>,
+    task: tokio::task::JoinHandle<()>,
+    switch: TlsSwitch,
+    client: tokio_rustls::TlsConnector,
+}
+
+async fn serve_tls(h: &Harness, limits: ServeLimits) -> TlsServer {
+    let cert = https::generate(time::OffsetDateTime::now_utc()).unwrap();
+    let switch: TlsSwitch = Arc::new(RwLock::new(Some(https::server_config(&cert).unwrap())));
+    let (stop, stop_rx) = oneshot::channel();
+    let (addr, task) = serve_with_tls(h.state.clone(), 0, stop_rx, limits, switch.clone())
+        .await
+        .unwrap();
+    TlsServer {
+        addr,
+        stop,
+        task,
+        switch,
+        client: tls_client(&cert),
+    }
+}
+
+fn tls_client(cert: &https::LocalCert) -> tokio_rustls::TlsConnector {
+    use rustls::pki_types::CertificateDer;
+    use rustls::pki_types::pem::PemObject;
+    let mut roots = rustls::RootCertStore::empty();
+    for der in CertificateDer::pem_slice_iter(cert.cert_pem.as_bytes()) {
+        roots.add(der.unwrap()).unwrap();
+    }
+    #[allow(deprecated)]
+    let provider = rustls::crypto::ring::default_provider();
+    let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    tokio_rustls::TlsConnector::from(Arc::new(cfg))
+}
+
+/// Sends one raw HTTP/1.1 request over TLS and reads the whole response.
+/// A failed handshake is an `Err`.
+async fn tls_http(
+    client: &tokio_rustls::TlsConnector,
+    addr: std::net::SocketAddr,
+    req: String,
+) -> std::io::Result<String> {
+    use rustls::pki_types::ServerName;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let tcp = tokio::net::TcpStream::connect(addr).await?;
+    let name = ServerName::IpAddress(std::net::IpAddr::from(std::net::Ipv4Addr::LOCALHOST).into());
+    let mut s = timeout(HANG, client.connect(name, tcp))
+        .await
+        .expect("handshake timed out")?;
+    s.write_all(req.as_bytes()).await?;
+    let mut buf = Vec::new();
+    match timeout(HANG, s.read_to_end(&mut buf))
+        .await
+        .expect("response timed out")
+    {
+        Ok(_) => {}
+        // A server that closes without close_notify still sent its response.
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof && !buf.is_empty() => {}
+        Err(e) => return Err(e),
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+fn raw_status_get(host: &str, origin: Option<&str>) -> String {
+    let origin = origin
+        .map(|o| format!("Origin: {o}\r\n"))
+        .unwrap_or_default();
+    format!("GET /v1/status HTTP/1.1\r\nHost: {host}\r\n{origin}Connection: close\r\n\r\n")
+}
+
+fn raw_sign_post(host: &str, origin: &str) -> String {
+    let body = sign_body(&[7; 32]).to_string();
+    format!(
+        "POST /v1/sign HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+/// The status line and the body of a raw response, without the headers that
+/// change between calls (such as `date`).
+fn status_and_body(text: &str) -> (&str, &str) {
+    let status = text.lines().next().unwrap_or_default();
+    let body = text
+        .split_once("\r\n\r\n")
+        .map(|(_, b)| b)
+        .unwrap_or_default();
+    (status, body)
+}
+
+#[tokio::test]
+async fn one_port_serves_tls_and_http() {
+    let h = harness(FakeBackend::new());
+    let s = serve_tls(&h, ServeLimits::default()).await;
+    let host = format!("127.0.0.1:{}", s.addr.port());
+    let req = raw_status_get(&host, Some(ALLOWED));
+
+    let text = tls_http(&s.client, s.addr, req.clone()).await.unwrap();
+    assert!(text.starts_with("HTTP/1.1 200 OK"), "{text}");
+    assert!(
+        text.contains(&format!("access-control-allow-origin: {ALLOWED}\r\n")),
+        "{text}"
+    );
+    assert!(text.contains("\"certificates\":1"), "{text}");
+
+    let text = raw_http(s.addr, req).await;
+    assert!(text.starts_with("HTTP/1.1 200 OK"), "{text}");
+    assert!(
+        text.contains(&format!("access-control-allow-origin: {ALLOWED}\r\n")),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn host_and_origin_checks_apply_over_tls() {
+    let h = harness(FakeBackend::new());
+    let evil = "https://evil.example";
+    h.state
+        .sites
+        .write()
+        .unwrap()
+        .block(evil, None, time::OffsetDateTime::UNIX_EPOCH);
+    let s = serve_tls(&h, ServeLimits::default()).await;
+    let port = s.addr.port();
+
+    // A foreign Host is refused the same way over both.
+    let req = raw_status_get(&format!("evil.example:{port}"), Some(ALLOWED));
+    let over_tls = tls_http(&s.client, s.addr, req.clone()).await.unwrap();
+    let over_http = raw_http(s.addr, req).await;
+    assert!(over_http.starts_with("HTTP/1.1 403"), "{over_http}");
+    assert!(over_http.contains("origin_not_allowed"), "{over_http}");
+    assert_eq!(status_and_body(&over_tls), status_and_body(&over_http));
+    assert!(
+        !over_tls.contains("access-control-allow-origin"),
+        "{over_tls}"
+    );
+
+    // So is the loopback host on another port.
+    let req = raw_status_get("127.0.0.1:52080", Some(ALLOWED));
+    let over_tls = tls_http(&s.client, s.addr, req.clone()).await.unwrap();
+    let over_http = raw_http(s.addr, req).await;
+    assert!(over_http.starts_with("HTTP/1.1 403"), "{over_http}");
+    assert_eq!(status_and_body(&over_tls), status_and_body(&over_http));
+
+    // A sign request from a blocked origin gets the same refusal, no dialog.
+    let req = raw_sign_post(&format!("127.0.0.1:{port}"), evil);
+    let over_tls = tls_http(&s.client, s.addr, req.clone()).await.unwrap();
+    let over_http = raw_http(s.addr, req).await;
+    assert!(over_http.starts_with("HTTP/1.1 403"), "{over_http}");
+    assert!(over_http.contains("origin_not_allowed"), "{over_http}");
+    assert_eq!(status_and_body(&over_tls), status_and_body(&over_http));
+    assert!(
+        !over_tls.contains("access-control-allow-origin"),
+        "{over_tls}"
+    );
+    assert_eq!(h.backend.signs.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn switching_tls_off_fails_handshakes_and_keeps_http() {
+    let h = harness(FakeBackend::new());
+    let s = serve_tls(&h, ServeLimits::default()).await;
+    let req = raw_status_get(&format!("127.0.0.1:{}", s.addr.port()), Some(ALLOWED));
+    let text = tls_http(&s.client, s.addr, req.clone()).await.unwrap();
+    assert!(text.starts_with("HTTP/1.1 200"), "{text}");
+
+    *s.switch.write().unwrap() = None;
+    assert!(tls_http(&s.client, s.addr, req.clone()).await.is_err());
+    let text = raw_http(s.addr, req.clone()).await;
+    assert!(text.starts_with("HTTP/1.1 200"), "{text}");
+
+    // And back on, without a restart.
+    let cert = https::generate(time::OffsetDateTime::now_utc()).unwrap();
+    *s.switch.write().unwrap() = Some(https::server_config(&cert).unwrap());
+    let text = tls_http(&tls_client(&cert), s.addr, req).await.unwrap();
+    assert!(text.starts_with("HTTP/1.1 200"), "{text}");
+}
+
+#[tokio::test]
+async fn silent_connection_still_times_out_with_tls_on() {
+    use tokio::io::AsyncReadExt;
+    let h = harness(FakeBackend::new());
+    let limits = ServeLimits {
+        header_read_timeout: Duration::from_millis(300),
+        ..ServeLimits::default()
+    };
+    let s = serve_tls(&h, limits).await;
+    let mut c = tokio::net::TcpStream::connect(s.addr).await.unwrap();
+    let mut buf = [0u8; 16];
+    let n = timeout(Duration::from_secs(2), c.read(&mut buf))
+        .await
+        .expect("a silent connection must be dropped")
+        .unwrap();
+    assert_eq!(n, 0);
+}
+
+#[tokio::test]
+async fn tls_handshake_that_stalls_is_dropped() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let h = harness(FakeBackend::new());
+    let limits = ServeLimits {
+        header_read_timeout: Duration::from_millis(300),
+        max_connections: 1,
+        ..ServeLimits::default()
+    };
+    let s = serve_tls(&h, limits).await;
+    let mut c = tokio::net::TcpStream::connect(s.addr).await.unwrap();
+    c.write_all(&[0x16]).await.unwrap();
+    let mut buf = [0u8; 16];
+    let read = timeout(Duration::from_secs(2), c.read(&mut buf))
+        .await
+        .expect("a stalled handshake must be dropped");
+    assert!(matches!(read, Ok(0) | Err(_)), "{read:?}");
+    // Its slot came back.
+    let get = raw_status_get(&format!("127.0.0.1:{}", s.addr.port()), None);
+    let text = raw_http(s.addr, get).await;
+    assert!(text.starts_with("HTTP/1.1 200"), "{text}");
+}
+
+#[tokio::test]
+async fn shutdown_does_not_wait_for_a_stalled_tls_handshake() {
+    use tokio::io::AsyncWriteExt;
+    let h = harness(FakeBackend::new());
+    let s = serve_tls(&h, ServeLimits::default()).await;
+    let mut c = tokio::net::TcpStream::connect(s.addr).await.unwrap();
+    c.write_all(&[0x16]).await.unwrap();
+    // Let the server accept it before stopping.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    s.stop.send(()).unwrap();
+    timeout(Duration::from_secs(2), s.task)
+        .await
+        .expect("shutdown waited for a half-open handshake")
+        .unwrap();
 }
 
 #[tokio::test]

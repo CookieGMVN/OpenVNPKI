@@ -2,14 +2,14 @@
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 use axum::Router;
 use ovnp_core::{Action, LogEntry, Outcome};
 use ovnp_store::{RememberPin, RequestLog, Sites};
 use time::OffsetDateTime;
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
@@ -193,6 +193,11 @@ impl Default for ServeLimits {
 /// the loop does not spin.
 const ACCEPT_ERROR_PAUSE: Duration = Duration::from_millis(50);
 
+/// The TLS config HTTPS is served with, or `None` to serve plain HTTP only.
+/// It is read once for each new connection, so changing it takes effect
+/// without a restart.
+pub type TlsSwitch = Arc<RwLock<Option<Arc<rustls::ServerConfig>>>>;
+
 /// Binds `127.0.0.1` on the first free port in `first_port..first_port + 10`
 /// and serves the API there until the returned task is aborted.
 pub async fn serve(
@@ -204,6 +209,7 @@ pub async fn serve(
         first_port,
         std::future::pending(),
         ServeLimits::default(),
+        TlsSwitch::default(),
     )
     .await
 }
@@ -228,6 +234,20 @@ pub async fn serve_with_limits(
     shutdown: oneshot::Receiver<()>,
     limits: ServeLimits,
 ) -> std::io::Result<(SocketAddr, JoinHandle<()>)> {
+    serve_with_tls(state, first_port, shutdown, limits, TlsSwitch::default()).await
+}
+
+/// [`serve_with_limits`] that also serves HTTPS on the same port while `tls`
+/// holds a config. A connection whose first byte starts a TLS handshake gets
+/// TLS; anything else is plain HTTP, as before. The wait for that first byte
+/// and the handshake together must finish within `header_read_timeout`.
+pub async fn serve_with_tls(
+    state: GatewayState,
+    first_port: u16,
+    shutdown: oneshot::Receiver<()>,
+    limits: ServeLimits,
+    tls: TlsSwitch,
+) -> std::io::Result<(SocketAddr, JoinHandle<()>)> {
     serve_until(
         state,
         first_port,
@@ -235,6 +255,7 @@ pub async fn serve_with_limits(
             let _ = shutdown.await;
         },
         limits,
+        tls,
     )
     .await
 }
@@ -244,6 +265,7 @@ async fn serve_until(
     first_port: u16,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
     limits: ServeLimits,
+    tls: TlsSwitch,
 ) -> std::io::Result<(SocketAddr, JoinHandle<()>)> {
     let mut last_err = None;
     for offset in 0..PORT_ATTEMPTS {
@@ -254,12 +276,13 @@ async fn serve_until(
             Ok(listener) => {
                 let addr = listener.local_addr()?;
                 let (stop_tx, stopping) = watch::channel(false);
-                let app = build(state, Some(addr.port()), stopping, limits);
+                let app = build(state, Some(addr.port()), stopping.clone(), limits);
                 let signal = async move {
                     shutdown.await;
                     let _ = stop_tx.send(true);
                 };
-                let handle = tokio::spawn(accept_loop(listener, app, signal, limits));
+                let handle =
+                    tokio::spawn(accept_loop(listener, app, signal, limits, tls, stopping));
                 return Ok((addr, handle));
             }
             Err(e) => last_err = Some(e),
@@ -268,19 +291,71 @@ async fn serve_until(
     Err(last_err.unwrap_or_else(|| std::io::Error::other("no port available")))
 }
 
+/// One HTTP/1.1 connection over `io`, with the header read timeout.
+fn http1_connection<I>(
+    io: I,
+    app: Router,
+    limits: ServeLimits,
+) -> hyper::server::conn::http1::Connection<
+    hyper_util::rt::TokioIo<I>,
+    hyper_util::service::TowerToHyperService<Router>,
+>
+where
+    I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    use hyper_util::rt::{TokioIo, TokioTimer};
+    hyper::server::conn::http1::Builder::new()
+        .timer(TokioTimer::new())
+        .header_read_timeout(limits.header_read_timeout)
+        .serve_connection(
+            TokioIo::new(io),
+            hyper_util::service::TowerToHyperService::new(app),
+        )
+}
+
+/// What a connection turned out to be once its first byte arrived.
+enum Opened {
+    Plain(TcpStream),
+    Tls(Box<tokio_rustls::server::TlsStream<TcpStream>>),
+}
+
+/// Waits for the first byte without reading it. `0x16` starts a TLS
+/// handshake, which is then completed; anything else stays plain HTTP.
+async fn open(stream: TcpStream, cfg: Arc<rustls::ServerConfig>) -> Option<Opened> {
+    let mut first = [0u8; 1];
+    match stream.peek(&mut first).await {
+        Ok(1) if first[0] == 0x16 => tokio_rustls::TlsAcceptor::from(cfg)
+            .accept(stream)
+            .await
+            .ok()
+            .map(|s| Opened::Tls(Box::new(s))),
+        Ok(1) => Some(Opened::Plain(stream)),
+        // Closed before sending anything, or failed.
+        _ => None,
+    }
+}
+
+/// Resolves once `stopping` turns true; never if its sender is gone first.
+async fn until_stopping(mut stopping: watch::Receiver<bool>) {
+    if stopping.wait_for(|s| *s).await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
 /// Serves connections until `signal` fires: at most `max_connections` at
-/// once, each with a header read timeout. On shutdown the listener closes at
-/// once and the task ends when the last connection has finished.
+/// once, each with a header read timeout. While `tls` holds a config, each
+/// connection is first peeked at to tell HTTPS from HTTP (see [`open`]).
+/// On shutdown the listener closes at once and the task ends when the last
+/// connection has finished.
 async fn accept_loop(
     listener: TcpListener,
     app: Router,
     signal: impl std::future::Future<Output = ()> + Send + 'static,
     limits: ServeLimits,
+    tls: TlsSwitch,
+    stopping: watch::Receiver<bool>,
 ) {
-    use hyper::server::conn::http1;
-    use hyper_util::rt::{TokioIo, TokioTimer};
     use hyper_util::server::graceful::GracefulShutdown;
-    use hyper_util::service::TowerToHyperService;
 
     let graceful = GracefulShutdown::new();
     let slots = Arc::new(Semaphore::new(limits.max_connections.max(1)));
@@ -305,13 +380,32 @@ async fn accept_loop(
                 }
             },
         };
-        let conn = http1::Builder::new()
-            .timer(TokioTimer::new())
-            .header_read_timeout(limits.header_read_timeout)
-            .serve_connection(TokioIo::new(stream), TowerToHyperService::new(app.clone()));
-        let conn = graceful.watch(conn);
+        let cfg = tls.read().unwrap_or_else(PoisonError::into_inner).clone();
+        let Some(cfg) = cfg else {
+            let conn = graceful.watch(http1_connection(stream, app.clone(), limits));
+            tokio::spawn(async move {
+                let _ = conn.await;
+                drop(slot);
+            });
+            continue;
+        };
+        // Taken before spawning, so shutdown waits for this task and still
+        // reaches a connection whose handshake ends just after it.
+        let watcher = graceful.watcher();
+        let app = app.clone();
+        let stopping = stopping.clone();
         tokio::spawn(async move {
-            let _ = conn.await;
+            let opened = tokio::select! {
+                () = until_stopping(stopping) => None,
+                r = tokio::time::timeout(limits.header_read_timeout, open(stream, cfg)) => {
+                    r.ok().flatten()
+                }
+            };
+            let _ = match opened {
+                Some(Opened::Plain(s)) => watcher.watch(http1_connection(s, app, limits)).await,
+                Some(Opened::Tls(s)) => watcher.watch(http1_connection(s, app, limits)).await,
+                None => Ok(()),
+            };
             drop(slot);
         });
     }
