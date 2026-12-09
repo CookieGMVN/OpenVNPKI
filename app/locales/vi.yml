@@ -153,6 +153,21 @@ settings:
   tsa_invalid: "Không phải địa chỉ http(s)"
   port_invalid: "Chọn cổng từ 1024 đến 65535."
   port_restart: "Có hiệu lực sau khi cổng kết nối khởi động lại."
+  safari: "Hỗ trợ Safari"
+  safari_help: "Cho phép các trang web mở trong Safari kết nối tới OVNP qua một kết nối bảo mật trên máy."
+  safari_password: "macOS sẽ hỏi mật khẩu hoặc Touch ID khi bạn bật, gia hạn hoặc tắt tính năng này."
+  safari_others: "Các trình duyệt khác không cần bước này."
+  safari_reminder: "Không khuyến khích dùng Safari, và Safari không tương thích với các trang web của cơ quan nhà nước Việt Nam. Bạn nên dùng Chrome hoặc trình duyệt khác để có trải nghiệm tốt nhất."
+  safari_turn_on: "Bật…"
+  safari_turn_off: "Tắt"
+  safari_renew: "Gia hạn…"
+  safari_turn_on_again: "Bật lại…"
+  safari_remove_leftovers: "Xóa khỏi Keychain…"
+  safari_on: "Đang bật. Chứng chỉ có hiệu lực đến %{date}."
+  safari_expiring: "Chứng chỉ hết hạn vào %{date}."
+  safari_not_trusted: "macOS không còn tin cậy chứng chỉ của OVNP, hoặc chứng chỉ đã hết hạn. Safari không kết nối được."
+  safari_leftovers: "Đã tắt. Chứng chỉ cũ của OVNP vẫn còn trong Keychain."
+  safari_waiting: "Đang chờ macOS…"
 
 sign:
   title: "Yêu cầu ký số"
@@ -264,6 +279,7 @@ toast:
   login_failed: "Không đổi được chế độ mở khi đăng nhập."
   gateway_failed: "Cổng kết nối không khởi động được trên cổng %{port}."
   silent_signed: "Đã ký %{document} cho %{origin} mà không hỏi. Không hiện được thông báo hệ thống."
+  safari_failed: "Không thay đổi được hỗ trợ Safari: %{error}"
 
 tray:
   menu_label: "Menu OpenVNPKI"
@@ -282,3 +298,5 @@ notify:
   expires_body: "%{name}. Liên hệ nhà cung cấp để gia hạn trước %{date}."
   silent_title: "Đã ký mà không hỏi"
   silent_body: "%{origin} đã nhận chữ ký cho %{document} bằng PIN bạn đã ghi nhớ."
+  safari_renew_title: "Cần gia hạn hỗ trợ Safari"
+  safari_renew_body: "Mở Cài đặt để gia hạn."

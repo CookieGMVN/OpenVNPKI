@@ -14,9 +14,11 @@ use egui::{
     ThemePreference, ViewportCommand,
 };
 use ovnp_core::{LogEntry, Outcome, TokenInfo};
-use ovnp_gateway::{ApprovalDecision, GatewayEvent, SessionPolicy};
+use ovnp_gateway::{ApprovalDecision, Clock, GatewayEvent, SessionPolicy};
 use ovnp_pkcs11::TokenHandle;
-use ovnp_store::{Language, RememberPin, RequestLog, Settings, SiteKind, Sites, Store, ThemePref};
+use ovnp_store::{
+    HttpsNotice, Language, RememberPin, RequestLog, Settings, SiteKind, Sites, Store, ThemePref,
+};
 use rust_i18n::t;
 use time::{OffsetDateTime, UtcOffset};
 use tokio::sync::mpsc;
@@ -24,12 +26,13 @@ use tokio::sync::mpsc;
 use crate::approval::{self, Gone, INPUT_GUARD, Prompt, Prompts, display_origin};
 use crate::dialogs::{DialogResult, Dialogs, SaveKind};
 use crate::nav::{NavAction, NavCounts};
-use crate::notify::{self, Notifier};
+use crate::notify::{self, Notice, Notifier};
 use crate::pages::change_pin::{ChangePin, ChangePinResult, PinChanger};
 use crate::pages::requests::RequestsAction;
-use crate::pages::settings::SettingsAction;
+use crate::pages::settings::{SafariRow, SettingsAction};
 use crate::pages::sites::{AddSite, AddSiteResult, SitesAction};
 use crate::pages::{change_pin, requests, settings, sites, tokens};
+use crate::safari::{self, SafariOutcome, SafariSupport};
 use crate::theme::Palette;
 use crate::tray::{Tray, TrayAction, TrayView};
 use crate::wiring::{self, Gateway, GatewayStatus, LockWatch, ModuleSink, Runtime};
@@ -56,6 +59,10 @@ const TOAST_TIME: Duration = Duration::from_secs(6);
 const SITES_SAVE_INTERVAL: Duration = Duration::from_secs(1);
 /// The exported request log's file name.
 const CSV_FILE_NAME: &str = "ovnp-requests.csv";
+/// How often the Safari support expiry check runs.
+const SAFARI_CHECK_EVERY: time::Duration = time::Duration::DAY;
+/// The longest the app sleeps while hidden, so the expiry check still runs.
+const SAFARI_WAKE: Duration = Duration::from_secs(60 * 60);
 
 /// The UI language for a setting and the system locale: `"vi"` or `"en"`.
 pub fn ui_language(setting: Language, system_locale: Option<&str>) -> &'static str {
@@ -134,6 +141,15 @@ pub struct OvnpApp {
     log: Option<Arc<Mutex<RequestLog>>>,
     set_modules: ModuleSink,
     notifier: Notifier,
+    notice: Notice,
+    /// The wall clock (a test clock in tests).
+    clock: Arc<dyn Clock>,
+    /// Safari support, where the Settings row is offered (macOS).
+    safari: Option<SafariSupport>,
+    /// When the Safari support expiry check last ran (wall clock).
+    last_safari_check: Option<OffsetDateTime>,
+    /// The page drawn last, to re-read Safari support when Settings opens.
+    shown_page: Option<Page>,
     launch_agents: Option<PathBuf>,
     _lock_watch: LockWatch,
     tray: Option<Tray>,
@@ -194,7 +210,12 @@ impl OvnpApp {
             let tokens = rt.tokens.clone();
             Arc::new(move |serial, old, new| tokens.change_pin(serial, old, new))
         };
-        let app = OvnpApp {
+        // The gateway is set up by now, so a certificate that is on is
+        // served as soon as the start-up check reads it.
+        let safari = rt
+            .keychain
+            .map(|kc| SafariSupport::new(store.dir().to_path_buf(), kc, rt.tls, ctx.clone()));
+        let mut app = OvnpApp {
             page: Page::Tokens,
             store,
             tokens: rt.tokens,
@@ -213,6 +234,11 @@ impl OvnpApp {
             log: rt.log,
             set_modules: rt.set_modules,
             notifier: rt.notifier,
+            notice: rt.notice,
+            clock: rt.clock,
+            safari,
+            last_safari_check: None,
+            shown_page: None,
             launch_agents: rt.launch_agents,
             _lock_watch: rt._lock_watch,
             tray,
@@ -234,6 +260,8 @@ impl OvnpApp {
             shot: crate::debug_shot::Shot::from_env(),
         };
         app.apply_settings();
+        let now = app.clock.now();
+        app.check_safari_expiry(now);
         #[cfg(debug_assertions)]
         let app = {
             let mut app = app;
@@ -266,6 +294,8 @@ impl OvnpApp {
         // Read before any raise below takes effect.
         let focused = window_focused(ctx);
         self.poll_change_pin(ctx);
+        self.poll_safari();
+        self.safari_daily(ctx);
         if self.drain_events() {
             self.raise(ctx);
         }
@@ -384,6 +414,10 @@ impl OvnpApp {
             }))
             .show(ui, |ui| nav::show(ui, &mut self.page, counts))
             .inner;
+        if self.page == Page::Settings && self.shown_page != Some(Page::Settings) {
+            self.refresh_safari();
+        }
+        self.shown_page = Some(self.page);
         if nav_action == Some(NavAction::ToggleTheme) {
             let theme = if dark {
                 ThemePref::Light
@@ -475,6 +509,14 @@ impl OvnpApp {
                     // saved port when resumed.
                     let port_restart = self.started_port != Some(current.port);
                     let picking = self.dialogs.is_open();
+                    let safari = self.safari.as_ref().map(|s| SafariRow {
+                        state: s.state(),
+                        busy: s.busy(),
+                        until: s
+                            .cert_info()
+                            .map(|c| tokens::date(c.not_after, local_offset()))
+                            .unwrap_or_default(),
+                    });
                     let action = settings::show(
                         ui,
                         &mut self.settings_page,
@@ -482,6 +524,7 @@ impl OvnpApp {
                         &drivers,
                         port_restart,
                         picking,
+                        safari,
                     );
                     match action {
                         Some(SettingsAction::Save(new)) => self.save_settings(new),
@@ -489,6 +532,21 @@ impl OvnpApp {
                             .dialogs
                             .pick_library(t!("settings.library_filter").into_owned()),
                         Some(SettingsAction::RemoveLibrary(path)) => self.remove_library(&path),
+                        Some(SettingsAction::SafariTurnOn) => {
+                            if let Some(s) = self.safari.as_mut() {
+                                s.turn_on();
+                            }
+                        }
+                        Some(SettingsAction::SafariTurnOff) => {
+                            if let Some(s) = self.safari.as_mut() {
+                                s.turn_off();
+                            }
+                        }
+                        Some(SettingsAction::SafariRemoveLeftovers) => {
+                            if let Some(s) = self.safari.as_mut() {
+                                s.remove_leftovers();
+                            }
+                        }
                         None => {}
                     }
                 }

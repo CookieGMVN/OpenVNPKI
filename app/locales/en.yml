@@ -153,6 +153,21 @@ settings:
   library_filter: "PKCS#11 library"
   port_invalid: "Use a port from 1024 to 65535."
   port_restart: "Applies after the gateway restarts."
+  safari: "Safari support"
+  safari_help: "Lets websites in Safari reach OVNP over a local secure connection."
+  safari_password: "macOS asks for your password or Touch ID when you turn this on, renew it or turn it off."
+  safari_others: "Other browsers don't need this."
+  safari_reminder: "Safari support is not recommended and not compatible with Vietnamese government websites. Consider using Chrome or another browser for the best experience."
+  safari_turn_on: "Turn on…"
+  safari_turn_off: "Turn off"
+  safari_renew: "Renew…"
+  safari_turn_on_again: "Turn on again…"
+  safari_remove_leftovers: "Remove from keychain…"
+  safari_on: "On. Certificate valid until %{date}."
+  safari_expiring: "The certificate expires on %{date}."
+  safari_not_trusted: "macOS no longer trusts OVNP's certificate, or it has expired. Safari can't connect."
+  safari_leftovers: "Off. OVNP's old certificate is still in your keychain."
+  safari_waiting: "Waiting for macOS…"
 
 sign:
   title: "Signature request"
@@ -264,6 +279,7 @@ toast:
   login_failed: "Could not change starting at login."
   gateway_failed: "The gateway could not start on port %{port}."
   silent_signed: "Signed %{document} for %{origin} without asking. The system notification could not be shown."
+  safari_failed: "Safari support could not be changed: %{error}"
 
 tray:
   menu_label: "OpenVNPKI tray menu"
@@ -282,3 +298,5 @@ notify:
   expires_body: "%{name}. Contact your CA to renew before %{date}."
   silent_title: "Signed without asking"
   silent_body: "%{origin} got a signature for %{document} with your remembered PIN."
+  safari_renew_title: "Safari support needs renewing"
+  safari_renew_body: "Open Settings to renew."

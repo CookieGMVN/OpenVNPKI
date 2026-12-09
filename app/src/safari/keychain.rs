@@ -28,6 +28,8 @@ pub trait Keychain: Send + Sync {
     fn remove_all(&self, known_pems: &[String]) -> Result<(), KeychainError>;
 }
 
+// Only `SecurityCli` (macOS) uses it outside tests.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn trust_args(cert: &Path, keychain: &Path) -> Vec<OsString> {
     let mut v: Vec<OsString> = [
         "add-trusted-cert",
@@ -49,6 +51,8 @@ pub fn trust_args(cert: &Path, keychain: &Path) -> Vec<OsString> {
     v
 }
 
+// Only `SecurityCli` (macOS) uses it outside tests.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn classify(status: Option<i32>, stderr: &str) -> Result<(), KeychainError> {
     match status {
         Some(0) => Ok(()),
@@ -59,6 +63,8 @@ pub fn classify(status: Option<i32>, stderr: &str) -> Result<(), KeychainError> 
 }
 
 /// What to do with a certificate after `remove-trusted-cert` ran on it.
+// Only `SecurityCli` (macOS) uses it outside tests.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, PartialEq, Eq)]
 pub enum RemovalStep {
     Delete,
@@ -66,6 +72,8 @@ pub enum RemovalStep {
     StopFailed(String),
 }
 
+// Only `SecurityCli` (macOS) uses it outside tests.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn after_trust_removal(status: Option<i32>, stderr: &str) -> RemovalStep {
     match classify(status, stderr) {
         Ok(()) => RemovalStep::Delete,

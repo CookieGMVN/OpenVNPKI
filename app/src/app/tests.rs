@@ -7,8 +7,10 @@ use egui_kittest::{
     kittest::{NodeT, Queryable},
 };
 use ovnp_core::{Action, PinState};
-use ovnp_gateway::ConnectRequest;
+use ovnp_gateway::{ConnectRequest, TlsSwitch};
 use tokio::sync::oneshot;
+
+use crate::safari::keychain::{FakeKeychain, Keychain};
 
 use super::*;
 use crate::approval::tests::request;
@@ -32,6 +34,12 @@ struct Fixture {
     /// Every (origin, document) the notifier was asked to show.
     notified: Arc<Mutex<Vec<(String, String)>>>,
     launch_agents: PathBuf,
+    /// The keychain Safari support uses (offered on macOS only).
+    keychain: Arc<FakeKeychain>,
+    /// What the gateway would serve HTTPS with.
+    tls: TlsSwitch,
+    /// Every (title, body) sent as a plain notice.
+    notices: Arc<Mutex<Vec<(String, String)>>>,
     dir: tempfile::TempDir,
     _home: tempfile::TempDir,
 }
@@ -43,8 +51,11 @@ struct Options {
     notify_fails: bool,
     extra_sites: Vec<&'static str>,
     settings: Option<Settings>,
-    /// The session policy's clock (the system clock by default).
+    /// The session policy's and the app's clock (the system clock by default).
     clock: Option<Arc<dyn ovnp_gateway::Clock>>,
+    /// Start from this settings directory, as after a restart. Its saved
+    /// settings are kept unless `settings` is given.
+    dir: Option<tempfile::TempDir>,
 }
 
 /// A clock the test moves by hand.
@@ -60,16 +71,24 @@ fn app() -> Fixture {
     app_with(Options::default())
 }
 
-fn app_with(opts: Options) -> Fixture {
-    let dir = tempfile::tempdir().unwrap();
-    let home = tempfile::tempdir().unwrap();
-    let mut store = Store::open(dir.path()).unwrap();
-    let settings = opts.settings.unwrap_or(Settings {
+fn en_settings() -> Settings {
+    Settings {
         language: Language::En,
         theme: ThemePref::Light,
         ..Settings::default()
-    });
-    store.save_settings(settings).unwrap();
+    }
+}
+
+fn app_with(opts: Options) -> Fixture {
+    let restart = opts.dir.is_some();
+    let dir = opts.dir.unwrap_or_else(|| tempfile::tempdir().unwrap());
+    let home = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    if !restart || opts.settings.is_some() {
+        store
+            .save_settings(opts.settings.unwrap_or_else(en_settings))
+            .unwrap();
+    }
     let mut sites = store.sites().clone();
     for origin in &opts.extra_sites {
         sites.allow(origin, SiteKind::Website).unwrap();
@@ -83,8 +102,20 @@ fn app_with(opts: Options) -> Fixture {
         Runtime::detached(tokens, sites)
     };
     if let Some(clock) = opts.clock {
-        rt.policy = Arc::new(Mutex::new(SessionPolicy::new(clock)));
+        rt.policy = Arc::new(Mutex::new(SessionPolicy::new(Arc::clone(&clock))));
+        rt.clock = clock;
     }
+    let keychain = Arc::new(FakeKeychain::default());
+    rt.keychain = cfg!(target_os = "macos").then(|| Arc::clone(&keychain) as Arc<dyn Keychain>);
+    let notices = Arc::new(Mutex::new(Vec::new()));
+    let sent = Arc::clone(&notices);
+    rt.notice = Arc::new(move |title: &str, body: &str| {
+        sent.lock()
+            .unwrap()
+            .push((title.to_owned(), body.to_owned()));
+        Ok(())
+    });
+    let tls = Arc::clone(&rt.tls);
     let modules = Arc::new(Mutex::new(Vec::new()));
     let m = Arc::clone(&modules);
     rt.set_modules = Arc::new(move |list| m.lock().unwrap().push(list));
@@ -120,6 +151,9 @@ fn app_with(opts: Options) -> Fixture {
         modules,
         notified,
         launch_agents,
+        keychain,
+        tls,
+        notices,
         dir,
         _home: home,
     }
@@ -1206,4 +1240,307 @@ fn typed_pins_leave_no_undo_history_behind() {
     f.harness.run_steps(3);
     assert!(f.harness.state().change_pin.is_none());
     assert!(no_field_state(&f));
+}
+
+fn label_shown(f: &Fixture, text: &str) -> bool {
+    f.harness.query_by_label(text).is_some()
+}
+
+/// The Safari support row, offered on macOS only.
+#[cfg(target_os = "macos")]
+mod safari_row {
+    use ovnp_gateway::https;
+    use ovnp_store::HttpsNotice;
+
+    use super::*;
+    use crate::safari::SafariState;
+
+    /// Puts a certificate that expires `days` after `now` in `dir`, as the
+    /// current pair. Returns what the app reads from it.
+    fn place_cert(dir: &std::path::Path, now: OffsetDateTime, days: i64) -> https::CertInfo {
+        // Valid from a day before the given time, for VALID_DAYS days.
+        let made = now - time::Duration::days(https::VALID_DAYS - 1 - days);
+        let cert = https::generate(made).unwrap();
+        https::save_pending(dir, &cert).unwrap();
+        https::promote_pending(dir).unwrap();
+        https::cert_info(&cert.cert_pem).unwrap()
+    }
+
+    /// Waits for the notice thread to deliver `n` notices, then makes sure no
+    /// more arrive.
+    fn expect_notices(f: &Fixture, n: usize) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while f.notices.lock().unwrap().len() < n {
+            assert!(std::time::Instant::now() < deadline, "notice not sent");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(f.notices.lock().unwrap().len(), n);
+    }
+
+    fn saved_notice(f: &Fixture) -> Option<HttpsNotice> {
+        Store::open(f.dir.path())
+            .unwrap()
+            .settings()
+            .https_notice
+            .clone()
+    }
+
+    /// Leaves Settings and opens it again, which re-reads Safari support.
+    fn reopen_settings(f: &mut Fixture) {
+        goto(f, Page::Tokens);
+        goto(f, Page::Settings);
+    }
+
+    fn safari_busy(app: &OvnpApp) -> bool {
+        app.safari.as_ref().is_some_and(|s| s.busy())
+    }
+
+    fn expiry_date(f: &Fixture) -> String {
+        let pem = std::fs::read_to_string(f.dir.path().join(https::CERT_FILE)).unwrap();
+        let info = https::cert_info(&pem).unwrap();
+        tokens::date(info.not_after, local_offset())
+    }
+
+    /// The reminder that Safari is not recommended stays up whatever the state.
+    #[test]
+    fn safari_row_shows_reminder_in_every_state() {
+        for (lang, language) in [("en", Language::En), ("vi", Language::Vi)] {
+            let _l = crate::test_locale(lang);
+            let mut f = app_with(Options {
+                settings: Some(Settings {
+                    language,
+                    ..en_settings()
+                }),
+                ..Options::default()
+            });
+            let reminder = t!("settings.safari_reminder").into_owned();
+            let check = |f: &Fixture, line: Option<String>, buttons: &[&str]| {
+                assert!(label_shown(f, &reminder), "{lang}: reminder missing");
+                if let Some(line) = line {
+                    assert!(label_shown(f, &line), "{lang}: {line:?} missing");
+                }
+                for key in buttons {
+                    let text = t!(*key).into_owned();
+                    assert!(!button(&f.harness, &text).accesskit_node().is_disabled());
+                }
+            };
+
+            goto(&mut f, Page::Settings);
+            assert!(label_shown(&f, &t!("settings.safari")));
+            check(&f, None, &["settings.safari_turn_on"]);
+
+            *f.keychain.leftovers.lock().unwrap() = true;
+            reopen_settings(&mut f);
+            check(
+                &f,
+                Some(t!("settings.safari_leftovers").into_owned()),
+                &[
+                    "settings.safari_turn_on",
+                    "settings.safari_remove_leftovers",
+                ],
+            );
+            *f.keychain.leftovers.lock().unwrap() = false;
+
+            let now = OffsetDateTime::now_utc();
+            place_cert(f.dir.path(), now, 100);
+            reopen_settings(&mut f);
+            let on = t!("settings.safari_on", date = expiry_date(&f)).into_owned();
+            check(&f, Some(on), &["settings.safari_turn_off"]);
+
+            place_cert(f.dir.path(), now, 20);
+            reopen_settings(&mut f);
+            let expiring = t!("settings.safari_expiring", date = expiry_date(&f)).into_owned();
+            check(
+                &f,
+                Some(expiring),
+                &["settings.safari_renew", "settings.safari_turn_off"],
+            );
+
+            *f.keychain.trusted.lock().unwrap() = false;
+            reopen_settings(&mut f);
+            check(
+                &f,
+                Some(t!("settings.safari_not_trusted").into_owned()),
+                &["settings.safari_turn_on_again", "settings.safari_turn_off"],
+            );
+        }
+    }
+
+    #[test]
+    fn safari_turn_on_from_settings() {
+        let _l = crate::test_locale("en");
+        let mut f = app();
+        goto(&mut f, Page::Settings);
+        assert!(f.tls.read().unwrap().is_none());
+        button(&f.harness, &t!("settings.safari_turn_on")).click();
+        f.harness.run_steps(1);
+        run_until(&mut f, |app| !safari_busy(app));
+        f.harness.run_steps(2);
+        let on = t!("settings.safari_on", date = expiry_date(&f)).into_owned();
+        assert!(label_shown(&f, &on), "missing {on:?}");
+        assert!(f.tls.read().unwrap().is_some(), "HTTPS not served");
+        assert!(f.harness.state().toasts.is_empty());
+
+        // And off again.
+        button(&f.harness, &t!("settings.safari_turn_off")).click();
+        f.harness.run_steps(1);
+        run_until(&mut f, |app| !safari_busy(app));
+        f.harness.run_steps(2);
+        assert!(f.tls.read().unwrap().is_none());
+        assert!(!f.dir.path().join(https::CERT_FILE).exists());
+        assert!(
+            !button(&f.harness, &t!("settings.safari_turn_on"))
+                .accesskit_node()
+                .is_disabled()
+        );
+    }
+
+    #[test]
+    fn safari_failure_shows_toast() {
+        use crate::safari::keychain::KeychainError;
+        let _l = crate::test_locale("en");
+        let mut f = app();
+        *f.keychain.trust_result.lock().unwrap() = Err(KeychainError::Failed("boom".into()));
+        goto(&mut f, Page::Settings);
+        button(&f.harness, &t!("settings.safari_turn_on")).click();
+        f.harness.run_steps(1);
+        run_until(&mut f, |app| !safari_busy(app));
+        let expected = t!("toast.safari_failed", error = "boom").into_owned();
+        assert!(
+            f.harness.state().toasts.iter().any(|t| t.text == expected),
+            "missing toast {expected:?}"
+        );
+        assert!(f.tls.read().unwrap().is_none());
+    }
+
+    #[test]
+    fn safari_buttons_disabled_while_waiting() {
+        let _l = crate::test_locale("en");
+        let mut f = app();
+        goto(&mut f, Page::Settings);
+        let (tx, rx) = std::sync::mpsc::channel();
+        *f.keychain.trust_gate.lock().unwrap() = Some(rx);
+        let turn_on = t!("settings.safari_turn_on").into_owned();
+        button(&f.harness, &turn_on).click();
+        f.harness.run_steps(3);
+        assert!(safari_busy(f.harness.state()));
+        assert!(label_shown(&f, &t!("settings.safari_waiting")));
+        assert!(button(&f.harness, &turn_on).accesskit_node().is_disabled());
+
+        tx.send(()).unwrap();
+        run_until(&mut f, |app| !safari_busy(app));
+        f.harness.run_steps(2);
+        assert!(!label_shown(&f, &t!("settings.safari_waiting")));
+
+        // Turning off waits for macOS too.
+        let (tx, rx) = std::sync::mpsc::channel();
+        *f.keychain.remove_gate.lock().unwrap() = Some(rx);
+        let turn_off = t!("settings.safari_turn_off").into_owned();
+        button(&f.harness, &turn_off).click();
+        f.harness.run_steps(3);
+        assert!(label_shown(&f, &t!("settings.safari_waiting")));
+        assert!(button(&f.harness, &turn_off).accesskit_node().is_disabled());
+        tx.send(()).unwrap();
+        run_until(&mut f, |app| !safari_busy(app));
+    }
+
+    #[test]
+    fn expiry_check_notifies_once_per_threshold() {
+        let _l = crate::test_locale("en");
+        let start = OffsetDateTime::now_utc();
+        let clock = Arc::new(TestClock(Mutex::new(start)));
+        let dir = tempfile::tempdir().unwrap();
+        let info = place_cert(dir.path(), start, 29);
+        let opts = |dir, settings| Options {
+            dir: Some(dir),
+            settings,
+            clock: Some(Arc::clone(&clock) as Arc<dyn ovnp_gateway::Clock>),
+            ..Options::default()
+        };
+
+        // The check at start sends the 30-day notice.
+        let mut f = app_with(opts(dir, Some(en_settings())));
+        f.harness.run_steps(2);
+        expect_notices(&f, 1);
+        let expected = (
+            t!("notify.safari_renew_title").into_owned(),
+            t!("notify.safari_renew_body").into_owned(),
+        );
+        assert_eq!(f.notices.lock().unwrap()[0], expected);
+        let sent = |days| HttpsNotice {
+            not_after: info.not_after.unix_timestamp(),
+            sent_days: days,
+        };
+        assert_eq!(saved_notice(&f), Some(sent(30)));
+
+        // Checking again sends nothing.
+        f.harness.state_mut().check_safari_expiry(start);
+        f.harness.run_steps(2);
+        expect_notices(&f, 1);
+
+        // Nor does a restart.
+        let Fixture { dir, .. } = f;
+        let mut f = app_with(opts(dir, None));
+        f.harness.run_steps(2);
+        expect_notices(&f, 0);
+
+        // 23 days later (6 left), the daily check sends the 7-day notice.
+        *clock.0.lock().unwrap() = start + time::Duration::days(23);
+        f.harness.run_steps(2);
+        expect_notices(&f, 1);
+        assert_eq!(f.notices.lock().unwrap()[0], expected);
+        assert_eq!(saved_notice(&f), Some(sent(7)));
+
+        // An hour later is not a new day: the check does not run again.
+        let checked = f.harness.state().last_safari_check;
+        *clock.0.lock().unwrap() = start + time::Duration::days(23) + time::Duration::hours(1);
+        f.harness.run_steps(2);
+        assert_eq!(f.harness.state().last_safari_check, checked);
+    }
+
+    #[test]
+    fn expiry_check_stops_https_after_expiry() {
+        let _l = crate::test_locale("en");
+        let start = OffsetDateTime::now_utc();
+        let clock = Arc::new(TestClock(Mutex::new(start)));
+        let dir = tempfile::tempdir().unwrap();
+        let info = place_cert(dir.path(), start, 100);
+        let mut f = app_with(Options {
+            dir: Some(dir),
+            settings: Some(en_settings()),
+            clock: Some(Arc::clone(&clock) as Arc<dyn ovnp_gateway::Clock>),
+            ..Options::default()
+        });
+        f.harness.run_steps(2);
+        assert!(f.tls.read().unwrap().is_some(), "served at start");
+        assert!(matches!(
+            f.harness.state().safari.as_ref().unwrap().state(),
+            SafariState::On { .. }
+        ));
+
+        let later = info.not_after + time::Duration::hours(1);
+        *clock.0.lock().unwrap() = later;
+        f.harness.state_mut().check_safari_expiry(later);
+        assert!(f.tls.read().unwrap().is_none(), "still served after expiry");
+        goto(&mut f, Page::Settings);
+        assert!(label_shown(&f, &t!("settings.safari_not_trusted")));
+        expect_notices(&f, 0);
+        assert_eq!(saved_notice(&f), None);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn no_safari_row_elsewhere() {
+    let _l = crate::test_locale("en");
+    let mut f = app();
+    goto(&mut f, Page::Settings);
+    assert!(f.harness.state().safari.is_none());
+    assert!(!label_shown(&f, &t!("settings.safari")));
+    assert!(!label_shown(&f, &t!("settings.safari_reminder")));
+    // Nothing asks the keychain, serves HTTPS or sends a renewal notice.
+    assert!(f.keychain.calls().is_empty());
+    assert!(f.tls.read().unwrap().is_none());
+    assert!(f.notices.lock().unwrap().is_empty());
 }

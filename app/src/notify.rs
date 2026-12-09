@@ -1,6 +1,7 @@
 //! System notifications. Every signature made under a silent grant raises
 //! one (protocol §9.3.3); the app falls back to a toast and raises its
-//! window when the system refuses to show it.
+//! window when the system refuses to show it. Plain notices (title and body)
+//! carry the rest, such as the Safari support renewal reminder.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -13,6 +14,10 @@ use crate::approval::display_origin;
 /// Injectable so tests can record calls or simulate a failure.
 pub type Notifier = Arc<dyn Fn(&str, &str) -> Result<(), String> + Send + Sync>;
 
+/// Shows a plain notice: `(title, body)`. Blocking, like [`Notifier`];
+/// injectable so tests can record calls.
+pub type Notice = Arc<dyn Fn(&str, &str) -> Result<(), String> + Send + Sync>;
+
 /// The site-written document name is cut to this many characters.
 const DOCUMENT_CHARS: usize = 80;
 
@@ -24,6 +29,17 @@ pub fn system_notifier() -> Notifier {
     Arc::new(notify_silent)
 }
 
+/// The real plain notice, under the same identity as [`system_notifier`].
+pub fn system_notice() -> Notice {
+    #[cfg(target_os = "macos")]
+    set_app_identity();
+    Arc::new(|title, body| {
+        let mut n = notify_rust::Notification::new();
+        n.appname("OpenVNPKI").summary(title).body(body);
+        show(&n)
+    })
+}
+
 /// The bundle id notifications are sent under: OVNP's own when it runs from
 /// its `.app`. Without one, the notification library falls back to another
 /// app's identity (Finder or Terminal), and macOS never lists OVNP under
@@ -32,17 +48,21 @@ pub fn notification_app_id(exe: &Path) -> Option<&'static str> {
     crate::login_item::in_app_bundle(exe).then_some(crate::login_item::LABEL)
 }
 
-/// Must run before the first notification; the library allows it once.
+/// Must run before the first notification; the library allows it once, so
+/// later calls do nothing.
 #[cfg(target_os = "macos")]
 fn set_app_identity() {
-    let Ok(exe) = std::env::current_exe() else {
-        return;
-    };
-    if let Some(id) = notification_app_id(&exe)
-        && let Err(e) = notify_rust::set_application(id)
-    {
-        eprintln!("ovnp: notifications: cannot use {id}: {e}");
-    }
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        if let Some(id) = notification_app_id(&exe)
+            && let Err(e) = notify_rust::set_application(id)
+        {
+            eprintln!("ovnp: notifications: cannot use {id}: {e}");
+        }
+    });
 }
 
 /// A site-written document name made fit to show in one line: control

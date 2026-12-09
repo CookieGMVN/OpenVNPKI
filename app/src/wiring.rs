@@ -7,14 +7,17 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-use ovnp_gateway::{GatewayEvent, GatewayState, SessionPolicy, SystemClock};
+use ovnp_gateway::{
+    Clock, GatewayEvent, GatewayState, ServeLimits, SessionPolicy, SystemClock, TlsSwitch,
+};
 use ovnp_pkcs11::{ModuleInfo, TokenEvent, TokenHandle};
 use ovnp_store::{RememberPin, RequestLog, Sites, Store};
 use time::OffsetDateTime;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
-use crate::notify::{self, Notifier};
+use crate::notify::{self, Notice, Notifier};
+use crate::safari::keychain::Keychain;
 
 /// Capacity of the gateway → UI event channel.
 pub const EVENTS_CAPACITY: usize = 32;
@@ -47,6 +50,15 @@ pub struct Runtime {
     pub log: Option<Arc<Mutex<RequestLog>>>,
     pub set_modules: ModuleSink,
     pub notifier: Notifier,
+    /// Plain notices, such as the Safari support renewal reminder.
+    pub notice: Notice,
+    /// What the gateway serves HTTPS with; Safari support sets it.
+    pub tls: TlsSwitch,
+    /// The login keychain for Safari support; `None` where the Settings row
+    /// is not offered (everywhere but macOS).
+    pub keychain: Option<Arc<dyn Keychain>>,
+    /// The wall clock for the app's daily checks.
+    pub clock: Arc<dyn Clock>,
     /// Where the start-at-login LaunchAgent goes; `None` where unsupported.
     pub launch_agents: Option<PathBuf>,
     /// Keeps the macOS sleep and lock observers registered.
@@ -61,7 +73,7 @@ fn token_sink(tokens: &TokenHandle) -> ModuleSink {
 impl Runtime {
     /// A runtime with no gateway, for tests: the returned sender plays the
     /// gateway's part. Nothing here touches the real LaunchAgents folder or
-    /// shows a system notification.
+    /// keychain, or shows a system notification.
     #[cfg(test)]
     pub fn detached(tokens: TokenHandle, sites: Sites) -> (Runtime, mpsc::Sender<GatewayEvent>) {
         let (tx, events) = mpsc::channel(EVENTS_CAPACITY);
@@ -77,6 +89,12 @@ impl Runtime {
             ask_unknown: Arc::new(AtomicBool::new(true)),
             log: None,
             notifier: Arc::new(|_, _| Ok(())),
+            notice: Arc::new(|_, _| Ok(())),
+            tls: TlsSwitch::default(),
+            keychain: cfg!(target_os = "macos").then(|| {
+                Arc::new(crate::safari::keychain::FakeKeychain::default()) as Arc<dyn Keychain>
+            }),
+            clock: Arc::new(SystemClock),
             launch_agents: None,
             _lock_watch: LockWatch::none(),
         };
@@ -105,7 +123,14 @@ impl Runtime {
             events: gw_tx,
             log: Arc::clone(&log),
         };
-        let mut gw = Gateway::new(state, gw_rx, ui_tx, egui::Context::default()).unwrap();
+        let mut gw = Gateway::new(
+            state,
+            gw_rx,
+            ui_tx,
+            egui::Context::default(),
+            Arc::clone(&rt.tls),
+        )
+        .unwrap();
         gw.start(0).unwrap();
         rt.gateway = Some(gw);
         rt.events = events;
@@ -134,6 +159,8 @@ pub struct Gateway {
     /// Always `Some` until dropped.
     rt: Option<tokio::runtime::Runtime>,
     state: GatewayState,
+    /// Read for each new connection, so it holds across pause and resume.
+    tls: TlsSwitch,
     serving: Option<Serving>,
     /// A paused server that may still be closing its last connections.
     stopping: Option<JoinHandle<()>>,
@@ -143,11 +170,13 @@ pub struct Gateway {
 impl Gateway {
     /// Builds the runtime and the event forwarder, which wakes the UI after
     /// each event, even while the window is hidden. Does not listen yet.
+    /// HTTPS is served on the same port while `tls` holds a config.
     pub fn new(
         state: GatewayState,
         mut gw_rx: mpsc::Receiver<GatewayEvent>,
         ui_tx: mpsc::Sender<GatewayEvent>,
         ctx: egui::Context,
+        tls: TlsSwitch,
     ) -> std::io::Result<Gateway> {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -165,6 +194,7 @@ impl Gateway {
         Ok(Gateway {
             rt: Some(rt),
             state,
+            tls,
             serving: None,
             stopping: None,
             paused: false,
@@ -196,9 +226,13 @@ impl Gateway {
         }
         let (stop, stop_rx) = oneshot::channel();
         let state = self.state.clone();
-        let (addr, task) = self
-            .rt()
-            .block_on(ovnp_gateway::serve_with_shutdown(state, port, stop_rx))?;
+        let (addr, task) = self.rt().block_on(ovnp_gateway::serve_with_tls(
+            state,
+            port,
+            stop_rx,
+            ServeLimits::default(),
+            Arc::clone(&self.tls),
+        ))?;
         self.serving = Some(Serving { addr, stop, task });
         self.paused = false;
         Ok(addr)
@@ -242,6 +276,8 @@ pub fn start_runtime(store: &Store, egui_ctx: egui::Context) -> Runtime {
     let tsa_url = Arc::new(RwLock::new(settings.tsa_url.clone()));
     let ask_unknown = Arc::new(AtomicBool::new(settings.ask_unknown_sites));
 
+    let tls = TlsSwitch::default();
+
     forward_token_events(&tokens, &policy, &egui_ctx);
     let lock_watch = LockWatch::start(Arc::clone(&policy));
 
@@ -272,7 +308,7 @@ pub fn start_runtime(store: &Store, egui_ctx: egui::Context) -> Runtime {
             events: gw_tx,
             log: Arc::clone(log),
         };
-        let mut gw = match Gateway::new(state, gw_rx, ui_tx, egui_ctx) {
+        let mut gw = match Gateway::new(state, gw_rx, ui_tx, egui_ctx, Arc::clone(&tls)) {
             Ok(gw) => gw,
             Err(e) => {
                 eprintln!("ovnp: cannot start the gateway runtime: {e}");
@@ -300,9 +336,22 @@ pub fn start_runtime(store: &Store, egui_ctx: egui::Context) -> Runtime {
         ask_unknown,
         log,
         notifier: notify::system_notifier(),
+        notice: notify::system_notice(),
+        tls,
+        keychain: system_keychain(),
+        clock: Arc::new(SystemClock),
         launch_agents: crate::login_item::launch_agents_dir(),
         _lock_watch: lock_watch,
     }
+}
+
+/// The login keychain, through `/usr/bin/security`. Safari support is
+/// macOS only.
+fn system_keychain() -> Option<Arc<dyn Keychain>> {
+    #[cfg(target_os = "macos")]
+    return Some(Arc::new(crate::safari::keychain::SecurityCli));
+    #[cfg(not(target_os = "macos"))]
+    None
 }
 
 /// Drops request-log entries older than [`LOG_KEEP_DAYS`].
@@ -662,5 +711,80 @@ mod remember_tests {
             assert_eq!(effective_remember(r, true), r, "{r:?}");
         }
         assert_eq!(LOCK_CLEARING, cfg!(target_os = "macos"));
+    }
+}
+
+#[cfg(test)]
+mod https_tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use ovnp_gateway::https;
+    use ovnp_store::Sites;
+
+    use super::{GatewayStatus, Runtime};
+
+    /// GET /v1/status over TLS, trusting only `cert`. Returns the raw response.
+    async fn tls_status(cert: &https::LocalCert, addr: std::net::SocketAddr) -> String {
+        use rustls::pki_types::pem::PemObject;
+        use rustls::pki_types::{CertificateDer, ServerName};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let mut roots = rustls::RootCertStore::empty();
+        for der in CertificateDer::pem_slice_iter(cert.cert_pem.as_bytes()) {
+            roots.add(der.unwrap()).unwrap();
+        }
+        // Deprecated only for lacking post-quantum key exchange, which a
+        // loopback test does not need; the gateway's tests use it too.
+        #[allow(deprecated)]
+        let provider = rustls::crypto::ring::default_provider();
+        let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let client = tokio_rustls::TlsConnector::from(Arc::new(cfg));
+        let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let name =
+            ServerName::IpAddress(std::net::IpAddr::from(std::net::Ipv4Addr::LOCALHOST).into());
+        let mut s = client.connect(name, tcp).await.unwrap();
+        let req = format!(
+            "GET /v1/status HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
+            addr.port()
+        );
+        s.write_all(req.as_bytes()).await.unwrap();
+        let mut buf = Vec::new();
+        match s.read_to_end(&mut buf).await {
+            Ok(_) => {}
+            // A server that closes without close_notify still sent its response.
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof && !buf.is_empty() => {}
+            Err(e) => panic!("{e}"),
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    }
+
+    #[test]
+    fn https_survives_pause_and_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let tokens = ovnp_pkcs11::spawn_worker(Vec::new(), Duration::from_secs(60));
+        let mut rt = Runtime::with_gateway(tokens, Sites::default(), dir.path());
+        let cert = https::generate(time::OffsetDateTime::now_utc()).unwrap();
+        *rt.tls.write().unwrap() = Some(https::server_config(&cert).unwrap());
+
+        let gw = rt.gateway.as_mut().unwrap();
+        gw.pause();
+        assert_eq!(gw.status(), GatewayStatus::Paused);
+        let addr = gw.start(0).unwrap();
+
+        let client = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let text = client.block_on(async {
+            tokio::time::timeout(Duration::from_secs(10), tls_status(&cert, addr))
+                .await
+                .expect("TLS request timed out")
+        });
+        assert!(text.starts_with("HTTP/1.1 200"), "{text}");
     }
 }

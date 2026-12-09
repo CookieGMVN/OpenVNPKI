@@ -395,6 +395,101 @@ impl OvnpApp {
         );
     }
 
+    /// Re-reads Safari support from the files and the keychain, unless a
+    /// change is running (its end refreshes anyway).
+    pub(super) fn refresh_safari(&mut self) {
+        let now = self.clock.now();
+        if let Some(s) = self.safari.as_mut()
+            && !s.busy()
+        {
+            s.refresh(now);
+        }
+    }
+
+    /// Takes the outcome of a finished Safari support change. The row shows
+    /// the new state; only a failure needs saying.
+    pub(super) fn poll_safari(&mut self) {
+        let now = self.clock.now();
+        let Some(outcome) = self.safari.as_mut().and_then(|s| s.poll(now)) else {
+            return;
+        };
+        match outcome {
+            SafariOutcome::Failed(e) => {
+                eprintln!("ovnp: Safari support could not be changed: {e}");
+                self.toast(t!("toast.safari_failed", error = e).into_owned(), true);
+            }
+            SafariOutcome::TurnedOn
+            | SafariOutcome::Renewed
+            | SafariOutcome::TurnedOff
+            | SafariOutcome::Cancelled => {}
+        }
+    }
+
+    /// Runs the expiry check once a day, and wakes the app at least hourly
+    /// so it runs while the window is hidden too.
+    pub(super) fn safari_daily(&mut self, ctx: &egui::Context) {
+        if self.safari.is_none() {
+            return;
+        }
+        let now = self.clock.now();
+        // Either way: a clock set back a long way must not stop the checks.
+        let due = self
+            .last_safari_check
+            .is_none_or(|last| (now - last).abs() >= SAFARI_CHECK_EVERY);
+        if due {
+            self.check_safari_expiry(now);
+        }
+        ctx.request_repaint_after(SAFARI_WAKE);
+    }
+
+    /// Re-reads Safari support (which stops HTTPS once the certificate has
+    /// expired) and sends the 30- or 7-day renewal notice when one is due.
+    /// What was sent is saved, so a restart does not repeat it. OVNP never
+    /// renews by itself: that needs the user's password.
+    pub fn check_safari_expiry(&mut self, now: OffsetDateTime) {
+        self.last_safari_check = Some(now);
+        let Some(s) = self.safari.as_mut() else {
+            return;
+        };
+        if !s.busy() {
+            s.refresh(now);
+        }
+        let Some(not_after) = s.cert_info().map(|c| c.not_after) else {
+            return;
+        };
+        let current = self.store.settings().clone();
+        let Some(days) = safari::due_notice(not_after, now, current.https_notice.as_ref()) else {
+            return;
+        };
+        self.send_notice(
+            t!("notify.safari_renew_title").into_owned(),
+            t!("notify.safari_renew_body").into_owned(),
+        );
+        self.save_settings(Settings {
+            https_notice: Some(HttpsNotice {
+                not_after: not_after.unix_timestamp(),
+                sent_days: days,
+            }),
+            ..current
+        });
+    }
+
+    /// Shows a plain system notice off the UI thread. A failure is only
+    /// logged: what it says is also on the Settings page.
+    pub(super) fn send_notice(&self, title: String, body: String) {
+        let notice = Arc::clone(&self.notice);
+        let spawned = std::thread::Builder::new()
+            .name("ovnp-notice".into())
+            .spawn(move || {
+                if let Err(e) = notice(&title, &body) {
+                    eprintln!("ovnp: a system notification could not be shown: {e}");
+                }
+            });
+        if let Err(e) = spawned {
+            eprintln!("ovnp: a system notification could not be shown: {e}");
+        }
+    }
+
     /// For tests: types into the port field's buffer.
     #[cfg(test)]
     pub(super) fn settings_page_port(&mut self, text: &str) {

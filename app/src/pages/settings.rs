@@ -1,15 +1,16 @@
-//! Settings page (`Settings.dc.html`): General, Drivers and Gateway.
-//! The HTTPS certificate row of the canvas is left out: local HTTPS is M2.
+//! Settings page (`Settings.dc.html`): General, Drivers and Gateway, with
+//! the Safari support row at the end of Gateway on macOS.
 
 use std::path::{Path, PathBuf};
 
-use egui::{ComboBox, Grid, RichText, TextEdit, Ui};
+use egui::{Align, ComboBox, Grid, Layout, RichText, TextEdit, Ui};
 use ovnp_core::TokenInfo;
 use ovnp_pkcs11::{BUNDLED_MODULE_FILE, ModuleInfo, ModuleSource};
 use ovnp_store::{Language, RememberPin, Settings, ThemePref, valid_tsa_url};
 use rust_i18n::t;
 
 use super::{divider, note, section, weak};
+use crate::safari::SafariState;
 use crate::{fonts, theme, wiring};
 
 /// The lowest port the gateway may use: below it needs root on Unix.
@@ -147,6 +148,19 @@ pub enum SettingsAction {
     Save(Settings),
     AddLibrary,
     RemoveLibrary(PathBuf),
+    /// Turn on…, Renew… and Turn on again… all send this.
+    SafariTurnOn,
+    SafariTurnOff,
+    SafariRemoveLeftovers,
+}
+
+/// What the Safari support row shows. Only macOS has one.
+pub struct SafariRow<'a> {
+    pub state: &'a SafariState,
+    /// Waiting for macOS (its password dialog may be up): no button works.
+    pub busy: bool,
+    /// The certificate's expiry, as the app shows dates; empty when off.
+    pub until: String,
 }
 
 const LABEL_COLUMN: f32 = 170.0;
@@ -160,6 +174,7 @@ pub fn show(
     drivers: &[Driver],
     port_restart: bool,
     picking: bool,
+    safari: Option<SafariRow>,
 ) -> Option<SettingsAction> {
     let pal = theme::current(ui);
     let mut s = current.clone();
@@ -378,10 +393,121 @@ pub fn show(
             .on_disabled_hover_text(t!("common.coming_later"));
             ui.end_row();
         });
+    if let Some(row) = safari {
+        ui.add_space(7.0 - ui.spacing().item_spacing.y);
+        if let Some(a) = safari_row(ui, &row) {
+            action = Some(a);
+        }
+    }
 
     if action.is_none() && s != *current {
         action = Some(SettingsAction::Save(s));
     }
+    action
+}
+
+/// The Safari row's buttons: label key, and what a click does.
+type SafariButtons = Vec<(&'static str, SettingsAction)>;
+
+/// The state line (text and colour) and the buttons of the Safari row.
+fn safari_parts(ui: &Ui, row: &SafariRow) -> (Option<RichText>, SafariButtons) {
+    use SettingsAction::{SafariRemoveLeftovers, SafariTurnOff, SafariTurnOn};
+    let pal = theme::current(ui);
+    let date = row.until.as_str();
+    let (line, buttons) = match row.state {
+        SafariState::Off { leftovers: false } => {
+            (None, vec![("settings.safari_turn_on", SafariTurnOn)])
+        }
+        SafariState::Off { leftovers: true } => (
+            Some(weak(ui, t!("settings.safari_leftovers"))),
+            vec![
+                ("settings.safari_turn_on", SafariTurnOn),
+                ("settings.safari_remove_leftovers", SafariRemoveLeftovers),
+            ],
+        ),
+        SafariState::On { .. } => (
+            Some(RichText::new(t!("settings.safari_on", date = date))),
+            vec![("settings.safari_turn_off", SafariTurnOff)],
+        ),
+        SafariState::Expiring { .. } => (
+            Some(RichText::new(t!("settings.safari_expiring", date = date)).color(pal.warn)),
+            vec![
+                ("settings.safari_renew", SafariTurnOn),
+                ("settings.safari_turn_off", SafariTurnOff),
+            ],
+        ),
+        SafariState::NotTrusted => (
+            Some(RichText::new(t!("settings.safari_not_trusted")).color(pal.warn)),
+            vec![
+                ("settings.safari_turn_on_again", SafariTurnOn),
+                ("settings.safari_turn_off", SafariTurnOff),
+            ],
+        ),
+    };
+    if row.busy {
+        return (Some(weak(ui, t!("settings.safari_waiting"))), buttons);
+    }
+    (line, buttons)
+}
+
+/// "Safari support" in the label column; on the right the state line, the
+/// buttons, the help and the reminder. Laid out by hand rather than in the
+/// Gateway grid, so the long lines wrap.
+fn safari_row(ui: &mut Ui, row: &SafariRow) -> Option<SettingsAction> {
+    let pal = theme::current(ui);
+    let (line, buttons) = safari_parts(ui, row);
+    let mut action = None;
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 14.0;
+        ui.allocate_ui_with_layout(
+            egui::vec2(LABEL_COLUMN, 0.0),
+            Layout::top_down(Align::Min),
+            |ui| {
+                ui.set_width(LABEL_COLUMN);
+                if line.is_none() {
+                    // Level with the button's text.
+                    let text = ui.text_style_height(&egui::TextStyle::Body);
+                    let button = ui
+                        .spacing()
+                        .interact_size
+                        .y
+                        .max(text + 2.0 * ui.spacing().button_padding.y);
+                    ui.add_space((button - text) / 2.0);
+                }
+                ui.label(weak(ui, t!("settings.safari")));
+            },
+        );
+        ui.vertical(|ui| {
+            if let Some(line) = line {
+                ui.label(line);
+            }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                for (key, act) in buttons {
+                    if ui
+                        .add_enabled(!row.busy, egui::Button::new(t!(key)))
+                        .clicked()
+                    {
+                        action = Some(act);
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            let help = format!(
+                "{} {} {}",
+                t!("settings.safari_help"),
+                t!("settings.safari_password"),
+                t!("settings.safari_others")
+            );
+            ui.label(note(ui, help));
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(t!("settings.safari_reminder"))
+                    .size(theme::NOTE)
+                    .color(pal.warn),
+            );
+        });
+    });
     action
 }
 
