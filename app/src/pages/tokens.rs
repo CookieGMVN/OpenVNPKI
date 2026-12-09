@@ -387,14 +387,17 @@ fn cert_grid(
                     ui.spacing_mut().item_spacing.x = 6.0;
                     let button = |text| Button::new(text).min_size(vec2(0.0, 26.0));
                     let unlocked = token.pin_state != PinState::Locked;
-                    let why_not = if token.write_protected {
+                    // A Castle token is write-protected, but OVNP's
+                    // bundled driver can change its user PIN.
+                    let supported = !token.write_protected || token.castle;
+                    let why_not = if !supported {
                         t!("change_pin.unsupported")
                     } else {
                         t!("change_pin.locked_hint")
                     };
                     let change = ui
                         .add_enabled(
-                            unlocked && !token.write_protected,
+                            unlocked && supported,
                             button(t!("tokens.change_pin")),
                         )
                         .on_disabled_hover_text(why_not);
@@ -524,6 +527,28 @@ mod tests {
         b.click();
         h.run_steps(2);
         assert_eq!(h.state().1, None);
+    }
+
+    /// A Castle token from the bundled OpenSC is write-protected, but its
+    /// driver can change the user PIN.
+    #[test]
+    fn change_pin_is_on_for_a_castle_token() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let _l = crate::test_locale("en");
+        let mut h = harness(TokenInfo {
+            write_protected: true,
+            castle: true,
+            ..token(PinState::Ok)
+        });
+        let label = t!("tokens.change_pin");
+        let b = h.get_by_role_and_label(Role::Button, &label);
+        assert!(!b.accesskit_node().is_disabled());
+        b.click();
+        h.run_steps(2);
+        assert!(matches!(
+            h.state().1,
+            Some(TokensAction::ChangePin { .. })
+        ));
     }
 
     #[test]
