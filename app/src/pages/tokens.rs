@@ -32,6 +32,8 @@ pub enum TokensAction {
         serial: String,
         holder: String,
         device: String,
+        /// The new PIN's `(min, max)` length in characters.
+        pin_len: (usize, usize),
     },
 }
 
@@ -396,16 +398,14 @@ fn cert_grid(
                         t!("change_pin.locked_hint")
                     };
                     let change = ui
-                        .add_enabled(
-                            unlocked && supported,
-                            button(t!("tokens.change_pin")),
-                        )
+                        .add_enabled(unlocked && supported, button(t!("tokens.change_pin")))
                         .on_disabled_hover_text(why_not);
                     if change.clicked() {
                         action = Some(TokensAction::ChangePin {
                             serial: token.serial.clone(),
                             holder: cert.subject_cn.clone(),
                             device: device_name(token),
+                            pin_len: super::change_pin::pin_len(token),
                         });
                     }
                     if ui.add(button(t!("tokens.export_cert"))).clicked() {
@@ -509,6 +509,7 @@ mod tests {
                 serial: "S1".into(),
                 holder: "CÔNG TY TNHH GIẢI PHÁP ABC".into(),
                 device: "SoftHSM v2 (OVNP PIN)".into(),
+                pin_len: (4, 64),
             })
         );
     }
@@ -547,7 +548,8 @@ mod tests {
         h.run_steps(2);
         assert!(matches!(
             h.state().1,
-            Some(TokensAction::ChangePin { .. })
+            Some(TokensAction::ChangePin { pin_len, .. })
+                if pin_len == ovnp_pkcs11::CASTLE_PIN_LEN
         ));
     }
 

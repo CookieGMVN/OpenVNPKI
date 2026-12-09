@@ -447,7 +447,13 @@ impl OvnpApp {
                             serial,
                             holder,
                             device,
-                        }) => self.change_pin = Some(ChangePin::new(serial, holder, device)),
+                            pin_len,
+                        }) => {
+                            self.change_pin = Some(ChangePin {
+                                pin_len,
+                                ..ChangePin::new(serial, holder, device)
+                            })
+                        }
                         None => {}
                     }
                 }

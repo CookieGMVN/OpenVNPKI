@@ -10,6 +10,6 @@ pub use discovery::{
     discover_from, discover_modules, known_module_paths,
 };
 pub use worker::{
-    PinFlags, TokenEvent, TokenHandle, pin_state_from_flags, precheck, require_user_pin,
-    spawn_worker,
+    CASTLE_PIN_LEN, PinFlags, TokenEvent, TokenHandle, pin_state_from_flags, precheck,
+    require_user_pin, spawn_worker,
 };

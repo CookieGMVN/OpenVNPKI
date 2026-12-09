@@ -233,7 +233,7 @@ change_pin:
   fill_all: "Hãy điền cả ba ô."
   mismatch: "Hai lần nhập PIN mới không giống nhau."
   same: "PIN mới trùng với PIN hiện tại."
-  length: "PIN mới phải dài từ 4 đến 64 ký tự."
+  length: "PIN mới phải dài từ %{min} đến %{max} ký tự."
   ascii: "Chỉ dùng chữ số, chữ cái không dấu và các ký hiệu thông thường, không có dấu cách."
   unclear: "OVNP không biết token đã nhận PIN mới hay chưa. Lần ký tới, hãy thử PIN mới trước. Nếu bị từ chối thì PIN cũ vẫn đang được dùng. Mỗi lần nhập sai sẽ mất một lượt. Chi tiết: %{error}."
   wrong: "PIN hiện tại không đúng. Kiểm tra lại rồi nhập lại."

@@ -233,7 +233,7 @@ change_pin:
   fill_all: "Fill in all three fields."
   mismatch: "The two new PINs are different."
   same: "The new PIN is the same as the current one."
-  length: "The new PIN must be 4 to 64 characters."
+  length: "The new PIN must be %{min} to %{max} characters."
   ascii: "Use only digits, letters without accents and common symbols, with no spaces."
   unclear: "OVNP cannot tell whether the token took the new PIN. The next time you sign, try the new PIN first. If it is refused, the old one is still in use. Each refused PIN uses a try. Details: %{error}."
   wrong: "The current PIN is wrong. Check it and try again."

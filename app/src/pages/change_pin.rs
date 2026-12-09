@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
 use egui::{Align, Key, Layout, RichText, TextEdit, Ui};
-use ovnp_core::{OvnpError, PinState};
+use ovnp_core::{OvnpError, PinState, TokenInfo};
 use rust_i18n::t;
 use zeroize::Zeroizing;
 
@@ -23,6 +23,21 @@ pub type PinChanger = Arc<dyn Fn(&str, &str, &str) -> Result<(), OvnpError> + Se
 pub const PIN_MIN_CHARS: usize = 4;
 /// The longest new PIN, as in the sign dialog.
 pub const PIN_MAX_CHARS: usize = 64;
+/// The new-PIN lengths, in characters, for a token OVNP knows nothing
+/// special about.
+pub const DEFAULT_PIN_LEN: (usize, usize) = (PIN_MIN_CHARS, PIN_MAX_CHARS);
+
+/// The new-PIN lengths `token` takes, as `(min, max)` characters. A Castle
+/// token takes 8 to 16: the CA's software wants 8 or more, and its driver
+/// handles 16 at most.
+pub fn pin_len(token: &TokenInfo) -> (usize, usize) {
+    if token.castle {
+        ovnp_pkcs11::CASTLE_PIN_LEN
+    } else {
+        DEFAULT_PIN_LEN
+    }
+}
+
 /// Bytes reserved up front so a typed PIN never moves (leaving a copy).
 const PIN_CAPACITY: usize = PIN_MAX_CHARS * 4;
 
@@ -40,6 +55,8 @@ pub struct ChangePin {
     pub current: Zeroizing<String>,
     pub new: Zeroizing<String>,
     pub again: Zeroizing<String>,
+    /// The new PIN's `(min, max)` length in characters, from [`pin_len`].
+    pub pin_len: (usize, usize),
     pub error: Option<String>,
     /// The worker's answer, while a change is running.
     pub waiting: Option<Receiver<Result<(), OvnpError>>>,
@@ -67,6 +84,7 @@ impl ChangePin {
             current: empty_pin(),
             new: empty_pin(),
             again: empty_pin(),
+            pin_len: DEFAULT_PIN_LEN,
             error: None,
             waiting: None,
             done: false,
@@ -121,7 +139,13 @@ pub fn forget_fields(ctx: &egui::Context, serial: &str) {
 }
 
 /// The checks made before anything is sent, with the message to show.
-pub fn check(current: &str, new: &str, again: &str) -> Result<(), String> {
+/// `pin_len` is the new PIN's `(min, max)` length in characters.
+pub fn check(
+    current: &str,
+    new: &str,
+    again: &str,
+    (min, max): (usize, usize),
+) -> Result<(), String> {
     if current.is_empty() || new.is_empty() || again.is_empty() {
         return Err(t!("change_pin.fill_all").into_owned());
     }
@@ -134,8 +158,8 @@ pub fn check(current: &str, new: &str, again: &str) -> Result<(), String> {
     if !new.bytes().all(|b| b.is_ascii_graphic()) {
         return Err(t!("change_pin.ascii").into_owned());
     }
-    if !(PIN_MIN_CHARS..=PIN_MAX_CHARS).contains(&new.chars().count()) {
-        return Err(t!("change_pin.length").into_owned());
+    if !(min..=max).contains(&new.chars().count()) {
+        return Err(t!("change_pin.length", min = min, max = max).into_owned());
     }
     Ok(())
 }
@@ -290,7 +314,7 @@ pub fn change_pin_modal(
                     result = Some(ChangePinResult::Cancel);
                 }
                 if change || enter {
-                    match check(&state.current, &state.new, &state.again) {
+                    match check(&state.current, &state.new, &state.again, state.pin_len) {
                         Ok(()) => result = Some(ChangePinResult::Submit),
                         Err(e) => state.error = Some(e),
                     }
@@ -321,43 +345,78 @@ mod tests {
     #[test]
     fn checks_before_sending() {
         let _l = crate::test_locale("en");
-        assert_eq!(check("1234", "5678", "5678"), Ok(()));
+        assert_eq!(check("1234", "5678", "5678", DEFAULT_PIN_LEN), Ok(()));
         assert_eq!(
-            check("", "5678", "5678"),
+            check("", "5678", "5678", DEFAULT_PIN_LEN),
             Err(t!("change_pin.fill_all").into_owned())
         );
         assert_eq!(
-            check("1234", "5678", ""),
+            check("1234", "5678", "", DEFAULT_PIN_LEN),
             Err(t!("change_pin.fill_all").into_owned())
         );
         assert_eq!(
-            check("1234", "5678", "5679"),
+            check("1234", "5678", "5679", DEFAULT_PIN_LEN),
             Err(t!("change_pin.mismatch").into_owned())
         );
         assert_eq!(
-            check("1234", "1234", "1234"),
+            check("1234", "1234", "1234", DEFAULT_PIN_LEN),
             Err(t!("change_pin.same").into_owned())
         );
         assert_eq!(
-            check("1234", "567", "567"),
-            Err(t!("change_pin.length").into_owned())
+            check("1234", "567", "567", DEFAULT_PIN_LEN),
+            Err(t!("change_pin.length", min = 4, max = 64).into_owned())
         );
         let long = "7".repeat(PIN_MAX_CHARS + 1);
         assert_eq!(
-            check("1234", &long, &long),
-            Err(t!("change_pin.length").into_owned())
+            check("1234", &long, &long, DEFAULT_PIN_LEN),
+            Err(t!("change_pin.length", min = 4, max = 64).into_owned())
         );
         // The same accented letter can be different bytes on another
         // machine or keyboard: only printable ASCII, and no spaces.
         assert_eq!(
-            check("1234", "ăâđê", "ăâđê"),
+            check("1234", "ăâđê", "ăâđê", DEFAULT_PIN_LEN),
             Err(t!("change_pin.ascii").into_owned())
         );
         assert_eq!(
-            check("1234", "12 34", "12 34"),
+            check("1234", "12 34", "12 34", DEFAULT_PIN_LEN),
             Err(t!("change_pin.ascii").into_owned())
         );
-        assert_eq!(check("1234", "Ab#9-x", "Ab#9-x"), Ok(()));
+        assert_eq!(check("1234", "Ab#9-x", "Ab#9-x", DEFAULT_PIN_LEN), Ok(()));
+    }
+
+    /// A Castle token takes 8 to 16 characters, and the message says so.
+    #[test]
+    fn checks_the_tokens_own_pin_lengths() {
+        let _l = crate::test_locale("en");
+        let castle = (8, 16);
+        let length = t!("change_pin.length", min = 8, max = 16).into_owned();
+        assert!(length.contains("8 to 16"), "{length}");
+        assert_eq!(
+            check("1234", "1234567", "1234567", castle),
+            Err(length.clone())
+        );
+        assert_eq!(check("1234", "12345678", "12345678", castle), Ok(()));
+        let sixteen = "7".repeat(16);
+        assert_eq!(check("1234", &sixteen, &sixteen, castle), Ok(()));
+        let long = "7".repeat(17);
+        assert_eq!(check("1234", &long, &long, castle), Err(length));
+    }
+
+    #[test]
+    fn a_castle_dialog_refuses_a_short_new_pin() {
+        let _l = crate::test_locale("en");
+        let mut d = ChangePin {
+            pin_len: (8, 16),
+            ..dialog()
+        };
+        d.current.push_str("1234");
+        d.new.push_str("5678");
+        d.again.push_str("5678");
+        let mut h = harness(d, PinState::Ok);
+        click(&mut h, &t!("change_pin.change"));
+        assert!(h.state().2.is_none(), "nothing is sent");
+        let length = t!("change_pin.length", min = 8, max = 16);
+        assert!(h.query_by_label(&length).is_some());
     }
 
     #[test]

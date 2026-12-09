@@ -337,7 +337,7 @@ pub fn change_pin(look: &str) -> crate::pages::change_pin::ChangePin {
             d.current.push_str("123456");
             d.new.push_str("246810");
             d.again.push_str("246801");
-            d.error = check(&d.current, &d.new, &d.again).err();
+            d.error = check(&d.current, &d.new, &d.again, d.pin_len).err();
         }
         "done" => d.finish(Ok(())),
         _ => {}
