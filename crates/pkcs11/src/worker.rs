@@ -894,11 +894,26 @@ mod pin_change_tests {
 
     #[test]
     fn castle_pin_change_needs_bundled_and_model() {
-        assert!(castle_pin_change("ePass2003 Castle", &ModuleSource::Bundled));
-        assert!(castle_pin_change("ePass2003 Castle  ", &ModuleSource::Bundled));
-        assert!(!castle_pin_change("PKCS#15 emulated", &ModuleSource::Bundled));
-        assert!(!castle_pin_change("ePass2003 Castle", &ModuleSource::System));
-        assert!(!castle_pin_change("ePass2003 Castle", &ModuleSource::Custom));
+        assert!(castle_pin_change(
+            "ePass2003 Castle",
+            &ModuleSource::Bundled
+        ));
+        assert!(castle_pin_change(
+            "ePass2003 Castle  ",
+            &ModuleSource::Bundled
+        ));
+        assert!(!castle_pin_change(
+            "PKCS#15 emulated",
+            &ModuleSource::Bundled
+        ));
+        assert!(!castle_pin_change(
+            "ePass2003 Castle",
+            &ModuleSource::System
+        ));
+        assert!(!castle_pin_change(
+            "ePass2003 Castle",
+            &ModuleSource::Custom
+        ));
     }
 
     fn castle() -> FreshToken<'static> {
