@@ -3,6 +3,7 @@
 
 mod backend;
 mod events;
+pub mod https;
 mod origin;
 pub mod policy;
 mod routes;

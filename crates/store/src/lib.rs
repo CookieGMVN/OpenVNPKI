@@ -128,6 +128,11 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), StoreError> 
     Ok(())
 }
 
+/// Writes a private file (such as a key) atomically, owner-only.
+pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+    atomic_write(path, bytes)
+}
+
 /// Loads JSON from `path`. Missing file gives `None`; a corrupt file is moved
 /// to `<name>.bad` and also gives `None`.
 fn load_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, StoreError> {
