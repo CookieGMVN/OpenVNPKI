@@ -7,9 +7,14 @@ module, opensc-castle-pkcs11.so, that links libopensc statically.
 
 The card-epass2003.c and cardctl.h hunks add an MSCP mode in which RSA
 keys are addressed by their raw vendor handle (0xA000 | key_ref) and
-erase and key writing are refused. They are taken unchanged from OpenSC
-pull request #3835 by Manoel Neto <manoelneto@ufc.br>,
+erase and key writing are refused. They are taken from OpenSC pull
+request #3835 by Manoel Neto <manoelneto@ufc.br>,
 https://github.com/OpenSC/OpenSC/pull/3835 (LGPL-2.1-or-later).
+
+OVNP added to card-epass2003.c, in MSCP mode only: the user PIN's max
+tries are read from 3F00/2003/9F00 (where Castle keeps them) instead of
+3F00/5015/9F00, a new user PIN outside 8..16 characters is refused before
+anything is sent, and SC_CARDCTL_GET_MODEL answers "ePass2003 Castle".
 
 Copyright (C) 2026 OpenVNPKI contributors
 Copyright (C) 2026 Manoel Neto (card-epass2003.c and cardctl.h hunks)
@@ -150,10 +155,18 @@ index 96ace28..d6576a1 100644
  if ENABLE_ZLIB
  noinst_PROGRAMS += compression
 diff --git a/src/libopensc/card-epass2003.c b/src/libopensc/card-epass2003.c
-index 2b88404..69f49cd 100644
+index 2b88404..b74feee 100644
 --- a/src/libopensc/card-epass2003.c
 +++ b/src/libopensc/card-epass2003.c
-@@ -112,6 +112,7 @@ typedef struct epass2003_exdata_st {
+@@ -46,6 +46,7 @@
+ #include "internal.h"
+ #include "asn1.h"
+ #include "cardctl.h"
++#include "ftcastle-parse.h"
+ 
+ /*
+  * See https://github.com/OpenSC/OpenSC/issues/2572
+@@ -112,6 +113,7 @@ typedef struct epass2003_exdata_st {
  	unsigned char bFipsCertification;	/* fips mode Alg */
  	unsigned char currAlg;		/* current Alg */
  	unsigned int  ecAlgFlags; 	/* Ec Alg mechanism type*/
@@ -161,7 +174,7 @@ index 2b88404..69f49cd 100644
  } epass2003_exdata;
  
  #define REVERSE_ORDER4(x)	(			  \
-@@ -2051,8 +2052,13 @@ epass2003_set_security_env(struct sc_card *card, const sc_security_env_t * env,
+@@ -2051,8 +2053,13 @@ epass2003_set_security_env(struct sc_card *card, const sc_security_env_t * env,
  	*p++ = 0x81;
  	*p++ = 0x02;
  
@@ -177,7 +190,7 @@ index 2b88404..69f49cd 100644
  	*p++ = fid >> 8;
  	*p++ = fid & 0xff;
  	r = (int)(p - sbuf);
-@@ -3018,6 +3024,24 @@ epass2003_card_ctl(struct sc_card *card, unsigned long cmd, void *ptr)
+@@ -3018,6 +3025,24 @@ epass2003_card_ctl(struct sc_card *card, unsigned long cmd, void *ptr)
  	LOG_FUNC_CALLED(card->ctx);
  
  	sc_log(card->ctx, "cmd is %0lx", cmd);
@@ -202,7 +215,7 @@ index 2b88404..69f49cd 100644
  	switch (cmd) {
  	case SC_CARDCTL_ENTERSAFE_WRITE_KEY:
  		return epass2003_write_key(card, (sc_epass2003_wkey_data *) ptr);
-@@ -3027,6 +3051,15 @@ epass2003_card_ctl(struct sc_card *card, unsigned long cmd, void *ptr)
+@@ -3027,6 +3052,23 @@ epass2003_card_ctl(struct sc_card *card, unsigned long cmd, void *ptr)
  		return epass2003_erase_card(card);
  	case SC_CARDCTL_GET_SERIALNR:
  		return epass2003_get_serialnr(card, (sc_serial_number_t *) ptr);
@@ -215,9 +228,54 @@ index 2b88404..69f49cd 100644
 +		((epass2003_exdata *)card->drv_data)->mscp_mode =
 +				(ptr == NULL || *(int *)ptr != 0) ? 1 : 0;
 +		return SC_SUCCESS;
++	case SC_CARDCTL_GET_MODEL:
++		/* Lets a PKCS#11 caller tell a Castle token (whose user PIN this
++		 * driver can change) from other ePass2003 cards. */
++		if (ptr && card->drv_data && ((epass2003_exdata *)card->drv_data)->mscp_mode) {
++			*(char **)ptr = FTCASTLE_MODEL;
++			return SC_SUCCESS;
++		}
++		return SC_ERROR_NOT_SUPPORTED;
  	default:
  		return SC_ERROR_NOT_SUPPORTED;
  	}
+@@ -3056,9 +3098,21 @@ get_external_key_maxtries(struct sc_card *card, unsigned char *maxtries)
+ 		SC_PATH_TYPE_PATH,
+ 		{{0}, 0}
+ 	};
++	/* An MSCP (Feitian Castle) personalization keeps the max-tries file in
++	 * its own DF 2003, where the vendor driver reads it too ("08 08" on a
++	 * MATBAO-CA token: user and SO PIN, 8 tries each). */
++	static const sc_path_t mscp_file_path = {
++		{0x3f, 0x00, 0x20, 0x03, 0x9f, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 6,
++		0,
++		0,
++		SC_PATH_TYPE_PATH,
++		{{0}, 0}
++	};
++	epass2003_exdata *exdata = (epass2003_exdata *)card->drv_data;
+ 	int ret;
+ 
+-	ret = sc_select_file(card, &file_path, NULL);
++	ret = sc_select_file(card,
++			exdata && exdata->mscp_mode ? &mscp_file_path : &file_path, NULL);
+ 	LOG_TEST_RET(card->ctx, ret, "select max counter file failed");
+ 
+ 	ret = sc_read_binary(card, 0, maxcounter, 2, 0);
+@@ -3224,6 +3278,13 @@ epass2003_pin_cmd(struct sc_card *card, struct sc_pin_cmd_data *data, int *tries
+ 				data->pin1.len);
+ 		LOG_TEST_RET(card->ctx, r, "verify pin failed");
+ 	} else if (data->cmd == SC_PIN_CMD_CHANGE || data->cmd == SC_PIN_CMD_UNBLOCK) { /* change */
++		/* Castle: a new PIN the CA's own software would refuse never
++		 * reaches the card, and the old PIN is not tried either. */
++		if (data->cmd == SC_PIN_CMD_CHANGE && card->drv_data
++				&& ((epass2003_exdata *)card->drv_data)->mscp_mode
++				&& !ftcastle_new_pin_len_ok(data->pin2.len))
++			LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_PIN_LENGTH);
++
+ 		r = external_key_auth(card, kid, (unsigned char *)data->pin1.data,
+ 				data->pin1.len);
+ 		LOG_TEST_RET(card->ctx, r, "verify pin failed");
 diff --git a/src/libopensc/cardctl.h b/src/libopensc/cardctl.h
 index 6b898e4..7aadc93 100644
 --- a/src/libopensc/cardctl.h

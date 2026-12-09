@@ -374,3 +374,9 @@ ftcastle_pin_tries(const struct ftcastle_tokeninfo *ti)
 		return 1;
 	return -1;
 }
+
+int
+ftcastle_new_pin_len_ok(size_t len)
+{
+	return len >= FTCASTLE_NEW_PIN_MIN && len <= FTCASTLE_NEW_PIN_MAX;
+}

@@ -150,6 +150,24 @@ int ftcastle_parse_tokeninfo(const unsigned char *buf, size_t len, struct ftcast
  * PIN is locked and 1 when it is the final try. */
 int ftcastle_pin_tries(const struct ftcastle_tokeninfo *ti);
 
+/*
+ * User PIN change on a Castle token (card-epass2003.c, MSCP mode).
+ *
+ * The model card-epass2003.c reports for a Castle token, so a PKCS#11
+ * caller can tell it apart from other ePass2003 cards.
+ *
+ * New PIN length: the CA's own software takes PINs of 8 to 255 characters
+ * (its PIN dialog and token init check that), and card-epass2003.c handles
+ * at most 16 (internal_sanitize_pin_info()). A new PIN outside 8..16 is
+ * refused before anything reaches the card.
+ */
+#define FTCASTLE_MODEL			"ePass2003 Castle"
+#define FTCASTLE_NEW_PIN_MIN		8
+#define FTCASTLE_NEW_PIN_MAX		16
+
+/* True when a new user PIN of `len` bytes may be written. */
+int ftcastle_new_pin_len_ok(size_t len);
+
 /* A view into the caller's buffer; ptr is NULL when absent. */
 struct ftcastle_bytes {
 	const unsigned char *ptr;

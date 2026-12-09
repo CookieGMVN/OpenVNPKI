@@ -259,6 +259,9 @@ OVNP changed OpenSC in these ways (opensc-$OPENSC_TAG-castle.patch):
 - changed card-epass2003.c and cardctl.h to address RSA keys by their
   vendor handle and to refuse erasing or writing keys, taken from OpenSC
   pull request #3835 by Manoel Neto;
+- changed card-epass2003.c so the user PIN of a Castle token can be
+  changed: max tries are read from 3F00/2003/9F00, new PINs outside 8 to 16
+  characters are refused, and the model reads "ePass2003 Castle";
 - built this module with libopensc linked in statically.
 
 OpenSC is licensed under the GNU Lesser General Public License, version 2.1

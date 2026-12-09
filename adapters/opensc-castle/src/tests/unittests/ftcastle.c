@@ -951,6 +951,19 @@ test_entry_is(void **state)
 	assert_false(ftcastle_entry_is(&dir.entries[6], "tkinfdir", NULL));
 }
 
+/* ---------- PIN change ---------- */
+
+static void
+test_new_pin_len_ok(void **state)
+{
+	assert_false(ftcastle_new_pin_len_ok(0));
+	assert_false(ftcastle_new_pin_len_ok(7));
+	assert_true(ftcastle_new_pin_len_ok(8));
+	assert_true(ftcastle_new_pin_len_ok(16));
+	assert_false(ftcastle_new_pin_len_ok(17));
+	assert_string_equal(FTCASTLE_MODEL, "ePass2003 Castle");
+}
+
 int
 main(void)
 {
@@ -987,6 +1000,7 @@ main(void)
 		cmocka_unit_test(test_tokeninfo_pin_flags),
 		cmocka_unit_test(test_pin_tries_from_flags),
 		cmocka_unit_test(test_entry_is),
+		cmocka_unit_test(test_new_pin_len_ok),
 	};
 
 	return cmocka_run_group_tests(tests, NULL, NULL);
