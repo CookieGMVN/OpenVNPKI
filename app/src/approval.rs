@@ -935,8 +935,7 @@ pub fn approval_modal(
 
                     for w in doc.details.iter().flat_map(|d| &d.warnings) {
                         ui.add(
-                            egui::Label::new(RichText::new(warning_text(w)).color(pal.warn))
-                                .wrap(),
+                            egui::Label::new(RichText::new(warning_text(w)).color(pal.warn)).wrap(),
                         );
                     }
 
@@ -1392,7 +1391,10 @@ pub mod tests {
             kind: DocumentKind::EInvoice,
             size_bytes: 4198,
             rows: vec![
-                row(DetailLabel::Document, "Hóa đơn giá trị gia tăng 1C26TAA #185"),
+                row(
+                    DetailLabel::Document,
+                    "Hóa đơn giá trị gia tăng 1C26TAA #185",
+                ),
                 row(DetailLabel::Buyer, "CÔNG TY CP XYZ"),
                 row(DetailLabel::Amount, "12.540.000 ₫"),
             ],
@@ -1429,7 +1431,10 @@ pub mod tests {
         assert!(h.query_by_label(&read).is_some(), "{read} missing");
         assert!(h.query_by_label(&described).is_none());
         let h = harness(pending(PinState::Ok, RememberPin::Never));
-        assert!(h.query_by_label(&described).is_some(), "{described} missing");
+        assert!(
+            h.query_by_label(&described).is_some(),
+            "{described} missing"
+        );
         assert!(h.query_by_label(&read).is_none());
     }
 
@@ -2127,22 +2132,24 @@ pub mod tests {
         let mut p = pdf_pending((DetailLabel::TimestampDefault, "tsa.ca.gov.vn"), false);
         p.autofocus_at = Some(Instant::now());
         let height = 300.0;
-        let mut h = Harness::builder().with_size([480.0, height]).build_ui_state(
-            {
-                let mut fonts_ready = false;
-                move |ui, p: &mut PendingApproval| {
-                    if !fonts_ready {
-                        crate::fonts::install_fonts(ui.ctx());
-                        theme::apply_theme(ui.ctx(), false);
-                        fonts_ready = true;
-                        return;
+        let mut h = Harness::builder()
+            .with_size([480.0, height])
+            .build_ui_state(
+                {
+                    let mut fonts_ready = false;
+                    move |ui, p: &mut PendingApproval| {
+                        if !fonts_ready {
+                            crate::fonts::install_fonts(ui.ctx());
+                            theme::apply_theme(ui.ctx(), false);
+                            fonts_ready = true;
+                            return;
+                        }
+                        let pal = theme::palette(false);
+                        let _ = approval_modal(ui, p, &pal);
                     }
-                    let pal = theme::palette(false);
-                    let _ = approval_modal(ui, p, &pal);
-                }
-            },
-            p,
-        );
+                },
+                p,
+            );
         h.run_steps(12);
         let label = t!("sign.pin").into_owned();
         let pin = h.get_by_label(&label);

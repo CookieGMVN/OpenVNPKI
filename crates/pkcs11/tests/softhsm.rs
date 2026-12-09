@@ -84,9 +84,9 @@ fn rsa_signature_verifies() {
 
 #[test]
 fn ec_signature_verifies() {
+    use p256::ecdsa::signature::hazmat::PrehashVerifier;
     use p256::ecdsa::{Signature, VerifyingKey};
     use p256::pkcs8::DecodePublicKey;
-    use p256::ecdsa::signature::hazmat::PrehashVerifier;
     let Some(h) = handle() else { return };
     let c = ec_cert(h);
     let d = digest();

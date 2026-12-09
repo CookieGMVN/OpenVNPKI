@@ -14,9 +14,7 @@ use cryptoki::object::{Attribute, AttributeType, ObjectClass};
 use cryptoki::session::{Session, UserType};
 use cryptoki::slot::Slot;
 use cryptoki::types::AuthPin;
-use ovnp_core::{
-    CertId, CertInfo, DigestAlg, KeyKind, OvnpError, PinState, SignResult, TokenInfo,
-};
+use ovnp_core::{CertId, CertInfo, DigestAlg, KeyKind, OvnpError, PinState, SignResult, TokenInfo};
 use x509_parser::prelude::{FromDer, X509Certificate};
 use zeroize::Zeroizing;
 
@@ -177,7 +175,11 @@ impl TokenHandle {
     /// A new event stream; each call gets its own receiver.
     pub fn subscribe(&self) -> Receiver<TokenEvent> {
         let (tx, rx) = mpsc::channel();
-        self.shared.lock().expect("shared lock").subscribers.push(tx);
+        self.shared
+            .lock()
+            .expect("shared lock")
+            .subscribers
+            .push(tx);
         rx
     }
 
@@ -272,10 +274,8 @@ impl Worker {
                     reply,
                 }) => {
                     let result = self.sign(&cert, alg, &digest, &pin);
-                    let pin_failed = matches!(
-                        result,
-                        Err(OvnpError::PinIncorrect | OvnpError::PinLocked)
-                    );
+                    let pin_failed =
+                        matches!(result, Err(OvnpError::PinIncorrect | OvnpError::PinLocked));
                     if pin_failed {
                         // Refresh counters before replying, so a caller that
                         // reads `tokens()` right after sees FinalTry/Locked,
@@ -632,9 +632,7 @@ fn assemble<E: std::fmt::Display>(
         let key = slot_key(&t);
         let cached = old.iter().find(|o| slot_key(o) == key);
         t.certs = match cached {
-            Some(o) if !retry.contains(&key) && !replugged.contains(&t.serial) => {
-                o.certs.clone()
-            }
+            Some(o) if !retry.contains(&key) && !replugged.contains(&t.serial) => o.certs.clone(),
             _ => match read(&t) {
                 Ok(c) => c,
                 Err(e) => {
@@ -768,7 +766,9 @@ fn sign_in_session(
     pin: &str,
 ) -> Result<Vec<u8>, OvnpError> {
     let secret = AuthPin::from(Zeroizing::new(pin.to_owned()).as_str());
-    session.login(UserType::User, Some(&secret)).map_err(map_err)?;
+    session
+        .login(UserType::User, Some(&secret))
+        .map_err(map_err)?;
     let handle = session
         .find_objects(&[
             Attribute::Class(ObjectClass::PRIVATE_KEY),
@@ -849,9 +849,7 @@ fn map_err(e: P11Error) -> OvnpError {
             | RvError::TokenNotPresent
             | RvError::TokenNotRecognized
             | RvError::SlotIdInvalid
-            | RvError::SessionHandleInvalid => {
-                OvnpError::TokenRemoved
-            }
+            | RvError::SessionHandleInvalid => OvnpError::TokenRemoved,
             other => OvnpError::Pkcs11(format!("{other:?}")),
         },
         // Library-level failures carry no secrets, but keep the text short.
@@ -1054,7 +1052,11 @@ mod pin_change_tests {
         }
         // Anything else, unplugging included, may have happened after
         // the token took the new PIN.
-        for rv in [RvError::DeviceRemoved, RvError::DeviceError, RvError::GeneralError] {
+        for rv in [
+            RvError::DeviceRemoved,
+            RvError::DeviceError,
+            RvError::GeneralError,
+        ] {
             assert!(matches!(e(rv), OvnpError::PinChangeUnclear(_)), "{rv:?}");
         }
     }
@@ -1223,19 +1225,31 @@ mod tests {
     fn duplicated_token_is_not_read_again_once_cached() {
         let old = [token_on("S1", "/x/vendor.dylib", 3)];
         let mut reads = 0;
-        let a = assemble(seen_twice(), &old, &HashSet::new(), &[], rank_by_name, |_| {
-            reads += 1;
-            Ok::<_, String>(Vec::new())
-        });
+        let a = assemble(
+            seen_twice(),
+            &old,
+            &HashSet::new(),
+            &[],
+            rank_by_name,
+            |_| {
+                reads += 1;
+                Ok::<_, String>(Vec::new())
+            },
+        );
         assert_eq!(reads, 0, "only the kept copy is read, and it is cached");
         assert_eq!(a.tokens, old);
     }
 
     #[test]
     fn slot_event_from_the_dropped_module_counts_as_replug() {
-        let a = assemble(seen_twice(), &[], &HashSet::new(), &[], rank_by_name, |_| {
-            Ok::<_, String>(Vec::new())
-        });
+        let a = assemble(
+            seen_twice(),
+            &[],
+            &HashSet::new(),
+            &[],
+            rank_by_name,
+            |_| Ok::<_, String>(Vec::new()),
+        );
         assert_eq!(a.tokens.len(), 1);
         let events = [(PathBuf::from("/x/opensc-pkcs11.so"), 0)];
         assert_eq!(replugged(&a.seen, &events), ["S1"]);
