@@ -42,6 +42,22 @@ extern "C" {
 #define FTCASTLE_DIR_MAX_ENTRIES	64
 #define FTCASTLE_FOLDER_FID		0xFFFFu
 #define FTCASTLE_PKCS11_FOLDER		"pkcs11"
+#define FTCASTLE_TKINFDIR_FOLDER	"tkinfdir"
+
+/* Token info (EF 2003/2440, folder tkinfdir): the vendor middleware reads
+ * the first 32 bytes as the CK_TOKEN_INFO label and a u32 little-endian
+ * flag word at offset 32 (PKCS#11 CKF_* token flags). */
+#define FTCASTLE_TOKENINFO_LABEL_LEN	32
+#define FTCASTLE_TOKENINFO_FLAGS_OFF	32
+#define FTCASTLE_TOKENINFO_MIN_LEN	(FTCASTLE_TOKENINFO_FLAGS_OFF + 4)
+
+/* CKF_* bits of the token info flag word that concern the user PIN.
+ * The vendor driver ORs them into CK_TOKEN_INFO.flags. */
+#define FTCASTLE_CKF_USER_PIN_INITIALIZED	0x00000008u
+#define FTCASTLE_CKF_USER_PIN_COUNT_LOW		0x00010000u
+#define FTCASTLE_CKF_USER_PIN_FINAL_TRY		0x00020000u
+#define FTCASTLE_CKF_USER_PIN_LOCKED		0x00040000u
+#define FTCASTLE_CKF_USER_PIN_TO_BE_CHANGED	0x00080000u
 
 /* Return codes. Everything except FTCASTLE_OK means "do not use". */
 #define FTCASTLE_OK			0
@@ -110,6 +126,29 @@ int ftcastle_parse_dir(const unsigned char *buf, size_t len, struct ftcastle_dir
 
 /* True for a file (not folder) entry inside the "pkcs11" folder. */
 int ftcastle_entry_is_pkcs11_object(const struct ftcastle_dir_entry *entry);
+
+/* True for the file entry `folder`/`name` (for example tkinfdir/tokeninfo). */
+int ftcastle_entry_is(const struct ftcastle_dir_entry *entry,
+		const char *folder, const char *name);
+
+/*
+ * Token info (EF 2003/2440). The label is the 32-byte field at offset 0,
+ * NUL-terminated in out->label and with trailing spaces removed; control
+ * characters become '?'. The flags are the u32 at offset 32.
+ *
+ * Errors: a buffer shorter than FTCASTLE_TOKENINFO_MIN_LEN is truncated.
+ */
+struct ftcastle_tokeninfo {
+	char label[FTCASTLE_TOKENINFO_LABEL_LEN + 1];
+	int has_flags;
+	uint32_t flags;
+};
+
+int ftcastle_parse_tokeninfo(const unsigned char *buf, size_t len, struct ftcastle_tokeninfo *out);
+
+/* PIN tries left that the token info states: -1 when unknown, 0 when the
+ * PIN is locked and 1 when it is the final try. */
+int ftcastle_pin_tries(const struct ftcastle_tokeninfo *ti);
 
 /* A view into the caller's buffer; ptr is NULL when absent. */
 struct ftcastle_bytes {

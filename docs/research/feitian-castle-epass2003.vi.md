@@ -34,7 +34,7 @@ Các CA khác dùng phần mềm trung gian dựa trên Castle nhiều khả nă
 
 ## Chúng tôi đã xem bằng cách nào
 
-Chúng tôi đọc cấu trúc tệp bằng OpenSC 0.27.1 (`opensc-explorer`), chỉ dùng SELECT, LIST FILES và READ BINARY. Không gửi PIN và không ghi gì vào token. Chúng tôi không dịch ngược hay decompile phần mềm nào của nhà cung cấp, chỉ đọc các chuỗi ký tự trong công cụ Windows để biết nhà cung cấp là ai. Sau đó, chủ token đã ghi lại một lần đăng nhập và một lần ký do chính trình điều khiển của CA thực hiện trên Windows (xem [bên dưới](#một-phiên-ký-cho-thấy-gì)).
+Chúng tôi đọc cấu trúc tệp bằng OpenSC 0.27.1 (`opensc-explorer`), chỉ dùng SELECT, LIST FILES và READ BINARY. Không gửi PIN và không ghi gì vào token. Chúng tôi không dịch ngược hay decompile phần mềm nào của nhà cung cấp, chỉ đọc các chuỗi ký tự trong công cụ Windows để biết nhà cung cấp là ai. (Sau đó chúng tôi đã phân tích tĩnh DLL PKCS#11; xem [Module PKCS#11 của MATBAO-CA](#module-pkcs11-của-matbao-ca).) Sau đó, chủ token đã ghi lại một lần đăng nhập và một lần ký do chính trình điều khiển của CA thực hiện trên Windows (xem [bên dưới](#một-phiên-ký-cho-thấy-gì)).
 
 ## Cấu trúc tệp
 
@@ -101,11 +101,11 @@ Chứng thư, khóa công khai và phần mô tả khóa bí mật đều đọc
 
 ## Một phiên ký cho thấy gì
 
-Chủ token đã ghi lại các lệnh gửi tới thẻ trong lúc trình điều khiển PKCS#11 cho Windows của chính CA (`matbaoca_csp11_v1.dll`, 64-bit, một module gộp cả CSP lẫn PKCS#11) đăng nhập một lần và ký một lần. Công cụ ghi, [`tools/castle-capture/`](../../tools/castle-capture/), chỉ bọc hàm `SCardTransmit`. Chúng tôi không dịch ngược trình điều khiển.
+Chủ token đã ghi lại các lệnh gửi tới thẻ trong lúc trình điều khiển PKCS#11 cho Windows của chính CA (`matbaoca_csp11_v1.dll`, 64-bit, một module gộp cả CSP lẫn PKCS#11) đăng nhập một lần và ký một lần. Công cụ ghi, [`tools/castle-capture/`](../../tools/castle-capture/), chỉ bọc hàm `SCardTransmit`. Khi làm bản ghi này chúng tôi không dịch ngược trình điều khiển; sau đó chúng tôi đã phân tích tĩnh nó, xem [Module PKCS#11 của MATBAO-CA](#module-pkcs11-của-matbao-ca).
 
 Mọi lệnh sau bước bắt tay đều đi qua kênh secure messaging, được mã hóa và gắn MAC. Bước bắt tay giống hệt bước mà trình điều khiển `epass2003` của OpenSC thực hiện (`80 50` INITIALIZE UPDATE, rồi `84 82 03 00` xác thực hai chiều), và dùng AES với các khóa mặc định đã công khai trong mã nguồn OpenSC. Vì vậy ai ghi được lưu lượng USB cũng giải mã được toàn bộ phiên.
 
-Không có lệnh VERIFY nào. Để gửi PIN, trình điều khiển xin một chuỗi challenge 8 byte (`84 00 00 08`) rồi trả lời bằng một cryptogram 8 byte trong lệnh EXTERNAL AUTHENTICATE với khóa số 1 (`82 01 81`). Đây cũng là cặp lệnh mà trình điều khiển `epass2003` của OpenSC dùng. Nhưng cách OpenSC biến PIN thành khóa (3DES với khóa là SHA-1 của PIN), cùng hai biến thể gần với nó, đều không tạo ra đúng cryptogram đã ghi được. Castle suy ra khóa theo cách khác, và chúng tôi vẫn chưa biết là cách nào.
+Không có lệnh VERIFY nào. Để gửi PIN, trình điều khiển xin một chuỗi challenge 8 byte (`84 00 00 08`) rồi trả lời bằng một cryptogram 8 byte trong lệnh EXTERNAL AUTHENTICATE với khóa số 1 (`82 01 81`). Đây cũng là cặp lệnh mà trình điều khiển `epass2003` của OpenSC dùng. Nhưng cách OpenSC biến PIN thành khóa (3DES với khóa là SHA-1 của PIN), cùng hai biến thể gần với nó, đều không tạo ra đúng cryptogram đã ghi được. Castle suy ra khóa theo cách khác; phần phân tích DLL bên dưới đã tìm ra cách đó.
 
 Khi ký, lệnh MANAGE SECURITY ENVIRONMENT `22 41 B6` mang `80 01 82` (thuật toán) và `81 02 A0 20`, tức tham chiếu tới tệp khóa `A020`. Đó đúng là giá trị của thuộc tính riêng `0x80000100` trong `prvk0001`, nên thuộc tính này chính là tham chiếu khóa.
 
@@ -115,6 +115,18 @@ Trình điều khiển còn gửi các lệnh GET DATA từ `CA 01 81` đến `0
 
 Đường ký của trình điều khiển `epass2003` trong OpenSC thì khác. Nó tính RSA thô (`22 41 B8`, thuật toán `84`, `2A 80 86`), và tính tệp khóa theo công thức `0x2900 + 0x20 × chỉ số`, nên không trỏ tới `A020` được.
 
+## Module PKCS#11 của MATBAO-CA
+
+Ngày 10/12/2026, chúng tôi phân tích tĩnh `matbaoca_csp11_v1.dll` (PE32+ x86-64, 1.464.848 byte, SHA-256 `a093173e4b929c9818adcd01d96d6a66a8b5eefa18f994bdce7dc002ecbe2bd0`). Chúng tôi không chạy nó. Tệp xuất ba giao diện cùng lúc: CSP của CryptoAPI (`CPAcquireContext`, …), PKCS#11 (`C_Initialize`, …) và minidriver cho thẻ (`CardAcquireContext`, `GetKeyStorageInterface`), cùng vài hàm phụ `eb_*`. Tên RTTI của C++ (`CToken2003`, `CStore2003`, `CFileSystem2003`, `AuthManager2003`, `CFileCacheShm`, …) là các lớp trong bộ SDK Castle của Feitian.
+
+Nó xác nhận cấu trúc tệp chúng tôi đã đọc từ token. Hàm mount của hệ thống tệp chọn `3F00` và `3F00/2003`, đọc `2F01` (15 byte) và `6F01` (1500 byte), và làm việc với các thư mục `mscp`, `internal`, `tkinfdir`, `pkcs11`, các tệp `cmapfile` (2400), `containermap` (2420), `tokeninfo` (2440), `cardid` (2460), cùng các tệp đối tượng `pkcs11/{cert,pubk,prvk,seck,data}NNNN`.
+
+`tokeninfo` bắt đầu bằng nhãn 32 byte và một từ cờ 32-bit little-endian ở offset 0x20. DLL chép nhãn vào `CK_TOKEN_INFO.label`, OR các cờ vào `CK_TOKEN_INFO.flags` với `0x40d`, và báo `ulMinPinLen` là 8, `ulMaxPinLen` là 0xFF. Nhà sản xuất là `MATBAO-CA`, model là `ePass2003`; `cardid` cung cấp số sê-ri 14 byte.
+
+Cryptogram của PIN giờ đã rõ. `AuthManager2003` xin token một challenge 8 byte, suy ra khóa 3DES 24 byte là `SHA-1(PIN)` nối với độ dài PIN dạng số 32-bit big-endian, mã hóa challenge bằng khóa đó (ECB, một khối), rồi gửi kết quả trong EXTERNAL AUTHENTICATE với tham chiếu khóa `0x401` cho PIN người dùng (`0x402` cho PIN SO). Chúng tôi kiểm tra bằng cách giả lập chính đoạn mã của DLL: các hàm SHA-1 của nó khớp với `hashlib.sha1` trên nhiều đầu vào, và hàm 3DES khớp với PyCryptodome với khóa suy ra được. Hàm `hash_data()` trong `card-epass2003.c` của OpenSC suy ra đúng khóa đó (SHA-1, rồi `REVERSE_ORDER4(datalen)`), nên bước đăng nhập chuẩn đã chạy được trên token.
+
+Khi ký, DLL dựng MANAGE SECURITY ENVIRONMENT `22 41 B6` với `80 01 <mã thuật toán> 81 02 <mã khóa>`, băm bằng PERFORM SECURITY OPERATION `2A 90 <…>`, và ký bằng `2A 9E 9A`, đúng như bản ghi cho thấy. Bảng tra khóa của nó gán khóa bí mật cho mã `0xA020` và khóa công khai cho `0x8000`, khớp với thuộc tính riêng `0x80000100`.
+
 ## Các bản Castle khác
 
 Trình điều khiển macOS của VNPT-CA (SecureMetric, bản nhị phân universal, chỉ ký ad-hoc) hiện một khe trống với token MATBAO-CA này. Có vẻ mỗi bản Castle bị khóa với CA của nó.
@@ -123,16 +135,17 @@ Các tệp header trong bộ SDK Castle chung của Feitian định nghĩa `CKA_
 
 ## Những gì còn chưa biết
 
-1. Castle suy ra khóa đăng nhập từ PIN như thế nào. Bản ghi không khớp với cách nào chúng tôi biết. Pull request [#3835](https://github.com/OpenSC/OpenSC/pull/3835) của OpenSC cho biết một token ePass2003 có cấu trúc Castle chấp nhận bước kiểm tra PIN chuẩn của trình điều khiển `epass2003` trong OpenSC, nên có thể chúng tôi không cần đến cách của nhà cung cấp. Ngày 07/12/2026, một token MATBAO-CA đã chấp nhận cách này ngay lần đầu. Chưa biết mọi bản Castle có như vậy không. Mỗi cryptogram sai sẽ mất một lượt thử PIN, nên tuyệt đối đừng thử đoán trên token thật.
+1. Mọi bản Castle có suy ra khóa đăng nhập như vậy không. DLL của MATBAO-CA thì có, và ngày 07/12/2026 một token MATBAO-CA đã chấp nhận bước kiểm tra PIN chuẩn của trình điều khiển `epass2003` trong OpenSC, vốn suy ra cùng khóa đó, ngay lần đầu. Chưa biết mọi bản Castle có như vậy không. Mỗi cryptogram sai sẽ mất một lượt thử PIN, nên tuyệt đối đừng thử đoán trên token thật.
 2. Cách đưa cho token một giá trị băm đã tính ở nơi khác, thay vì gửi cả văn bản.
 3. Bản Castle của các CA khác có dùng cùng cấu trúc và cùng cách suy ra khóa từ PIN hay không.
-4. `tokeninfo`, `cardid` và `containermap` có ý nghĩa gì.
+4. `containermap` có ý nghĩa gì, và `cardid` còn chứa gì. `tokeninfo` thì đã rõ: một nhãn và một từ cờ.
 
 ## OVNP dùng những điều này thế nào
 
 1. Một trình giả lập OpenSC cho cấu trúc này, nằm ở [`adapters/opensc-castle/`](../../adapters/opensc-castle/). Nó tìm DF `ENTERSAFE-ESPK`, đọc `6F01` và các đối tượng `pkcs11/*`, rồi đưa ra các chứng thư. Đã xong.
 2. Chức năng ký, chuyển từ pull request #3835. Trình giả lập thêm PIN người dùng và các khóa bí mật RSA (mã khóa lấy từ `0x80000100`), còn trình điều khiển `epass2003` gọi khóa theo tệp `0xA000 | key reference`. Việc ký dùng phép RSA thô của OpenSC, không dùng chuỗi lệnh `B6` / `82` / băm của nhà cung cấp. Đã xong: ngày 07/12/2026, một token MATBAO-CA đã đăng nhập bằng bước kiểm tra PIN chuẩn và ký được, chữ ký khớp với chứng thư.
-3. Đề xuất đưa trình giả lập vào OpenSC, để mọi người dùng OpenSC đều có.
+3. Đọc `tokeninfo` để lấy nhãn của chính token, và các cờ PIN khi token có ghi. Đã xong: trình giả lập quay về "Feitian Castle" khi tệp không có hoặc không đọc được.
+4. Đề xuất đưa trình giả lập vào OpenSC, để mọi người dùng OpenSC đều có.
 
 ## Nếu bạn muốn làm lại
 

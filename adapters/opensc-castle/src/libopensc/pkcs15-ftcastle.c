@@ -263,7 +263,7 @@ ftcastle_add_prkey(sc_pkcs15_card_t *p15card, const struct ftcastle_dir_entry *e
 }
 
 static int
-ftcastle_add_pin(sc_pkcs15_card_t *p15card)
+ftcastle_add_pin(sc_pkcs15_card_t *p15card, int tries_left)
 {
 	struct sc_pkcs15_auth_info info;
 	struct sc_pkcs15_object obj;
@@ -284,12 +284,48 @@ ftcastle_add_pin(sc_pkcs15_card_t *p15card)
 	info.attrs.pin.stored_length = 16;
 	info.attrs.pin.pad_char = 0x00;
 	sc_format_path(FTCASTLE_DF_PATH, &info.path);
-	info.tries_left = -1;
+	info.tries_left = tries_left;
 
 	strlcpy(obj.label, "PIN", sizeof(obj.label));
 	obj.flags = SC_PKCS15_CO_FLAG_PRIVATE;
 
 	return sc_pkcs15emu_add_pin_obj(p15card, &obj, &info);
+}
+
+/* Read and parse EF 3F00/2003/2440 (tkinfdir/tokeninfo) when the token has
+ * one. Returns 1 when parsed, 0 when absent, unreadable or malformed. */
+static int
+ftcastle_read_tokeninfo(sc_card_t *card, const struct ftcastle_dir *dir,
+		struct ftcastle_tokeninfo *ti)
+{
+	size_t i;
+
+	for (i = 0; i < dir->count; i++) {
+		const struct ftcastle_dir_entry *e = &dir->entries[i];
+		u8 fid[2], *data = NULL;
+		size_t data_len = 0;
+		int r;
+
+		if (!ftcastle_entry_is(e, FTCASTLE_TKINFDIR_FOLDER, "tokeninfo"))
+			continue;
+		fid[0] = (e->fid >> 8) & 0xFF;
+		fid[1] = e->fid & 0xFF;
+		r = ftcastle_read_ef(card, fid, 0, &data, &data_len);
+		if (r < 0) {
+			sc_log(card->ctx, "Castle: %04X tokeninfo not readable (%s), using defaults",
+					e->fid, sc_strerror(r));
+			return 0;
+		}
+		r = ftcastle_parse_tokeninfo(data, data_len, ti);
+		free(data);
+		if (r != FTCASTLE_OK) {
+			sc_log(card->ctx, "Castle: %04X tokeninfo is malformed (%d), using defaults",
+					e->fid, r);
+			return 0;
+		}
+		return 1;
+	}
+	return 0;
 }
 
 static int
@@ -298,11 +334,12 @@ ftcastle_init(sc_pkcs15_card_t *p15card)
 	sc_card_t *card = p15card->card;
 	sc_context_t *ctx = card->ctx;
 	struct ftcastle_dir *dir = NULL;
+	struct ftcastle_tokeninfo ti;
 	sc_serial_number_t serial;
 	char serial_hex[2 * SC_MAX_SERIALNR + 1];
 	u8 *table = NULL;
 	size_t table_len = 0, i;
-	int r, added = 0, prkeys = 0, mscp_on = 1;
+	int r, added = 0, prkeys = 0, mscp_on = 1, have_tokeninfo;
 
 	LOG_FUNC_CALLED(ctx);
 
@@ -327,6 +364,11 @@ ftcastle_init(sc_pkcs15_card_t *p15card)
 	if (dir->skipped)
 		sc_log(ctx, "Castle: skipped %"SC_FORMAT_LEN_SIZE_T"u malformed directory entries", dir->skipped);
 
+	/* Optional: the token's own label and PIN state flags (tkinfdir/tokeninfo). */
+	have_tokeninfo = ftcastle_read_tokeninfo(card, dir, &ti);
+	if (have_tokeninfo && ti.has_flags)
+		sc_log(ctx, "Castle: tokeninfo flags 0x%08X", (unsigned int)ti.flags);
+
 	/* The serial comes from the chip (GET DATA), so it is the same on
 	 * every read. Without it the token is not bound at all. */
 	memset(&serial, 0, sizeof(serial));
@@ -343,7 +385,8 @@ ftcastle_init(sc_pkcs15_card_t *p15card)
 	}
 
 	/* From here on p15card is modified: clean up on error */
-	set_string(&p15card->tokeninfo->label, FTCASTLE_TOKEN_LABEL);
+	set_string(&p15card->tokeninfo->label,
+			have_tokeninfo && ti.label[0] != '\0' ? ti.label : FTCASTLE_TOKEN_LABEL);
 	set_string(&p15card->tokeninfo->manufacturer_id, FTCASTLE_MANUFACTURER);
 	set_string(&p15card->tokeninfo->serial_number, serial_hex);
 	if (!p15card->tokeninfo->label || !p15card->tokeninfo->manufacturer_id
@@ -363,7 +406,7 @@ ftcastle_init(sc_pkcs15_card_t *p15card)
 	}
 	sc_format_path(FTCASTLE_DF_PATH, &p15card->file_app->path);
 
-	r = ftcastle_add_pin(p15card);
+	r = ftcastle_add_pin(p15card, ftcastle_pin_tries(have_tokeninfo ? &ti : NULL));
 	if (r < 0)
 		goto err;
 

@@ -18,11 +18,11 @@ Với thẻ đã nhận, nó hiển thị:
 - từng khóa riêng RSA có mã khóa trên thẻ (key handle) nằm trong khoảng `0xA020` đến `0xA0FF`, với cùng `CKA_ID` như chứng thư của nó.
 - một PIN người dùng, dài từ 4 đến 16 ký tự.
 
-Khóa có mã nằm ngoài khoảng đó bị bỏ qua và ghi vào log. Trình điều khiển ePass2003 chỉ truyền byte thấp của mã khóa, nên khóa đó sẽ bị hiểu thành một khóa khác. Nhãn token là "Feitian Castle", còn số sê-ri là sê-ri của chính con chip, đọc bằng lệnh GET DATA của trình điều khiển.
+Khóa có mã nằm ngoài khoảng đó bị bỏ qua và ghi vào log. Trình điều khiển ePass2003 chỉ truyền byte thấp của mã khóa, nên khóa đó sẽ bị hiểu thành một khóa khác. Nhãn token lấy từ tệp `tokeninfo` của token, hoặc là "Feitian Castle" khi token không có tệp đó; số sê-ri là sê-ri của chính con chip, đọc bằng lệnh GET DATA của trình điều khiển.
 
 Khi liệt kê token, nó chỉ gửi SELECT FILE, READ BINARY và GET DATA. PIN chỉ được gửi tới thẻ khi bạn đăng nhập, qua bước kiểm tra PIN chuẩn của trình điều khiển `epass2003` (GET CHALLENGE rồi EXTERNAL AUTHENTICATE). Khi ký, nó dùng phép RSA thô của thẻ: OpenSC băm và đệm dữ liệu trên máy tính, thẻ chỉ áp khóa riêng.
 
-Không đọc được số lượt nhập PIN còn lại nếu chưa có PIN, nên bộ chuyển đổi luôn báo con số này là không rõ. Nghĩa là OVNP không thể cảnh báo trước khi bạn dùng đến lượt cuối. Hãy gõ PIN cẩn thận.
+Thường không đọc được số lượt nhập PIN còn lại nếu chưa có PIN, nên bộ chuyển đổi báo con số này là không rõ. Khi tệp `tokeninfo` của token nói PIN đã bị khóa hoặc còn lượt cuối, bộ chuyển đổi báo đúng như vậy để OVNP cảnh báo bạn. Còn lại thì hãy gõ PIN cẩn thận.
 
 Bạn không đổi được PIN qua bộ chuyển đổi này. Token được báo là chống ghi, nên OVNP không hiện chức năng đổi PIN cho nó; muốn đổi PIN thì dùng công cụ của CA. Lệnh đổi PIN của trình điều khiển `epass2003` trong OpenSC đọc một tệp (`3F00/5015/9F00`) mà token Castle không có, nên nó thất bại sau khi kiểm tra PIN cũ và trước khi ghi bất cứ thứ gì. Kể cả khi chạy được, nó sẽ lưu PIN theo cách của OpenSC, và trình điều khiển của CA có thể không nhận PIN đó.
 

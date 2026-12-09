@@ -138,6 +138,15 @@ ftcastle_entry_is_pkcs11_object(const struct ftcastle_dir_entry *entry)
 		&& strcmp(entry->folder, FTCASTLE_PKCS11_FOLDER) == 0;
 }
 
+int
+ftcastle_entry_is(const struct ftcastle_dir_entry *entry,
+		const char *folder, const char *name)
+{
+	if (entry == NULL || entry->is_folder || folder == NULL || name == NULL)
+		return 0;
+	return strcmp(entry->folder, folder) == 0 && strcmp(entry->name, name) == 0;
+}
+
 static int
 take_u32(const unsigned char *v, uint32_t vlen, int *has, uint32_t *out)
 {
@@ -328,4 +337,40 @@ ftcastle_copy_label(const struct ftcastle_bytes *label, char *out, size_t outlen
 	}
 	out[n] = '\0';
 	return n;
+}
+
+int
+ftcastle_parse_tokeninfo(const unsigned char *buf, size_t len, struct ftcastle_tokeninfo *out)
+{
+	struct ftcastle_bytes label;
+	size_t n;
+
+	if (buf == NULL || out == NULL)
+		return FTCASTLE_ERR_ARGS;
+	memset(out, 0, sizeof(*out));
+	if (len < FTCASTLE_TOKENINFO_MIN_LEN)
+		return FTCASTLE_ERR_TRUNCATED;
+
+	label.ptr = buf;
+	label.len = FTCASTLE_TOKENINFO_LABEL_LEN;
+	n = ftcastle_copy_label(&label, out->label, sizeof(out->label));
+	/* the field is space padded, not zero padded */
+	while (n > 0 && out->label[n - 1] == ' ')
+		out->label[--n] = '\0';
+
+	out->flags = get_u32_le(buf + FTCASTLE_TOKENINFO_FLAGS_OFF);
+	out->has_flags = 1;
+	return FTCASTLE_OK;
+}
+
+int
+ftcastle_pin_tries(const struct ftcastle_tokeninfo *ti)
+{
+	if (ti == NULL || !ti->has_flags)
+		return -1;
+	if (ti->flags & FTCASTLE_CKF_USER_PIN_LOCKED)
+		return 0;
+	if (ti->flags & FTCASTLE_CKF_USER_PIN_FINAL_TRY)
+		return 1;
+	return -1;
 }

@@ -799,6 +799,158 @@ test_prkey_bad_sizes_and_duplicates(void **state)
 	assert_int_equal(ftcastle_modulus_bits(NULL), 0);
 }
 
+/* ---------- token info ---------- */
+
+static void
+put_tokeninfo(unsigned char *buf, size_t len, const char *label, uint32_t flags)
+{
+	size_t n = strlen(label);
+
+	memset(buf, ' ', len);
+	memcpy(buf, label, n < FTCASTLE_TOKENINFO_LABEL_LEN ? n : FTCASTLE_TOKENINFO_LABEL_LEN);
+	if (len >= FTCASTLE_TOKENINFO_MIN_LEN) {
+		buf[FTCASTLE_TOKENINFO_FLAGS_OFF] = flags & 0xff;
+		buf[FTCASTLE_TOKENINFO_FLAGS_OFF + 1] = (flags >> 8) & 0xff;
+		buf[FTCASTLE_TOKENINFO_FLAGS_OFF + 2] = (flags >> 16) & 0xff;
+		buf[FTCASTLE_TOKENINFO_FLAGS_OFF + 3] = (flags >> 24) & 0xff;
+	}
+}
+
+static void
+test_tokeninfo_good(void **state)
+{
+	unsigned char buf[64];
+	struct ftcastle_tokeninfo ti;
+
+	/* what the vendor driver reads: a space-padded label and flags */
+	put_tokeninfo(buf, sizeof(buf), "MATBAO-CA ePass2003", 0x00040d);
+	assert_int_equal(ftcastle_parse_tokeninfo(buf, sizeof(buf), &ti), FTCASTLE_OK);
+	assert_string_equal(ti.label, "MATBAO-CA ePass2003");
+	assert_true(ti.has_flags);
+	assert_int_equal(ti.flags, 0x00040d);
+}
+
+static void
+test_tokeninfo_label_rules(void **state)
+{
+	unsigned char buf[64];
+	struct ftcastle_tokeninfo ti;
+	static const unsigned char utf8[] = { 'N', 'g', 'u', 'y', 0xE1, 0xBB };
+	size_t i;
+
+	/* the field ends at the first NUL; what follows is ignored */
+	put_tokeninfo(buf, sizeof(buf), "AB", 0);
+	buf[2] = 0;
+	memcpy(buf + 3, "CD", 2);
+	assert_int_equal(ftcastle_parse_tokeninfo(buf, sizeof(buf), &ti), FTCASTLE_OK);
+	assert_string_equal(ti.label, "AB");
+
+	/* trailing spaces go, inner ones stay */
+	put_tokeninfo(buf, sizeof(buf), "A B   ", 0);
+	assert_int_equal(ftcastle_parse_tokeninfo(buf, sizeof(buf), &ti), FTCASTLE_OK);
+	assert_string_equal(ti.label, "A B");
+
+	/* an all-space label is empty */
+	put_tokeninfo(buf, sizeof(buf), "", 0);
+	assert_int_equal(ftcastle_parse_tokeninfo(buf, sizeof(buf), &ti), FTCASTLE_OK);
+	assert_string_equal(ti.label, "");
+
+	/* control characters become '?' */
+	put_tokeninfo(buf, sizeof(buf), "A", 0);
+	buf[1] = 0x0a;
+	buf[2] = 0x7f;
+	assert_int_equal(ftcastle_parse_tokeninfo(buf, sizeof(buf), &ti), FTCASTLE_OK);
+	assert_string_equal(ti.label, "A??");
+
+	/* a UTF-8 sequence cut by the 32-byte field is dropped, not split */
+	memset(buf, ' ', sizeof(buf));
+	for (i = 0; i + sizeof(utf8) <= FTCASTLE_TOKENINFO_LABEL_LEN; i += sizeof(utf8))
+		memcpy(buf + i, utf8, sizeof(utf8));
+	/* fill the rest so the last character is a cut 2-byte sequence */
+	buf[FTCASTLE_TOKENINFO_LABEL_LEN - 2] = 0xE1;
+	buf[FTCASTLE_TOKENINFO_LABEL_LEN - 1] = 0xBB;
+	assert_int_equal(ftcastle_parse_tokeninfo(buf, sizeof(buf), &ti), FTCASTLE_OK);
+	assert_true(ti.label[0] != '\0');
+}
+
+static void
+test_tokeninfo_short_or_null(void **state)
+{
+	unsigned char buf[64];
+	struct ftcastle_tokeninfo ti;
+
+	put_tokeninfo(buf, sizeof(buf), "x", 0);
+	assert_int_equal(ftcastle_parse_tokeninfo(buf, FTCASTLE_TOKENINFO_MIN_LEN - 1, &ti),
+			FTCASTLE_ERR_TRUNCATED);
+	assert_int_equal(ftcastle_parse_tokeninfo(buf, 0, &ti), FTCASTLE_ERR_TRUNCATED);
+	assert_int_equal(ftcastle_parse_tokeninfo(NULL, sizeof(buf), &ti), FTCASTLE_ERR_ARGS);
+	assert_int_equal(ftcastle_parse_tokeninfo(buf, sizeof(buf), NULL), FTCASTLE_ERR_ARGS);
+}
+
+static void
+test_tokeninfo_pin_flags(void **state)
+{
+	unsigned char buf[64];
+	struct ftcastle_tokeninfo ti;
+	uint32_t flags = FTCASTLE_CKF_USER_PIN_COUNT_LOW | FTCASTLE_CKF_USER_PIN_FINAL_TRY
+		| FTCASTLE_CKF_USER_PIN_LOCKED | FTCASTLE_CKF_USER_PIN_TO_BE_CHANGED;
+
+	put_tokeninfo(buf, sizeof(buf), "t", flags);
+	assert_int_equal(ftcastle_parse_tokeninfo(buf, sizeof(buf), &ti), FTCASTLE_OK);
+	assert_true(ti.flags & FTCASTLE_CKF_USER_PIN_COUNT_LOW);
+	assert_true(ti.flags & FTCASTLE_CKF_USER_PIN_FINAL_TRY);
+	assert_true(ti.flags & FTCASTLE_CKF_USER_PIN_LOCKED);
+	assert_true(ti.flags & FTCASTLE_CKF_USER_PIN_TO_BE_CHANGED);
+	assert_false(ti.flags & FTCASTLE_CKF_USER_PIN_INITIALIZED);
+}
+
+static void
+test_pin_tries_from_flags(void **state)
+{
+	unsigned char buf[64];
+	struct ftcastle_tokeninfo ti;
+
+	put_tokeninfo(buf, sizeof(buf), "t",
+			FTCASTLE_CKF_USER_PIN_LOCKED | FTCASTLE_CKF_USER_PIN_FINAL_TRY);
+	assert_int_equal(ftcastle_parse_tokeninfo(buf, sizeof(buf), &ti), FTCASTLE_OK);
+	assert_int_equal(ftcastle_pin_tries(&ti), 0);	/* locked wins over final try */
+
+	put_tokeninfo(buf, sizeof(buf), "t", FTCASTLE_CKF_USER_PIN_FINAL_TRY);
+	assert_int_equal(ftcastle_parse_tokeninfo(buf, sizeof(buf), &ti), FTCASTLE_OK);
+	assert_int_equal(ftcastle_pin_tries(&ti), 1);
+
+	put_tokeninfo(buf, sizeof(buf), "t", FTCASTLE_CKF_USER_PIN_COUNT_LOW);
+	assert_int_equal(ftcastle_parse_tokeninfo(buf, sizeof(buf), &ti), FTCASTLE_OK);
+	assert_int_equal(ftcastle_pin_tries(&ti), -1);	/* count low gives no number */
+
+	put_tokeninfo(buf, sizeof(buf), "t", 0);
+	assert_int_equal(ftcastle_parse_tokeninfo(buf, sizeof(buf), &ti), FTCASTLE_OK);
+	assert_int_equal(ftcastle_pin_tries(&ti), -1);
+	assert_int_equal(ftcastle_pin_tries(NULL), -1);
+}
+
+/* ---------- directory lookups ---------- */
+
+static void
+test_entry_is(void **state)
+{
+	unsigned char table[TABLE_LEN];
+	struct ftcastle_dir dir;
+
+	build_good_table(table);
+	assert_int_equal(ftcastle_parse_dir(table, sizeof(table), &dir), FTCASTLE_OK);
+
+	assert_true(ftcastle_entry_is(&dir.entries[6], "tkinfdir", "tokeninfo"));
+	assert_false(ftcastle_entry_is(&dir.entries[6], "tkinfdir", "cardid"));
+	assert_false(ftcastle_entry_is(&dir.entries[6], "pkcs11", "tokeninfo"));
+	assert_false(ftcastle_entry_is(&dir.entries[3], "tkinfdir", "tokeninfo"));	/* folder */
+	assert_false(ftcastle_entry_is(&dir.entries[7], "tkinfdir", "cardid"));
+	assert_true(ftcastle_entry_is(&dir.entries[7], "", "cardid"));
+	assert_false(ftcastle_entry_is(NULL, "tkinfdir", "tokeninfo"));
+	assert_false(ftcastle_entry_is(&dir.entries[6], NULL, "tokeninfo"));
+	assert_false(ftcastle_entry_is(&dir.entries[6], "tkinfdir", NULL));
+}
+
 int
 main(void)
 {
@@ -829,6 +981,12 @@ main(void)
 		cmocka_unit_test(test_prkey_modulus_leading_zero),
 		cmocka_unit_test(test_prkey_unusable),
 		cmocka_unit_test(test_prkey_bad_sizes_and_duplicates),
+		cmocka_unit_test(test_tokeninfo_good),
+		cmocka_unit_test(test_tokeninfo_label_rules),
+		cmocka_unit_test(test_tokeninfo_short_or_null),
+		cmocka_unit_test(test_tokeninfo_pin_flags),
+		cmocka_unit_test(test_pin_tries_from_flags),
+		cmocka_unit_test(test_entry_is),
 	};
 
 	return cmocka_run_group_tests(tests, NULL, NULL);

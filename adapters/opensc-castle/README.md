@@ -16,11 +16,11 @@ On a card it does bind to, it shows:
 - each RSA private key whose card key handle is between `0xA020` and `0xA0FF`, with the same `CKA_ID` as its certificate.
 - one user PIN, 4 to 16 characters.
 
-Keys with a handle outside that range are skipped and logged. The ePass2003 driver passes only the low byte of the handle, so such a key would come back as a different key. The token label is "Feitian Castle", and the serial number is the chip's own serial, read with the driver's GET DATA command.
+Keys with a handle outside that range are skipped and logged. The ePass2003 driver passes only the low byte of the handle, so such a key would come back as a different key. The token label comes from the token's `tokeninfo` file, or is "Feitian Castle" when it has none, and the serial number is the chip's own serial, read with the driver's GET DATA command.
 
 Listing the token sends only SELECT FILE, READ BINARY and GET DATA. The PIN goes to the card only when you log in, through the `epass2003` driver's standard PIN check (GET CHALLENGE, then EXTERNAL AUTHENTICATE). Signing uses the card's raw RSA operation: OpenSC hashes and pads on the computer, and the card applies the private key.
 
-The number of PIN tries left can't be read without the PIN, so the adapter always reports it as unknown. That means OVNP can't warn you before your last try. Type the PIN carefully.
+The number of PIN tries left normally can't be read without the PIN, so the adapter reports it as unknown. When the token's `tokeninfo` file says the PIN is locked or on its final try, the adapter reports that instead, so OVNP can warn you. Otherwise type the PIN carefully.
 
 You can't change the PIN through this adapter. The token is reported as write-protected, so OVNP doesn't offer Change PIN for it; use your CA's own tool instead. OpenSC's `epass2003` PIN change reads a file (`3F00/5015/9F00`) that Castle tokens don't have, so it fails after checking the old PIN and before writing anything. Even if it worked, it would store the PIN the OpenSC way, and the CA's own driver might not accept the result.
 

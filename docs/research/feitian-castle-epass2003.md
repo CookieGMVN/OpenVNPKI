@@ -32,7 +32,7 @@ Other CAs that ship Castle-based middleware probably use the same layout, but we
 
 ## How we looked
 
-We read the file layout with OpenSC 0.27.1 (`opensc-explorer`), using only SELECT, LIST FILES and READ BINARY. No PIN was sent and nothing was written to the token. We didn't disassemble or decompile any vendor software; we only read text strings from the Windows tool to identify the vendor. Later, the token's holder recorded one login and one signature made by the CA's own driver on Windows (see [below](#what-one-signing-session-showed)).
+We read the file layout with OpenSC 0.27.1 (`opensc-explorer`), using only SELECT, LIST FILES and READ BINARY. No PIN was sent and nothing was written to the token. We didn't disassemble or decompile any vendor software; we only read text strings from the Windows tool to identify the vendor. (The PKCS#11 DLL was analysed statically later; see [The MATBAO-CA PKCS#11 module](#the-matbao-ca-pkcs11-module).) Later, the token's holder recorded one login and one signature made by the CA's own driver on Windows (see [below](#what-one-signing-session-showed)).
 
 ## File layout
 
@@ -99,11 +99,11 @@ The certificate, the public key and the private key's description can all be rea
 
 ## What one signing session showed
 
-The token holder recorded the card commands while the CA's own Windows PKCS#11 driver (`matbaoca_csp11_v1.dll`, 64-bit, a combined CSP and PKCS#11 module) logged in once and signed once. The recording tool, [`tools/castle-capture/`](../../tools/castle-capture/), wraps only `SCardTransmit`. We didn't disassemble the driver.
+The token holder recorded the card commands while the CA's own Windows PKCS#11 driver (`matbaoca_csp11_v1.dll`, 64-bit, a combined CSP and PKCS#11 module) logged in once and signed once. The recording tool, [`tools/castle-capture/`](../../tools/castle-capture/), wraps only `SCardTransmit`. We didn't disassemble the driver for that note; later we analysed it statically, see [The MATBAO-CA PKCS#11 module](#the-matbao-ca-pkcs11-module).
 
 Every command after the handshake is wrapped in secure messaging, encrypted and MACed. The handshake is the same one OpenSC's `epass2003` driver performs (`80 50` INITIALIZE UPDATE, then `84 82 03 00` mutual authentication), and it uses AES with the publicly known default keys that are in OpenSC's source. So anyone who records the USB traffic can decrypt the whole session.
 
-There's no VERIFY command. To present the PIN, the driver asks for an 8-byte challenge (`84 00 00 08`) and answers with an 8-byte cryptogram in EXTERNAL AUTHENTICATE, key 1 (`82 01 81`). That's the same command pair OpenSC's `epass2003` driver uses. But OpenSC's way of turning the PIN into a key (3DES keyed with the SHA-1 of the PIN), and two close variants of it, don't reproduce the cryptogram. Castle derives the key some other way, and we still don't know how.
+There's no VERIFY command. To present the PIN, the driver asks for an 8-byte challenge (`84 00 00 08`) and answers with an 8-byte cryptogram in EXTERNAL AUTHENTICATE, key 1 (`82 01 81`). That's the same command pair OpenSC's `epass2003` driver uses. But OpenSC's way of turning the PIN into a key (3DES keyed with the SHA-1 of the PIN), and two close variants of it, don't reproduce the cryptogram. Castle derives the key some other way; the analysis of the DLL below found which one.
 
 For signing, MANAGE SECURITY ENVIRONMENT `22 41 B6` carries `80 01 82` (algorithm) and `81 02 A0 20`, a reference to key file `A020`. That's the value of the vendor attribute `0x80000100` in `prvk0001`, so that attribute is the key reference.
 
@@ -113,6 +113,18 @@ The driver also sent GET DATA `CA 01 81` through `01 86`, which return card info
 
 OpenSC's `epass2003` signing path is different. It computes raw RSA (`22 41 B8`, algorithm `84`, `2A 80 86`), and it derives the key file as `0x2900 + 0x20 × index`, which can't address `A020`.
 
+## The MATBAO-CA PKCS#11 module
+
+On 2026-12-10 we analysed `matbaoca_csp11_v1.dll` statically (PE32+ x86-64, 1,464,848 bytes, SHA-256 `a093173e4b929c9818adcd01d96d6a66a8b5eefa18f994bdce7dc002ecbe2bd0`). We didn't run it. It exports three interfaces at once: a CryptoAPI CSP (`CPAcquireContext`, …), PKCS#11 (`C_Initialize`, …) and a smart card minidriver (`CardAcquireContext`, `GetKeyStorageInterface`), plus a few `eb_*` helpers. Its C++ RTTI names (`CToken2003`, `CStore2003`, `CFileSystem2003`, `AuthManager2003`, `CFileCacheShm`, …) are the classes of Feitian's Castle SDK.
+
+It confirms the file layout we read from the token. The file system mount selects `3F00` and `3F00/2003`, reads `2F01` (15 bytes) and `6F01` (1500 bytes), and works with the folders `mscp`, `internal`, `tkinfdir` and `pkcs11`, the files `cmapfile` (2400), `containermap` (2420), `tokeninfo` (2440) and `cardid` (2460), and the `pkcs11/{cert,pubk,prvk,seck,data}NNNN` object files.
+
+`tokeninfo` starts with a 32-byte label and a 32-bit little-endian flag word at offset 0x20. The DLL copies the label into `CK_TOKEN_INFO.label`, ORs the flags into `CK_TOKEN_INFO.flags` with `0x40d`, and reports `ulMinPinLen` 8 and `ulMaxPinLen` 0xFF. The manufacturer is `MATBAO-CA` and the model `ePass2003`; `cardid` supplies the 14-byte serial number.
+
+The PIN cryptogram is now explained. `AuthManager2003` asks the token for an 8-byte challenge, derives a 24-byte 3DES key as `SHA-1(PIN)` followed by the PIN length as a big-endian 32-bit number, encrypts the challenge with that key (ECB, one block), and sends the result in EXTERNAL AUTHENTICATE with key reference `0x401` for the user PIN (`0x402` for the SO PIN). We checked this by emulating the DLL's own code: its SHA-1 functions match `hashlib.sha1` on several inputs, and its 3DES function matches PyCryptodome for the derived key. OpenSC's `hash_data()` in `card-epass2003.c` derives the same key (SHA-1, then `REVERSE_ORDER4(datalen)`), which is why the standard login worked on the token.
+
+For signing, the DLL builds MANAGE SECURITY ENVIRONMENT `22 41 B6` with `80 01 <algorithm id> 81 02 <key handle>`, hashes with PERFORM SECURITY OPERATION `2A 90 <…>`, and signs with `2A 9E 9A`, as the capture showed. Its key lookup maps a private key to handle `0xA020` and a public key to `0x8000`, matching the vendor attribute `0x80000100`.
+
 ## Other Castle builds
 
 VNPT-CA's macOS driver (SecureMetric, universal binary, ad-hoc signed) shows an empty slot for this MATBAO-CA token. It looks like each Castle build is locked to its own CA.
@@ -121,16 +133,17 @@ Feitian's generic Castle SDK headers define `CKA_CONTAINER_NAME` (`0x80455053`) 
 
 ## Still unknown
 
-1. How Castle derives the login key from the PIN. The capture matched no scheme we know. OpenSC pull request [#3835](https://github.com/OpenSC/OpenSC/pull/3835) reports that a Castle-layout ePass2003 accepts OpenSC's standard `epass2003` PIN check, so we may not need the vendor's scheme at all. A MATBAO-CA token accepted it on 2026-12-07, on the first try. We don't know whether every Castle build does. A wrong cryptogram uses up a PIN try, so never test guesses against a real token.
+1. Whether every Castle build derives the login key this way. The MATBAO-CA DLL does, and OpenSC's standard `epass2003` PIN check, which derives the same key, was accepted by a MATBAO-CA token on 2026-12-07, on the first try. We don't know whether every Castle build does. A wrong cryptogram uses up a PIN try, so never test guesses against a real token.
 2. How to give the token a hash computed elsewhere, instead of the whole message.
 3. Whether other CAs' Castle builds use the same layout and the same PIN derivation.
-4. What `tokeninfo`, `cardid` and `containermap` mean.
+4. What `containermap` means, and what else `cardid` holds. `tokeninfo` is now known: a label and a flag word.
 
 ## What OVNP does with this
 
 1. An OpenSC emulator for this layout, in [`adapters/opensc-castle/`](../../adapters/opensc-castle/). It finds DF `ENTERSAFE-ESPK`, parses `6F01` and the `pkcs11/*` objects, and exposes the certificates. Done.
 2. Signing, ported from pull request #3835. The emulator adds a user PIN and the RSA private keys (key handle from `0x80000100`), and the `epass2003` driver addresses the key as file `0xA000 | key reference`. It signs with OpenSC's raw RSA operation, not the vendor's `B6` / `82` / hash sequence. Done: on 2026-12-07 a MATBAO-CA token logged in with the standard PIN check and signed, and the signature verified against its certificate.
-3. Offer the emulator to OpenSC upstream, so every OpenSC user gets it.
+3. Reading `tokeninfo` for the token's own label, and its PIN flags when the token states them. Done: the emulator falls back to "Feitian Castle" when the file is missing or unreadable.
+4. Offer the emulator to OpenSC upstream, so every OpenSC user gets it.
 
 ## If you repeat this
 
