@@ -27,3 +27,6 @@ release.env
 # Release builds (scripts/release.sh)
 /release/
 .venv-xml/
+
+# Vendor plugin installers used only for protocol research. Proprietary; never commit.
+/adapter-sources/
