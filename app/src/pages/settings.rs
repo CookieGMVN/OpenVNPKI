@@ -424,7 +424,11 @@ mod tests {
         };
         // Discovery skipped the copy, so it is not among the found modules.
         let copy = PathBuf::from("/src/target/opensc-castle/out/opensc-castle-pkcs11.so");
-        let rows = drivers(std::slice::from_ref(&bundled), std::slice::from_ref(&copy), &[]);
+        let rows = drivers(
+            std::slice::from_ref(&bundled),
+            std::slice::from_ref(&copy),
+            &[],
+        );
         assert_eq!(rows[1].path, copy);
         assert!(rows[1].custom, "the user can remove it");
         assert_eq!(rows[1].status_key(), "settings.driver_replaced");
